@@ -1,0 +1,217 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+import ServiceCard from "../components/ServiceCard.astro";
+
+// Sneat Work — AI-native engineering platform. Flow is the flagship capability
+// (the engineering workflow). See the brand decision in
+// sneat-co/backstage: marketing/brand-strategy/sneat-work-capabilities-and-flow.md
+
+// The flow: work moving continuously through the delivery lifecycle.
+const steps = [
+  { icon: "💡", title: "Ideas", text: "Capture and shape what to build next." },
+  { icon: "🗺️", title: "Planning", text: "Backlog, epics, stories, sprints — however you plan." },
+  { icon: "📋", title: "Specifications", text: "Requirements and acceptance criteria, kept honest." },
+  { icon: "⚙️", title: "Implementation", text: "Boards and tasks that track real delivery." },
+  { icon: "🔎", title: "Reviews", text: "Review and verify against the spec." },
+  { icon: "🚀", title: "Releases", text: "Ship, then measure — idea to release." },
+];
+
+const why = [
+  { icon: "🤖", title: "AI-native, not bolted on" },
+  { icon: "🔀", title: "Scrum, Kanban, or continuous delivery" },
+  { icon: "🧩", title: "One platform, capabilities that compose" },
+];
+---
+
+<BaseLayout>
+  <!-- Hero -->
+  <section class="hero">
+    <div class="container">
+      <h1>Software delivery, <span class="accent">idea to release.</span></h1>
+      <p class="lede">
+        Sneat Work is an AI-native engineering platform. <strong>Flow</strong> runs your
+        whole engineering workflow — ideas, specs, planning, reviews, releases — with AI
+        at every step. Not another Jira clone.
+      </p>
+
+      <div class="cta-row">
+        <a class="btn btn-primary" href="/app">Start with Flow</a>
+        <a class="btn btn-secondary" href="#how-it-works">See the flow</a>
+      </div>
+
+      <p class="microcopy">🤖 AI-native · 🔀 Scrum, Kanban or continuous delivery · 🧩 One platform</p>
+    </div>
+  </section>
+
+  <!-- The flow -->
+  <section id="how-it-works" class="section">
+    <div class="container">
+      <div class="text-center section-head">
+        <p class="eyebrow">The flow</p>
+        <h2>Work moves continuously — not just around a board</h2>
+      </div>
+      <div class="grid grid-4">
+        {steps.map((s) => (
+          <div class="step">
+            <span class="step-icon" aria-hidden="true">{s.icon}</span>
+            <h3>{s.title}</h3>
+            <p>{s.text}</p>
+          </div>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <!-- Capabilities -->
+  <section id="features" class="section soft">
+    <div class="container">
+      <div class="text-center section-head">
+        <p class="eyebrow">Capabilities</p>
+        <h2>One platform. Capabilities that compose.</h2>
+      </div>
+
+      <div class="grid grid-3">
+        <ServiceCard
+          icon="🔀"
+          title="Flow"
+          examples="The engineering workflow — ideas, backlog, epics, stories, boards, sprints, planning, reviews and releases."
+          status="live"
+          href="/app"
+          cta="Open Flow"
+        />
+        <ServiceCard
+          icon="🤖"
+          title="AI"
+          examples="Planning, estimation, spec generation, review and delivery assistance — AI in the flow, not bolted on."
+          status="live"
+          href="/app"
+          cta="Try it"
+        />
+        <ServiceCard
+          icon="📋"
+          title="Specs"
+          examples="Requirements, acceptance criteria and specification traceability. Powered by SpecScore."
+          status="soon"
+        />
+        <ServiceCard
+          icon="🕸️"
+          title="Graph"
+          examples="Architecture and code navigation, implementation traceability. Powered by CodeGrapher."
+          status="soon"
+        />
+        <ServiceCard
+          icon="📊"
+          title="Data"
+          examples="Analytics, reporting and engineering metrics. Powered by DataTug."
+          status="soon"
+        />
+        <ServiceCard
+          icon="🔐"
+          title="Vault"
+          examples="Git-native storage, project metadata and engineering knowledge. Powered by OpenVaultDB."
+          status="soon"
+        />
+      </div>
+    </div>
+  </section>
+
+  <!-- Why -->
+  <section id="why" class="section">
+    <div class="container">
+      <div class="text-center section-head">
+        <p class="eyebrow">Why Sneat Work</p>
+        <h2>Built around flow, not a single methodology</h2>
+      </div>
+      <div class="grid grid-3 why">
+        {why.map((w) => (
+          <div class="why-tile">
+            <span aria-hidden="true">{w.icon}</span>
+            <h3>{w.title}</h3>
+          </div>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <!-- Final CTA -->
+  <section class="section cta-band">
+    <div class="container text-center">
+      <h2>Bring your work into flow</h2>
+      <p>Start with Flow — the whole engineering workflow, from idea to release.</p>
+      <a class="btn btn-primary" href="/app">Start with Flow</a>
+    </div>
+  </section>
+</BaseLayout>
+
+<style>
+  .hero {
+    background: linear-gradient(
+      135deg,
+      var(--brand-hero-1) 0%,
+      var(--brand-hero-2) 100%
+    );
+    padding-block: var(--space-5);
+    text-align: center;
+  }
+  .hero h1 {
+    font-size: clamp(2.2rem, 6vw, 3.4rem);
+  }
+  .hero .accent {
+    color: var(--color-accent);
+  }
+  .lede {
+    font-size: 1.15rem;
+    max-width: 52ch;
+    margin-inline: auto;
+    color: var(--brand-ink);
+    opacity: 0.82;
+  }
+  .cta-row {
+    display: flex;
+    gap: var(--space-2);
+    justify-content: center;
+    flex-wrap: wrap;
+    margin-top: var(--space-3);
+  }
+  .microcopy {
+    margin-top: var(--space-2);
+    margin-bottom: 0;
+    font-size: 0.85rem;
+    color: var(--color-text-muted);
+  }
+
+  .step {
+    text-align: center;
+    padding: var(--space-2);
+  }
+  .step-icon {
+    font-size: 2rem;
+    display: block;
+  }
+  .step h3 {
+    font-size: 1.1rem;
+    margin-top: 0.4rem;
+  }
+
+  .why-tile {
+    background: var(--brand-hero-1);
+    border-radius: var(--brand-radius);
+    padding: var(--space-3);
+    text-align: center;
+  }
+  .why-tile span {
+    font-size: 1.6rem;
+  }
+  .why-tile h3 {
+    font-size: 1rem;
+    margin: 0.4rem 0 0;
+  }
+
+  .cta-band {
+    background: var(--brand-soft);
+    text-align: center;
+  }
+  .cta-band .btn {
+    margin-top: var(--space-1);
+  }
+</style>
