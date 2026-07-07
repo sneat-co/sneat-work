@@ -5,8 +5,15 @@
   "name": "sneat-work",
   "compatibility_date": "2026-06-23",
   "workers_dev": true,
+  // Edge router: reserved public paths -> landing; everything else -> the
+  // root-mounted Angular SPA (index.app.html). run_worker_first makes the Worker
+  // authoritative for the split (see worker.js).
+  "main": "worker.js",
   "assets": {
-    "directory": "./dist"
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "not_found_handling": "none",
   },
   // APEX-ONLY (recommended). sneat.work is the single canonical host.
   // It is attached to this worker as a Cloudflare **Custom Domain** (Cloudflare

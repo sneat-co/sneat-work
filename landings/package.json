@@ -6,9 +6,12 @@
   "scripts": {
     "dev": "astro dev",
     "start": "astro dev",
-    "build": "astro build",
+    "build": "astro build && pnpm run build:app && node scripts/assemble-app.mjs",
+    "build:landing": "astro build",
+    "build:app": "cd .. && npx nx build work-app --base-href=/",
     "preview": "astro preview",
-    "astro": "astro"
+    "astro": "astro",
+    "smoke": "node ../scripts/post-deploy-smoke.mjs"
   },
   "dependencies": {
     "@astrojs/sitemap": "^3.2.0",
