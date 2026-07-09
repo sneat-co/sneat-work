@@ -13,6 +13,8 @@ on:
     branches: [main]
     paths:
       - landings/**
+      - apps/**
+      - libs/**
 
 concurrency:
   group: deploy-landings-${{ github.ref }}
