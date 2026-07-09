@@ -13,6 +13,10 @@ export const workAppEnvironmentConfig: IEnvironmentConfig =
   appEnvironmentConfig({
     production: true,
     agents: {},
+    // Google Analytics 4 for the deployed Sneat Work app (sneat.work).
+    // provideSneatAnalytics (auto-wired via get-standard-sneat-providers)
+    // activates the gtag GA4 backend when this measurementId is present.
+    googleAnalytics: { measurementId: 'G-4VZZ470CMR' },
     firebaseConfig: {
       projectId: 'sneat-eur3-1',
       appId: '1:588648831063:web:303af7e0c5f8a7b10d6b12',
