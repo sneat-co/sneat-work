@@ -1,11 +1,22 @@
 name: Deploy landing (Cloudflare)
 
-# Landing deploys via the shared reusable cf-deploy workflow so every Sneat
-# landing deploys the same way. Manual (workflow_dispatch) until the org-level
-# CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID secrets exist; then switch to:
-#   on: { push: { branches: [main], paths: [landings/**] } }
+# Deploys the sneat.work landing (landings/) to
+# Cloudflare (Workers static assets) via the shared reusable cf-deploy
+# workflow (sneat-co/cicd), so every Sneat site deploys the same way and every
+# deploy is visible/auditable in GitHub Actions.
+#
+# Auth is org-level: CLOUDFLARE_API_TOKEN org secret + CLOUDFLARE_ACCOUNT_ID
+# org variable (an identifier, not a secret). No per-repo secrets needed.
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - landings/**
+
+concurrency:
+  group: deploy-landings-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   deploy:
