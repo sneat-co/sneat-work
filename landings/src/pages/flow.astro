@@ -1,0 +1,283 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+
+// Flow — a foundational module of Sneat.work: connect work from idea to
+// delivery. For software & product teams it integrates the INDEPENDENT SpecScore
+// methodology (SpecScore.md + SpecScore Studio). Flow is one module, not the
+// whole platform. SpecScore keeps its own identity — never hidden, never
+// renamed, never implied to be commercially sold when it is not.
+
+const APP_URL = "https://app.sneat.work";
+
+const covers = [
+  "Ideas",
+  "Objectives",
+  "Requirements",
+  "Acceptance criteria",
+  "Decisions",
+  "Risks",
+  "Plans & tasks",
+  "Specifications",
+  "Delivery progress",
+  "Implementation evidence",
+  "Organisational knowledge",
+];
+
+const problems = [
+  "Knowledge becomes fragmented across tools.",
+  "Decisions lose the context that justified them.",
+  "Requirements drift away from what actually shipped.",
+  "Teams struggle to understand why work exists.",
+];
+---
+
+<BaseLayout
+  title="Flow — connect work from idea to delivery | Sneat.work"
+  description="Flow is a module of Sneat.work that connects ideas, decisions, requirements, plans and delivery. For engineering teams it integrates SpecScore.md and SpecScore Studio for deep specification traceability."
+>
+  <!-- Hero -->
+  <section class="hero">
+    <div class="container">
+      <p class="eyebrow">A module of Sneat.work</p>
+      <h1>Connect the work, <span class="accent">from idea to delivery.</span></h1>
+      <p class="lede">
+        <strong>Flow</strong> keeps ideas, objectives, requirements, decisions, plans and
+        delivery connected — with the reasoning kept alongside the work. General planning
+        and traceability for any team; deeper engineering traceability for product and
+        engineering teams.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href={APP_URL}>Open the app →</a>
+        <a class="btn btn-secondary" href="#specscore">How SpecScore fits</a>
+      </div>
+      <p class="microcopy">🧩 One module of Sneat.work · 🔗 Powered by SpecScore · 🌱 In development</p>
+    </div>
+  </section>
+
+  <!-- Problem -->
+  <section class="section">
+    <div class="container">
+      <div class="text-center section-head">
+        <p class="eyebrow">Why Flow</p>
+        <h2>Work spreads out — and the "why" gets lost</h2>
+      </div>
+      <div class="grid grid-2">
+        {problems.map((p) => (
+          <div class="problem-card">
+            <span aria-hidden="true">⚠️</span>
+            <p>{p}</p>
+          </div>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <!-- What Flow connects -->
+  <section class="section soft">
+    <div class="container">
+      <div class="text-center section-head">
+        <p class="eyebrow">Idea to delivery</p>
+        <h2>One connected thread through the work</h2>
+        <p>Flow connects the whole chain — not another disconnected board.</p>
+      </div>
+      <ul class="chip-grid">
+        {covers.map((c) => (
+          <li class="chip">{c}</li>
+        ))}
+      </ul>
+    </div>
+  </section>
+
+  <!-- SpecScore -->
+  <section id="specscore" class="section">
+    <div class="container flow-grid">
+      <div>
+        <p class="eyebrow">Engineering depth</p>
+        <h2>Powered by SpecScore</h2>
+        <p>
+          For software and product teams, Flow integrates with
+          <a href="https://specscore.md" target="_blank" rel="noopener">SpecScore.md</a>
+          to connect ideas, requirements, decisions, architecture and implementation in a
+          versionable, machine-readable knowledge base.
+        </p>
+        <p>
+          Teams can open specifications in
+          <a href="https://specscore.studio" target="_blank" rel="noopener"
+            >SpecScore Studio</a
+          > for deeper authoring, navigation, analysis and traceability across
+          specifications and code.
+        </p>
+        <p class="fineprint">
+          SpecScore is an independent, open specification methodology used across and
+          beyond Sneat — it is not a Sneat-only tool, and its concepts are not renamed
+          here. The <code>specscore</code> CLI is available today; SpecScore Studio is in
+          development.
+        </p>
+      </div>
+
+      <aside class="specscore-card">
+        <p class="powered">The hierarchy</p>
+        <pre class="tree">Sneat.work
+└── Flow
+    ├── connected work, idea → delivery
+    └── engineering traceability
+        └── SpecScore
+            ├── SpecScore.md
+            └── SpecScore Studio</pre>
+        <div class="attrib">
+          <a href="https://specscore.md" target="_blank" rel="noopener"
+            >Built on SpecScore.md ↗</a
+          >
+          <a href="https://specscore.studio" target="_blank" rel="noopener"
+            >Open in SpecScore Studio ↗</a
+          >
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- CTA -->
+  <section class="section cta-band">
+    <div class="container text-center">
+      <h2>Flow is one module of Sneat.work</h2>
+      <p>Explore the rest of the work platform, or open the app.</p>
+      <div class="cta-row center">
+        <a class="btn btn-primary" href={APP_URL}>Open the app →</a>
+        <a class="btn btn-secondary" href="/">Explore Sneat.work</a>
+      </div>
+    </div>
+  </section>
+</BaseLayout>
+
+<style>
+  .hero {
+    background: linear-gradient(
+      135deg,
+      var(--brand-hero-1) 0%,
+      var(--brand-hero-2) 100%
+    );
+    padding-block: var(--space-5);
+    text-align: center;
+  }
+  .hero .eyebrow {
+    color: var(--color-accent-strong);
+  }
+  .hero h1 {
+    font-size: clamp(2.2rem, 6vw, 3.4rem);
+  }
+  .hero .accent {
+    color: var(--color-accent);
+  }
+  .lede {
+    font-size: 1.15rem;
+    max-width: 56ch;
+    margin-inline: auto;
+    color: var(--brand-ink);
+    opacity: 0.82;
+  }
+  .cta-row {
+    display: flex;
+    gap: var(--space-2);
+    justify-content: center;
+    flex-wrap: wrap;
+    margin-top: var(--space-3);
+  }
+  .cta-row.center {
+    margin-top: var(--space-2);
+  }
+  .microcopy {
+    margin-top: var(--space-2);
+    margin-bottom: 0;
+    font-size: 0.85rem;
+    color: var(--color-text-muted);
+  }
+
+  .problem-card {
+    display: flex;
+    gap: var(--space-2);
+    align-items: flex-start;
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--brand-radius);
+    padding: var(--space-3);
+    box-shadow: var(--shadow);
+  }
+  .problem-card p {
+    margin: 0;
+    font-weight: 600;
+    color: var(--color-text);
+  }
+
+  .chip-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+    justify-content: center;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    max-width: 800px;
+    margin-inline: auto;
+  }
+  .chip {
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--brand-radius-pill);
+    padding: 0.5rem 1rem;
+    font-weight: 600;
+    font-size: 0.9rem;
+  }
+
+  .flow-grid {
+    display: grid;
+    gap: var(--space-4);
+    align-items: start;
+  }
+  .fineprint {
+    font-size: 0.8rem;
+    color: var(--color-text-muted);
+    border-top: 1px solid var(--color-border);
+    padding-top: var(--space-2);
+    margin-bottom: 0;
+  }
+  .specscore-card {
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--brand-radius);
+    padding: var(--space-3);
+    box-shadow: var(--shadow);
+  }
+  .specscore-card .powered {
+    font-weight: 800;
+    color: var(--color-accent);
+    margin-bottom: var(--space-1);
+  }
+  .tree {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 0.82rem;
+    line-height: 1.5;
+    background: var(--brand-hero-1);
+    border-radius: var(--brand-radius);
+    padding: var(--space-2);
+    overflow-x: auto;
+    margin: 0 0 var(--space-2);
+    color: var(--color-text);
+  }
+  .attrib {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    font-weight: 700;
+  }
+
+  .cta-band {
+    background: var(--brand-soft);
+    text-align: center;
+  }
+
+  @media (min-width: 820px) {
+    .flow-grid {
+      grid-template-columns: 1.1fr 0.9fr;
+    }
+  }
+</style>

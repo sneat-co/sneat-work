@@ -3,8 +3,9 @@ import BaseLayout from "../layouts/BaseLayout.astro";
 import ServiceCard from "../components/ServiceCard.astro";
 
 // Sneat.work — the professional side of the Sneat platform. A modular workspace
-// for teams, customers, operations and the work itself. Team (Sneat.team) is the
-// people/organisation foundation; Flow is one module (powered by SpecScore).
+// for teams, customers, operations and the work itself. Team (at /team/, the
+// merged former Sneat.team) is the people/organisation foundation; Flow (/flow/)
+// is one module (powered by SpecScore). The authenticated app: app.sneat.work.
 // Positioning source of truth:
 // sneat-co/backstage → spec/ideas/sneat-work.md and
 // marketing/brand-strategy/sneat-work-capabilities-and-flow.md
@@ -60,8 +61,8 @@ const groups = [
 
 // Honest module map. Status ∈ available | emerging(=in development) | planned | research.
 const modules = [
-  { name: "Team", status: "emerging", text: "Organisations, members, roles, access." },
-  { name: "Flow", status: "emerging", text: "Work from idea to delivery." },
+  { name: "Team", status: "emerging", text: "Organisations, members, roles, access.", href: "/team/" },
+  { name: "Flow", status: "emerging", text: "Work from idea to delivery.", href: "/flow/" },
   { name: "AI assistance", status: "research", text: "Permission-aware, in context." },
   { name: "Contacts", status: "planned", text: "Colleagues, customers, suppliers." },
   { name: "Calendar", status: "planned", text: "Meetings, shifts, deadlines." },
@@ -97,8 +98,9 @@ const statusLabel = {
       </p>
 
       <div class="cta-row">
-        <a class="btn btn-primary" href="https://sneat.team">Explore Sneat.team →</a>
-        <a class="btn btn-secondary" href="#modules">See the modules</a>
+        <a class="btn btn-primary" href="/team/">Explore Team →</a>
+        <a class="btn btn-secondary" href="/flow/">Explore Flow</a>
+        <a class="btn btn-ghost" href="https://app.sneat.work">Open the app</a>
       </div>
 
       <p class="microcopy">
@@ -151,10 +153,15 @@ const statusLabel = {
           and team structure, including membership across more than one organisation.
         </p>
         <p>
-          Team is the foundation the other modules build on. Its public home and entry
-          point is <strong>Sneat.team</strong>.
+          Team is the foundation the other modules build on. It currently focuses on
+          recurring <strong>team rituals</strong> — standups, retrospectives, planning —
+          and grows into the full people layer. (The former <em>Sneat.team</em> now lives
+          here, at <strong>sneat.work/team</strong>.)
         </p>
-        <a class="btn btn-primary" href="https://sneat.team">Explore Sneat.team →</a>
+        <div class="cta-row-left">
+          <a class="btn btn-primary" href="/team/">Explore Team →</a>
+          <a class="btn btn-secondary" href="https://app.sneat.work">Open the app</a>
+        </div>
       </div>
       <ul class="team-list">
         <li>🏢 Organisations & workspaces</li>
@@ -262,7 +269,7 @@ const statusLabel = {
         {modules.map((m) => (
           <div class="module-row">
             <span class={`pill pill-${m.status}`}>{statusLabel[m.status]}</span>
-            <span class="module-name">{m.name}</span>
+            <span class="module-name">{m.href ? <a href={m.href}>{m.name}</a> : m.name}</span>
             <span class="module-text">{m.text}</span>
           </div>
         ))}
@@ -280,10 +287,13 @@ const statusLabel = {
     <div class="container text-center">
       <h2>Start with your team</h2>
       <p>
-        Sneat.team is the people-and-organisation foundation of Sneat.work — the best
-        place to begin.
+        Team is the people-and-organisation foundation of Sneat.work — the best place to
+        begin.
       </p>
-      <a class="btn btn-primary" href="https://sneat.team">Explore Sneat.team →</a>
+      <div class="cta-row center">
+        <a class="btn btn-primary" href="/team/">Explore Team →</a>
+        <a class="btn btn-secondary" href="https://app.sneat.work">Open the app</a>
+      </div>
     </div>
   </section>
 </BaseLayout>
@@ -320,6 +330,15 @@ const statusLabel = {
     justify-content: center;
     flex-wrap: wrap;
     margin-top: var(--space-3);
+  }
+  .cta-row.center {
+    margin-top: var(--space-2);
+  }
+  .cta-row-left {
+    display: flex;
+    gap: var(--space-2);
+    flex-wrap: wrap;
+    margin-top: var(--space-2);
   }
   .microcopy {
     margin-top: var(--space-2);
