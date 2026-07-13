@@ -30,18 +30,16 @@
   // Zone:DNS:Edit — a plain OAuth/`workers`-only token cannot create them.
   // Do the one-time attach of BOTH domains in the Cloudflare dashboard (or with
   // a DNS-scoped token), then CI keeps the worker in sync. See docs/HOSTING.md.
+  // Both attached as Cloudflare Custom Domains (app.sneat.work attached
+  // 2026-07-13 via the Workers domains API; cert issued). CI reconciles both.
   "routes": [
-    { "pattern": "sneat.work", "custom_domain": true }
-    // GO-LIVE STEP: uncomment once app.sneat.work is attached as a Custom Domain
-    // (needs Zone:DNS:Edit — see docs/HOSTING.md). Deploying with an unattached
-    // custom_domain route fails, so it stays commented until the manual attach.
-    // , { "pattern": "app.sneat.work", "custom_domain": true }
+    { "pattern": "sneat.work", "custom_domain": true },
+    { "pattern": "app.sneat.work", "custom_domain": true }
   ],
-  // Go-live switch for the marketing/app split. While "false", sneat.work still
-  // serves the app shell in place (backward compatible). Flip to "true" ONLY
-  // after app.sneat.work is attached + a Firebase authorised domain, so that
-  // app deep links on sneat.work then 301 to app.sneat.work. See docs/HOSTING.md.
+  // Marketing/app split is LIVE (2026-07-13): app.sneat.work serves the app,
+  // Firebase authorised domain + OAuth + the app.sneat.work/__/* auth-proxy route
+  // are in place, so app deep links on sneat.work 301 to app.sneat.work.
   "vars": {
-    "APP_SPLIT_ENABLED": "false"
+    "APP_SPLIT_ENABLED": "true"
   }
 }
