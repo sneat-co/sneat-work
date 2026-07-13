@@ -161,6 +161,24 @@ img {
   color: var(--brand-soon-ink);
 }
 
+/* Maturity pills — honest module status */
+.pill-available {
+  background: var(--brand-available-bg);
+  color: var(--brand-available-ink);
+}
+.pill-emerging {
+  background: var(--brand-emerging-bg);
+  color: var(--brand-emerging-ink);
+}
+.pill-planned {
+  background: var(--brand-soon-bg);
+  color: var(--brand-soon-ink);
+}
+.pill-research {
+  background: var(--brand-research-bg);
+  color: var(--brand-research-ink);
+}
+
 /* Grid helpers */
 .grid {
   display: grid;

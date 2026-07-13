@@ -13,15 +13,15 @@ interface Props {
 }
 
 const {
-  title = "Sneat Work — software delivery from idea to release.",
+  title = "Sneat.work — organise your work.",
   description =
-    "Sneat Work is an AI-native engineering platform. Flow runs your whole engineering workflow — ideas, specs, planning, reviews, releases — with AI at every step. Not another Jira clone.",
+    "Sneat.work is the professional side of the Sneat platform — a modular workspace for your team, customers, operations and shared knowledge. Start with Sneat.team; turn on the modules you need. Flow, powered by SpecScore, connects work from idea to delivery.",
   image = "/og.png",
 } = Astro.props;
 
 const canonical = new URL(Astro.url.pathname, Astro.site);
 const imageUrl = new URL(image, Astro.site);
-const siteName = "Sneat Work";
+const siteName = "Sneat.work";
 ---
 
 <!doctype html>

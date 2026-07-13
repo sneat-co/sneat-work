@@ -1,29 +1,48 @@
 ---
+// A module/capability card for Sneat.work. Maturity is shown honestly via a
+// status pill so an aspirational module map never reads as a shipped suite.
+type Status = "available" | "emerging" | "planned" | "research";
+
 interface Props {
   icon: string;
   title: string;
   examples: string;
-  status?: "live" | "soon";
+  status?: Status;
   href?: string;
   cta?: string;
+  /** Optional attribution line, e.g. "Powered by SpecScore". */
+  poweredBy?: string;
 }
 
-const { icon, title, examples, status = "soon", href, cta = "Get started" } =
-  Astro.props;
-const isLive = status === "live";
+const {
+  icon,
+  title,
+  examples,
+  status = "planned",
+  href,
+  cta = "Learn more",
+  poweredBy,
+} = Astro.props;
+
+const LABELS: Record<Status, string> = {
+  available: "Available",
+  emerging: "In development",
+  planned: "Planned",
+  research: "Research",
+};
+const label = LABELS[status];
 ---
 
 <article class="service-card">
   <div class="top">
     <span class="icon" aria-hidden="true">{icon}</span>
-    <span class={`pill ${isLive ? "pill-live" : "pill-soon"}`}>
-      {isLive ? "Live now" : "Coming soon"}
-    </span>
+    <span class={`pill pill-${status}`}>{label}</span>
   </div>
   <h3>{title}</h3>
   <p class="examples">{examples}</p>
-  {isLive && href ? (
-    <a class="btn btn-primary cta" href={href}>{cta} →</a>
+  {poweredBy && <p class="powered">{poweredBy}</p>}
+  {href ? (
+    <a class="cta-link" href={href}>{cta} →</a>
   ) : (
     <span class="cta-soon">On the roadmap</span>
   )}
@@ -56,12 +75,20 @@ const isLive = status === "live";
   .examples {
     font-size: 0.9rem;
     color: var(--color-text-muted);
-    margin: 0 0 0.9rem;
+    margin: 0 0 0.6rem;
+  }
+  .powered {
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: var(--color-accent);
+    margin: 0 0 0.8rem;
   }
   /* margin-top:auto pins the CTA row to the bottom so cards align */
-  .cta {
+  .cta-link {
     margin-top: auto;
     align-self: flex-start;
+    font-weight: 700;
+    color: var(--color-accent-strong);
   }
   .cta-soon {
     margin-top: auto;

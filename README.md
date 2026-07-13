@@ -1,13 +1,24 @@
 # sneat-work
 
-**Sneat Work** — the AI-native engineering / software-delivery platform of the Sneat
-ecosystem, served at **[sneat.work](https://sneat.work)**. It is composed of
-capabilities (verticals): `/flow`, `/specs`, `/graph`, `/data`, `/vault`, `/ai`. The
-flagship capability is **Flow** — the engineering workflow (idea to release), which
-supersedes the retired *AgiLedger* brand.
+**Sneat.work** — the professional / work side of the Sneat platform, served at
+**[sneat.work](https://sneat.work)**. It is the work counterpart to **Sneat.family**
+(personal & family life) and **Sneat.club** (sports clubs & teams): a **modular
+workspace** for organising teams, customers, operations and the work itself.
 
-> Brand decision & architecture:
-> [`sneat-co/backstage` → `marketing/brand-strategy/sneat-work-capabilities-and-flow.md`](https://github.com/sneat-co/backstage/blob/main/marketing/brand-strategy/sneat-work-capabilities-and-flow.md).
+Sneat.work is **team-first**. Its people-and-organisation foundation is the **Team**
+module, whose public home is **[Sneat.team](https://sneat.team)** (business/work teams —
+sport teams live in Sneat.club). Other modules — Flow, Contacts, Calendar, Booking,
+Documents, Assets, Forms, Renewals, Reminders and more — are activated per space and
+reuse shared Sneat capabilities. **Flow** (one module, not the whole product) connects
+work from idea to delivery and, for engineering teams, integrates with **SpecScore.md**
+and **SpecScore Studio** ([specscore.md](https://specscore.md) /
+[specscore.studio](https://specscore.studio)). The retired *AgiLedger* brand is
+superseded by Flow.
+
+> Positioning source of truth:
+> [`sneat-co/backstage` → `spec/ideas/sneat-work.md`](https://github.com/sneat-co/backstage/blob/main/spec/ideas/sneat-work.md)
+> (supersedes the earlier engineering-platform framing in
+> [`marketing/brand-strategy/sneat-work-capabilities-and-flow.md`](https://github.com/sneat-co/backstage/blob/main/marketing/brand-strategy/sneat-work-capabilities-and-flow.md)).
 
 Scaffolded from [`sneat-ext-template`](https://github.com/sneat-co/sneat-ext-template)
 (`./customize.sh work`) and follows the same layout + hosting pattern as
