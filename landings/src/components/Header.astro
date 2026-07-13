@@ -1,10 +1,12 @@
 ---
+// Absolute-root hrefs so the nav works from /, /team/ and /flow/ alike.
 const links = [
-  { href: "#pillars", label: "Overview" },
-  { href: "#team", label: "Team" },
-  { href: "#modules", label: "Modules" },
-  { href: "#flow", label: "Flow" },
+  { href: "/team/", label: "Team" },
+  { href: "/flow/", label: "Flow" },
+  { href: "/#modules", label: "Modules" },
 ];
+// The authenticated Sneat Work app is served from app.sneat.work.
+const APP_URL = "https://app.sneat.work";
 ---
 
 <header class="site-header">
@@ -21,8 +23,7 @@ const links = [
       </ul>
     </nav>
 
-    <!-- Team is the entry point; the signed-in app mounts under /app. -->
-    <a href="https://sneat.team" class="btn signin">Explore Sneat.team</a>
+    <a href={APP_URL} class="btn signin">Open app</a>
   </div>
 </header>
 

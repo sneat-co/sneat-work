@@ -1,7 +1,7 @@
 ---
 // A module/capability card for Sneat.work. Maturity is shown honestly via a
 // status pill so an aspirational module map never reads as a shipped suite.
-type Status = "available" | "emerging" | "planned" | "research";
+type Status = "available" | "early" | "emerging" | "planned" | "research";
 
 interface Props {
   icon: string;
@@ -26,6 +26,7 @@ const {
 
 const LABELS: Record<Status, string> = {
   available: "Available",
+  early: "Early access",
   emerging: "In development",
   planned: "Planned",
   research: "Research",

@@ -152,12 +152,73 @@ dashboard (or with a purpose-scoped API token).
 
 ---
 
+## Sneat.work topology: marketing at the apex, app on `app.sneat.work`
+
+> Decision: [`sneat-specs/spec/decisions/0005-sneat-work-hosting-and-team-merge.md`](https://github.com/sneat-co/sneat-specs/blob/main/spec/decisions/0005-sneat-work-hosting-and-team-merge.md).
+
+Sneat.work uses **two custom domains on one worker** (`sneat-work`), routed by
+hostname in `worker.js`:
+
+| Host | Serves |
+|------|--------|
+| `sneat.work` | Public product & module landings (`/`, `/team/`, `/flow/`, `/privacy/`) |
+| `app.sneat.work` | The authenticated Sneat Work Angular app (root-mounted SPA) |
+
+The Angular app is still assembled into the single `dist/` (see
+`scripts/assemble-app.mjs`); `worker.js` decides per hostname whether a request
+gets a landing page or the app SPA shell (`index.app.html`). The app's real route
+scheme is `/space/:spaceType/:spaceID` (+ module segments like `/lists`, `/retros`),
+so deep links look like `https://app.sneat.work/space/{spaceType}/{spaceID}`.
+
+> **Departure from ADR-0001 (recorded, deliberate).** [ADR-0001](https://github.com/sneat-co/backstage/blob/main/docs/decisions/0001-root-mounted-app-routing.md)
+> mandates a same-origin root-mount so the marketing page can read the app's
+> per-origin Firebase auth session. Serving the app on `app.sneat.work` means the
+> `sneat.work` marketing pages **cannot** read that session (different origin) — so
+> they link out ("Open the app") instead of showing signed-in state. In exchange,
+> redirect-based auth is fully self-contained on the app origin. See decision 0005.
+
+### Go-live: the `APP_SPLIT_ENABLED` switch
+
+`wrangler.jsonc` ships `vars.APP_SPLIT_ENABLED: "false"`. While false, `sneat.work`
+still serves the app shell in place for non-landing paths (backward compatible), so
+deploying this code **before** `app.sneat.work` exists breaks nothing. Flip it to
+`"true"` **only after** the manual steps below, and app deep links on `sneat.work`
+will then `301` to `app.sneat.work`.
+
+### Manual (provider/DNS) steps for `app.sneat.work` — cannot be done from the repo
+
+1. **Cloudflare — attach `app.sneat.work` as a Custom Domain** on the `sneat-work`
+   worker (Workers & Pages → `sneat-work` → Settings → Domains & Routes → Add →
+   Custom Domain). Needs `Zone:DNS:Edit`; creates the proxied DNS record + TLS.
+2. **Cloudflare zone route** `app.sneat.work/__/*` → the `firebase-auth-proxy`
+   worker (or serve the Firebase `/__/auth/handler` on the app origin), or
+   redirect-based sign-in breaks. Same as the existing `sneat.work/__/*` route.
+3. **Firebase Auth console** (`sneat-eur3-1`) → Authentication → Settings →
+   **Authorised domains** → add `app.sneat.work`. (This list has no repo
+   representation.)
+4. **OAuth providers** (Google etc.) → add `https://app.sneat.work/__/auth/handler`
+   to authorised redirect URIs and `https://app.sneat.work` to JS origins, if the
+   handler is served from the app host rather than proxied.
+5. **Redeploy** and flip `APP_SPLIT_ENABLED` → `"true"`. No app code change is
+   needed: `authDomain` auto-defaults to the serving origin (`app.sneat.work`).
+6. **Verify** end to end on `app.sneat.work`: sign-in, sign-out, refresh on a deep
+   link (`/space/...`), invitation links, opening a work space, navigating modules.
+
+### Legacy `sneat.team` → `sneat.work/team/`
+
+The former Sneat.team site (`sneat.team-website`) is now a **redirect worker**
+(301 → `https://sneat.work/team/…`, query preserved). Its apex Cloudflare zone
+exists but nameservers may not yet point to Cloudflare — enable the routes once
+they do (see that repo's `wrangler.jsonc`). `app.sneat.team` is not built; if ever
+attached, point it at `app.sneat.work`.
+
 ## Topology recap
 
-- **Landing (this `landings/`)** = Astro static build, served as Cloudflare
-  Workers static assets, owns the apex `/`.
-- **App** = the Angular SPA in `apps/<id>-app`, deployed separately, mounted
-  under `/app/` (or `/pwa/` on `.app` domains).
-- **One zone, two deployments**, most-specific-route-wins. The landing and app
-  are intentionally independent — see the
-  [site-hosting-pattern spec](https://github.com/sneat-co/backstage/blob/main/spec/features/site-hosting-pattern/README.md).
+- **Landing** = Astro static build (Cloudflare Workers static assets), owns
+  `sneat.work` `/` and the module pages.
+- **App** = the Angular SPA (`apps/work-app`), assembled into the same `dist/` and
+  served on **`app.sneat.work`** (root-mounted), not under `/app/`.
+- **One worker, two custom domains**, hostname-routed in `worker.js` — a single
+  canonical deployment. See the
+  [site-hosting-pattern spec](https://github.com/sneat-co/backstage/blob/main/spec/features/site-hosting-pattern/README.md)
+  and decision 0005.

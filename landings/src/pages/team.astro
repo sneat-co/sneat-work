@@ -1,0 +1,306 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+import ServiceCard from "../components/ServiceCard.astro";
+
+// Team — a foundational module of Sneat.work. Migrated and reframed from the
+// former standalone Sneat.team site: team rituals are the current wedge; Team
+// grows into the people-and-organisation layer of Sneat.work.
+// App: https://app.sneat.work · sport teams live in Sneat.club.
+
+const APP_URL = "https://app.sneat.work";
+
+// The rituals wedge — the strongest content preserved from Sneat.team.
+const rituals = [
+  {
+    icon: "🔄",
+    title: "Sprints & Retros",
+    status: "emerging",
+    text: "The ScrumSpace revival. Run retrospectives with feedback cards, group them into themes, dot-vote on what matters and keep discussion on time with built-in timers.",
+  },
+  {
+    icon: "🌅",
+    title: "Daily standups",
+    status: "emerging",
+    text: "A focused board per member — yesterday, today, blockers. Comment asynchronously or run the live standup with a per-person timer so nobody monologues.",
+  },
+  {
+    icon: "📈",
+    title: "Moodometer",
+    status: "early",
+    text: "Anonymous one-tap mood check-ins, charted per sprint and surfaced in retros — so the retro starts from how the team actually feels.",
+    href: "https://moodometer.sneat.team",
+    cta: "Visit Moodometer",
+  },
+  {
+    icon: "🥇",
+    title: "IssueNumber.One",
+    status: "early",
+    text: "Every member raises one issue; scarce votes decide what matters. The #1 issue is visible all the way up — so status reports stop burying the lede.",
+    href: "https://issuenumber.one",
+    cta: "Visit IssueNumber.One",
+  },
+];
+
+// The people-and-organisation layer Team grows into (roadmap, honest).
+const growsInto = [
+  "Team members",
+  "Roles & responsibilities",
+  "Organisational units",
+  "Invitations & onboarding",
+  "Permissions & ownership",
+  "Recurring meetings",
+  "Planning & reviews",
+  "1-to-1s",
+  "Decisions & goals",
+  "Shared ways of working",
+];
+
+// "One team space" — preserved from Sneat.team's platform section.
+const platform = [
+  {
+    icon: "🏠",
+    title: "One team space",
+    text: "Your team lives in a Sneat work space. Set it up once — every ritual and module shares it.",
+  },
+  {
+    icon: "👥",
+    title: "Members & roles",
+    text: "The same members everywhere: who's in the standup is who's in the retro and who's on the pulse.",
+  },
+  {
+    icon: "✉️",
+    title: "Invites that just work",
+    text: "Invite by link or email once. New joiners land in every ritual — no per-tool onboarding.",
+  },
+];
+---
+
+<BaseLayout
+  title="Team rituals and team management | Sneat.work"
+  description="Run standups, retrospectives, planning sessions and recurring team rituals while keeping ownership, decisions and context connected. Team is a module of Sneat.work — the work side of Sneat."
+>
+  <!-- Hero -->
+  <section class="hero">
+    <div class="container">
+      <p class="eyebrow">A module of Sneat.work</p>
+      <h1>Your team's rituals, <span class="accent">in one place.</span></h1>
+      <p class="lede">
+        Run standups, retrospectives, planning sessions, reviews and other recurring
+        ways of working — without losing decisions, ownership or context.
+        <strong>Team</strong> is the people-and-organisation foundation of Sneat.work.
+      </p>
+
+      <div class="cta-row">
+        <a class="btn btn-primary" href={APP_URL}>Open the app →</a>
+        <a class="btn btn-secondary" href="#rituals">See the rituals</a>
+      </div>
+
+      <p class="microcopy">
+        🔄 Retros with cards & voting · 🌅 Standup boards & timers · 📈 Anonymous mood
+        trends · 🌱 Early access
+      </p>
+    </div>
+  </section>
+
+  <!-- Rituals wedge -->
+  <section id="rituals" class="section">
+    <div class="container">
+      <div class="text-center section-head">
+        <p class="eyebrow">The current wedge</p>
+        <h2>Recurring rituals, one team space</h2>
+        <p>
+          Team's differentiating start is team rituals — the recurring ways of working
+          most tools scatter across apps. They share one space, the same members and the
+          same history.
+        </p>
+      </div>
+      <div class="grid grid-2">
+        {rituals.map((r) => (
+          <ServiceCard
+            icon={r.icon}
+            title={r.title}
+            examples={r.text}
+            status={r.status}
+            href={r.href}
+            cta={r.cta}
+          />
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <!-- Grows beyond rituals -->
+  <section class="section soft">
+    <div class="container grow-grid">
+      <div>
+        <p class="eyebrow">Built to grow</p>
+        <h2>Team is broader than rituals</h2>
+        <p>
+          Rituals are the wedge, not the ceiling. Team is designed to grow into the full
+          people-and-organisation layer of Sneat.work — so the members, roles and
+          decisions from your rituals become the backbone every other work module builds
+          on.
+        </p>
+        <p class="map-note">
+          On the roadmap — shown honestly, not as shipped features:
+        </p>
+      </div>
+      <ul class="grow-list">
+        {growsInto.map((g) => (
+          <li>{g}</li>
+        ))}
+      </ul>
+    </div>
+  </section>
+
+  <!-- One team space -->
+  <section class="section">
+    <div class="container">
+      <div class="text-center section-head">
+        <p class="eyebrow">Powered by the Sneat platform</p>
+        <h2>Set up the team once, use every tool</h2>
+        <p>
+          Spaces, members and invitations come from the shared Sneat foundation — the
+          same graph behind every Sneat.work module.
+        </p>
+      </div>
+      <div class="grid grid-3">
+        {platform.map((f) => (
+          <div class="step">
+            <span class="step-icon" aria-hidden="true">{f.icon}</span>
+            <h3>{f.title}</h3>
+            <p>{f.text}</p>
+          </div>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <!-- Boundary: work teams, not sport -->
+  <section class="section soft">
+    <div class="container text-center boundary">
+      <p class="eyebrow">Business & professional teams</p>
+      <h2>For work teams — sport has its own home</h2>
+      <p>
+        Team is for business and professional teams. Sports clubs, coaches, players,
+        parents, fixtures and club operations belong to
+        <a href="https://sneat.club" target="_blank" rel="noopener">Sneat.club</a>.
+      </p>
+    </div>
+  </section>
+
+  <!-- CTA -->
+  <section class="section cta-band">
+    <div class="container text-center">
+      <h2>Bring your team's rituals together</h2>
+      <p>Team is one module of Sneat.work — the work side of Sneat.</p>
+      <div class="cta-row center">
+        <a class="btn btn-primary" href={APP_URL}>Open the app →</a>
+        <a class="btn btn-secondary" href="/">Explore Sneat.work</a>
+      </div>
+    </div>
+  </section>
+</BaseLayout>
+
+<style>
+  .hero {
+    background: linear-gradient(
+      135deg,
+      var(--brand-hero-1) 0%,
+      var(--brand-hero-2) 100%
+    );
+    padding-block: var(--space-5);
+    text-align: center;
+  }
+  .hero .eyebrow {
+    color: var(--color-accent-strong);
+  }
+  .hero h1 {
+    font-size: clamp(2.2rem, 6vw, 3.4rem);
+  }
+  .hero .accent {
+    color: var(--color-accent);
+  }
+  .lede {
+    font-size: 1.15rem;
+    max-width: 56ch;
+    margin-inline: auto;
+    color: var(--brand-ink);
+    opacity: 0.82;
+  }
+  .cta-row {
+    display: flex;
+    gap: var(--space-2);
+    justify-content: center;
+    flex-wrap: wrap;
+    margin-top: var(--space-3);
+  }
+  .cta-row.center {
+    margin-top: var(--space-2);
+  }
+  .microcopy {
+    margin-top: var(--space-2);
+    margin-bottom: 0;
+    font-size: 0.85rem;
+    color: var(--color-text-muted);
+  }
+
+  .grow-grid {
+    display: grid;
+    gap: var(--space-4);
+    align-items: center;
+  }
+  .grow-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.5rem;
+    grid-template-columns: 1fr 1fr;
+  }
+  .grow-list li {
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--brand-radius);
+    padding: 0.7rem var(--space-2);
+    font-weight: 600;
+    font-size: 0.92rem;
+  }
+  .map-note {
+    font-size: 0.85rem;
+    margin-bottom: 0;
+  }
+
+  .step {
+    text-align: center;
+    padding: var(--space-2);
+  }
+  .step-icon {
+    font-size: 2rem;
+    display: block;
+  }
+  .step h3 {
+    font-size: 1.1rem;
+    margin-top: 0.4rem;
+  }
+
+  .boundary {
+    max-width: 640px;
+  }
+
+  .cta-band {
+    background: var(--brand-soft);
+    text-align: center;
+  }
+
+  @media (min-width: 820px) {
+    .grow-grid {
+      grid-template-columns: 1fr 1fr;
+    }
+  }
+  @media (max-width: 520px) {
+    .grow-list {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

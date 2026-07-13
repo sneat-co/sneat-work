@@ -138,6 +138,16 @@ img {
   border-color: var(--color-accent);
 }
 
+.btn-ghost {
+  background: transparent;
+  color: var(--color-accent-strong);
+  border-color: transparent;
+  padding-inline: 0.75rem;
+}
+.btn-ghost:hover {
+  color: var(--color-text);
+}
+
 /* Status pills */
 .pill {
   display: inline-flex;
@@ -165,6 +175,10 @@ img {
 .pill-available {
   background: var(--brand-available-bg);
   color: var(--brand-available-ink);
+}
+.pill-early {
+  background: var(--brand-early-bg);
+  color: var(--brand-early-ink);
 }
 .pill-emerging {
   background: var(--brand-emerging-bg);

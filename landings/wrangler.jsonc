@@ -15,20 +15,33 @@
     "run_worker_first": true,
     "not_found_handling": "none",
   },
-  // APEX-ONLY (recommended). sneat.work is the single canonical host.
-  // It is attached to this worker as a Cloudflare **Custom Domain** (Cloudflare
-  // manages the proxied DNS record + TLS cert).
+  // Two custom domains on ONE worker (single deployment, hostname-routed in
+  // worker.js):
+  //   sneat.work      -> public product & module landings (marketing)
+  //   app.sneat.work  -> the authenticated Sneat Work application (root SPA)
   //
-  // We deliberately do NOT add a `www.` custom domain here. If you want `www`
-  // to work, do NOT add it as a second custom domain (that serves duplicate
-  // content) — instead add a zone **Redirect Rule** (www -> apex, 301). See
+  // Decision: sneat-specs/spec/decisions/0005-sneat-work-hosting-and-team-merge.md.
+  //
+  // We deliberately do NOT add a `www.` custom domain here. For `www` -> apex,
+  // add a zone **Redirect Rule** (301), not a second custom domain. See
   // docs/HOSTING.md.
   //
   // NOTE: attaching/creating a custom domain requires a token with
   // Zone:DNS:Edit — a plain OAuth/`workers`-only token cannot create them.
-  // Do it once in the Cloudflare dashboard (or with a DNS-scoped token), then
-  // CI keeps the worker in sync. See docs/HOSTING.md.
+  // Do the one-time attach of BOTH domains in the Cloudflare dashboard (or with
+  // a DNS-scoped token), then CI keeps the worker in sync. See docs/HOSTING.md.
   "routes": [
     { "pattern": "sneat.work", "custom_domain": true }
-  ]
+    // GO-LIVE STEP: uncomment once app.sneat.work is attached as a Custom Domain
+    // (needs Zone:DNS:Edit — see docs/HOSTING.md). Deploying with an unattached
+    // custom_domain route fails, so it stays commented until the manual attach.
+    // , { "pattern": "app.sneat.work", "custom_domain": true }
+  ],
+  // Go-live switch for the marketing/app split. While "false", sneat.work still
+  // serves the app shell in place (backward compatible). Flip to "true" ONLY
+  // after app.sneat.work is attached + a Firebase authorised domain, so that
+  // app deep links on sneat.work then 301 to app.sneat.work. See docs/HOSTING.md.
+  "vars": {
+    "APP_SPLIT_ENABLED": "false"
+  }
 }

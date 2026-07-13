@@ -50,24 +50,34 @@ pnpm exec nx build work-app          # prod build -> dist/apps/work-app/browser
 pnpm exec nx run-many -t lint test build
 ```
 
-## Landing site (`landings/`) — sneat.work
+## Hosting — `sneat.work` (marketing) + `app.sneat.work` (app)
 
-Static **Astro** marketing site that owns the public apex `sneat.work`, deployed to
-**Cloudflare Workers static assets** (worker `sneat-work`), separately from the app
-(the site-hosting-pattern: landing at `/`, app under `/app/`).
+The `sneat-work` Cloudflare worker serves **two custom domains** from one
+deployment (hostname-routed in `landings/worker.js`):
+
+| Host | Serves |
+|------|--------|
+| `sneat.work` | Public **Astro** landings: `/`, `/team/`, `/flow/`, `/privacy/` |
+| `app.sneat.work` | The authenticated **Angular** app (`work-app`, root-mounted SPA) |
+
+Team (the merged former **Sneat.team**) lives at [`sneat.work/team/`](https://sneat.work/team/);
+Flow at [`sneat.work/flow/`](https://sneat.work/flow/). `sneat.team` → `sneat.work/team/`
+(301). App deep links use `app.sneat.work/space/:spaceType/:spaceID`.
 
 ```sh
 cd landings
 pnpm install
-pnpm dev            # local dev
-pnpm build          # static build -> landings/dist
+pnpm dev            # local dev (landing only)
+pnpm build          # astro build + app build + assemble -> landings/dist
 npx wrangler deploy --config wrangler.jsonc
 ```
 
-Deploy config: `landings/wrangler.jsonc` (worker `sneat-work`, apex custom domain
-`sneat.work`). CI: `.github/workflows/deploy-landings.yml` (`workflow_dispatch`; needs
-`CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` repo secrets). See
-[`docs/HOSTING.md`](docs/HOSTING.md) for custom-domain + token-scope details.
+Deploy config: `landings/wrangler.jsonc` (worker `sneat-work`; custom domains
+`sneat.work` + `app.sneat.work`; `APP_SPLIT_ENABLED` go-live switch). CI:
+`.github/workflows/deploy-landings.yml`. Attaching `app.sneat.work`, the Firebase
+authorised domain, and the auth `/__/*` route are **manual** steps — see
+[`docs/HOSTING.md`](docs/HOSTING.md). Decision:
+[`sneat-specs` 0005](https://github.com/sneat-co/sneat-specs/blob/main/spec/decisions/0005-sneat-work-hosting-and-team-merge.md).
 
 ## Standards
 
