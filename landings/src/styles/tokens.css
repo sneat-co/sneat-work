@@ -29,6 +29,14 @@
   --brand-soon-bg: #eef0f6;
   --brand-soon-ink: #5b6480;
 
+  /* Maturity pills — Available / In development / Planned / Research */
+  --brand-available-bg: #dcfce7;
+  --brand-available-ink: #166534;
+  --brand-emerging-bg: #dbeafe;
+  --brand-emerging-ink: #1e40af;
+  --brand-research-bg: #f3e8ff;
+  --brand-research-ink: #6b21a8;
+
   /* Type & shape */
   --brand-font-sans: "Poppins", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --brand-radius: 16px;

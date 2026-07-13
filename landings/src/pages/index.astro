@@ -2,143 +2,288 @@
 import BaseLayout from "../layouts/BaseLayout.astro";
 import ServiceCard from "../components/ServiceCard.astro";
 
-// Sneat Work — AI-native engineering platform. Flow is the flagship capability
-// (the engineering workflow). See the brand decision in
-// sneat-co/backstage: marketing/brand-strategy/sneat-work-capabilities-and-flow.md
+// Sneat.work — the professional side of the Sneat platform. A modular workspace
+// for teams, customers, operations and the work itself. Team (Sneat.team) is the
+// people/organisation foundation; Flow is one module (powered by SpecScore).
+// Positioning source of truth:
+// sneat-co/backstage → spec/ideas/sneat-work.md and
+// marketing/brand-strategy/sneat-work-capabilities-and-flow.md
 
-// The flow: work moving continuously through the delivery lifecycle.
-const steps = [
-  { icon: "💡", title: "Ideas", text: "Capture and shape what to build next." },
-  { icon: "🗺️", title: "Planning", text: "Backlog, epics, stories, sprints — however you plan." },
-  { icon: "📋", title: "Specifications", text: "Requirements and acceptance criteria, kept honest." },
-  { icon: "⚙️", title: "Implementation", text: "Boards and tasks that track real delivery." },
-  { icon: "🔎", title: "Reviews", text: "Review and verify against the spec." },
-  { icon: "🚀", title: "Releases", text: "Ship, then measure — idea to release." },
+// The three life contexts of Sneat. Sneat.work is "you are here".
+const pillars = [
+  {
+    icon: "🏡",
+    name: "Sneat.family",
+    text: "Personal and family life.",
+    href: "https://sneat.family",
+    here: false,
+  },
+  {
+    icon: "💼",
+    name: "Sneat.work",
+    text: "Professional life and organisations.",
+    href: null,
+    here: true,
+  },
+  {
+    icon: "⚽",
+    name: "Sneat.club",
+    text: "Sports clubs, teams and members.",
+    href: "https://sneat.club",
+    here: false,
+  },
 ];
 
-const why = [
-  { icon: "🤖", title: "AI-native, not bolted on" },
-  { icon: "🔀", title: "Scrum, Kanban, or continuous delivery" },
-  { icon: "🧩", title: "One platform, capabilities that compose" },
+// Understandable capability groups — the story, not a catalogue.
+const groups = [
+  {
+    icon: "👥",
+    title: "People & relationships",
+    text: "Your team, plus the contacts, customers and suppliers your work revolves around — one shared, permission-aware graph.",
+  },
+  {
+    icon: "🔀",
+    title: "Work & coordination",
+    text: "Flow, calendars, reminders and workflows to plan the work and keep it moving — with the reasoning kept alongside it.",
+  },
+  {
+    icon: "🧾",
+    title: "Business operations",
+    text: "Booking, forms, documents, assets and renewals — the operational backbone of a working business.",
+  },
+  {
+    icon: "🤖",
+    title: "Connected intelligence",
+    text: "Context-aware AI that acts within your organisation's data and permissions — not a bolt-on chatbot.",
+  },
 ];
+
+// Honest module map. Status ∈ available | emerging(=in development) | planned | research.
+const modules = [
+  { name: "Team", status: "emerging", text: "Organisations, members, roles, access." },
+  { name: "Flow", status: "emerging", text: "Work from idea to delivery." },
+  { name: "AI assistance", status: "research", text: "Permission-aware, in context." },
+  { name: "Contacts", status: "planned", text: "Colleagues, customers, suppliers." },
+  { name: "Calendar", status: "planned", text: "Meetings, shifts, deadlines." },
+  { name: "Booking", status: "planned", text: "Appointments and resources." },
+  { name: "Documents", status: "planned", text: "Contracts, records, procedures." },
+  { name: "Assets", status: "planned", text: "Equipment, property, company assets." },
+  { name: "Forms", status: "planned", text: "Onboarding and business forms." },
+  { name: "Renewals", status: "planned", text: "Expiries and recurring obligations." },
+  { name: "Reminders", status: "planned", text: "Operational and customer follow-ups." },
+  { name: "Customers", status: "research", text: "Lightweight CRM over the graph." },
+  { name: "Workflows", status: "research", text: "Automate recurring operations." },
+];
+
+const statusLabel = {
+  available: "Available",
+  emerging: "In development",
+  planned: "Planned",
+  research: "Research",
+};
 ---
 
 <BaseLayout>
   <!-- Hero -->
   <section class="hero">
     <div class="container">
-      <h1>Software delivery, <span class="accent">idea to release.</span></h1>
+      <p class="eyebrow">The work side of Sneat</p>
+      <h1>Organise <span class="accent">your work.</span></h1>
       <p class="lede">
-        Sneat Work is an AI-native engineering platform. <strong>Flow</strong> runs your
-        whole engineering workflow — ideas, specs, planning, reviews, releases — with AI
-        at every step. Not another Jira clone.
+        <strong>Sneat.work</strong> is the professional side of the Sneat platform — a
+        modular workspace that brings your team, customers, operations and shared
+        knowledge into one place. Start with your team, and turn on only the modules you
+        need.
       </p>
 
       <div class="cta-row">
-        <a class="btn btn-primary" href="/app">Start with Flow</a>
-        <a class="btn btn-secondary" href="#how-it-works">See the flow</a>
+        <a class="btn btn-primary" href="https://sneat.team">Explore Sneat.team →</a>
+        <a class="btn btn-secondary" href="#modules">See the modules</a>
       </div>
 
-      <p class="microcopy">🤖 AI-native · 🔀 Scrum, Kanban or continuous delivery · 🧩 One platform</p>
+      <p class="microcopy">
+        🧩 Modular · 👥 Team-first · 🔒 Your data, your permissions · 🌱 Early and
+        growing
+      </p>
     </div>
   </section>
 
-  <!-- The flow -->
-  <section id="how-it-works" class="section">
+  <!-- Work as part of life -->
+  <section id="pillars" class="section">
     <div class="container">
       <div class="text-center section-head">
-        <p class="eyebrow">The flow</p>
-        <h2>Work moves continuously — not just around a board</h2>
+        <p class="eyebrow">One platform, many contexts</p>
+        <h2>The same connected platform, tuned for work</h2>
+        <p>
+          Sneat.family helps organise personal and family life. Sneat.work applies the
+          same connected, modular approach to professional life — colleagues, customers
+          and operations instead of relatives, households and school runs. One Sneat
+          account; each space brings the right modules, terminology and permissions.
+        </p>
       </div>
-      <div class="grid grid-4">
-        {steps.map((s) => (
-          <div class="step">
-            <span class="step-icon" aria-hidden="true">{s.icon}</span>
-            <h3>{s.title}</h3>
-            <p>{s.text}</p>
+      <div class="grid grid-3 pillars">
+        {pillars.map((p) => (
+          <a
+            class:list={["pillar", { here: p.here }]}
+            href={p.href ?? "#"}
+            aria-current={p.here ? "page" : undefined}
+          >
+            <span class="pillar-icon" aria-hidden="true">{p.icon}</span>
+            <span class="pillar-name">{p.name}</span>
+            <span class="pillar-text">{p.text}</span>
+            {p.here && <span class="pillar-badge">You are here</span>}
+          </a>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <!-- Team foundation -->
+  <section id="team" class="section soft">
+    <div class="container team-grid">
+      <div>
+        <p class="eyebrow">Start with your team</p>
+        <h2>Your organisation and people, in one place</h2>
+        <p>
+          Every working space starts with people. <strong>Team</strong> is the
+          people-and-organisation layer of Sneat.work — organisations and workspaces,
+          members and invitations, roles and responsibilities, departments, permissions
+          and team structure, including membership across more than one organisation.
+        </p>
+        <p>
+          Team is the foundation the other modules build on. Its public home and entry
+          point is <strong>Sneat.team</strong>.
+        </p>
+        <a class="btn btn-primary" href="https://sneat.team">Explore Sneat.team →</a>
+      </div>
+      <ul class="team-list">
+        <li>🏢 Organisations & workspaces</li>
+        <li>✉️ Members & invitations</li>
+        <li>🧑‍💼 Roles & responsibilities</li>
+        <li>🗂️ Departments & units</li>
+        <li>🔐 Permissions & access</li>
+        <li>🔗 Membership across teams</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- Modular work platform -->
+  <section id="modules" class="section">
+    <div class="container">
+      <div class="text-center section-head">
+        <p class="eyebrow">A modular work platform</p>
+        <h2>Coherent capabilities — not a pile of apps</h2>
+        <p>
+          Sneat.work groups into a few understandable capabilities. A working space
+          enables only what it needs, and every module respects the same people,
+          permissions and context.
+        </p>
+      </div>
+      <div class="grid grid-2">
+        {groups.map((g) => (
+          <div class="group-card">
+            <span class="group-icon" aria-hidden="true">{g.icon}</span>
+            <div>
+              <h3>{g.title}</h3>
+              <p>{g.text}</p>
+            </div>
           </div>
         ))}
       </div>
     </div>
   </section>
 
-  <!-- Capabilities -->
-  <section id="features" class="section soft">
-    <div class="container">
-      <div class="text-center section-head">
-        <p class="eyebrow">Capabilities</p>
-        <h2>One platform. Capabilities that compose.</h2>
+  <!-- Flow & SpecScore -->
+  <section id="flow" class="section soft">
+    <div class="container flow-grid">
+      <div>
+        <p class="eyebrow">Flow — one of the modules</p>
+        <h2>Connect the work, from idea to delivery</h2>
+        <p>Work spreads across tools, and the reasoning behind it gets lost:</p>
+        <ul class="problem-list">
+          <li>knowledge becomes fragmented;</li>
+          <li>decisions lose their context;</li>
+          <li>requirements drift away from what shipped;</li>
+          <li>teams struggle to understand why work exists.</li>
+        </ul>
+        <p>
+          <strong>Flow</strong> connects work end to end — ideas, objectives,
+          requirements, decisions, plans, tasks, risks, specifications and delivery
+          progress — with the reasoning kept alongside the work. General planning and
+          traceability for any team; software-engineering depth for product and
+          engineering teams.
+        </p>
       </div>
 
-      <div class="grid grid-3">
-        <ServiceCard
-          icon="🔀"
-          title="Flow"
-          examples="The engineering workflow — ideas, backlog, epics, stories, boards, sprints, planning, reviews and releases."
-          status="live"
-          href="/app"
-          cta="Open Flow"
-        />
-        <ServiceCard
-          icon="🤖"
-          title="AI"
-          examples="Planning, estimation, spec generation, review and delivery assistance — AI in the flow, not bolted on."
-          status="live"
-          href="/app"
-          cta="Try it"
-        />
-        <ServiceCard
-          icon="📋"
-          title="Specs"
-          examples="Requirements, acceptance criteria and specification traceability. Powered by SpecScore."
-          status="soon"
-        />
-        <ServiceCard
-          icon="🕸️"
-          title="Graph"
-          examples="Architecture and code navigation, implementation traceability. Powered by CodeGrapher."
-          status="soon"
-        />
-        <ServiceCard
-          icon="📊"
-          title="Data"
-          examples="Analytics, reporting and engineering metrics. Powered by DataTug."
-          status="soon"
-        />
-        <ServiceCard
-          icon="🔐"
-          title="Vault"
-          examples="Git-native storage, project metadata and engineering knowledge. Powered by OpenVaultDB."
-          status="soon"
-        />
-      </div>
+      <aside class="specscore-card">
+        <p class="powered">Powered by SpecScore</p>
+        <p>
+          For software and product teams, Flow integrates with
+          <a href="https://specscore.md" target="_blank" rel="noopener">SpecScore.md</a>
+          to connect ideas, requirements, decisions, architecture and implementation in
+          a versionable, machine-readable knowledge base.
+        </p>
+        <p>
+          Go deeper in
+          <a href="https://specscore.studio" target="_blank" rel="noopener"
+            >SpecScore Studio</a
+          > for navigation, authoring, analysis and traceability across specifications
+          and code.
+        </p>
+        <p class="fineprint">
+          SpecScore is an independent, open specification methodology used across and
+          beyond Sneat. The <code>specscore</code> CLI is available today; SpecScore
+          Studio is in development.
+        </p>
+      </aside>
     </div>
   </section>
 
-  <!-- Why -->
-  <section id="why" class="section">
+  <!-- Status & roadmap -->
+  <section id="status" class="section">
     <div class="container">
       <div class="text-center section-head">
-        <p class="eyebrow">Why Sneat Work</p>
-        <h2>Built around flow, not a single methodology</h2>
+        <p class="eyebrow">Honest about maturity</p>
+        <h2>What exists today — and what's next</h2>
+        <p>
+          Sneat.work is early and growing. Here's where each module stands, so nothing
+          on this page reads as more finished than it is.
+        </p>
       </div>
-      <div class="grid grid-3 why">
-        {why.map((w) => (
-          <div class="why-tile">
-            <span aria-hidden="true">{w.icon}</span>
-            <h3>{w.title}</h3>
+
+      <div class="legend">
+        <span class="pill pill-available">Available</span>
+        <span class="pill pill-emerging">In development</span>
+        <span class="pill pill-planned">Planned</span>
+        <span class="pill pill-research">Research</span>
+      </div>
+
+      <div class="module-map">
+        {modules.map((m) => (
+          <div class="module-row">
+            <span class={`pill pill-${m.status}`}>{statusLabel[m.status]}</span>
+            <span class="module-name">{m.name}</span>
+            <span class="module-text">{m.text}</span>
           </div>
         ))}
       </div>
+      <p class="map-note">
+        Many modules reuse capabilities that already exist elsewhere in the Sneat
+        ecosystem; “Planned” means the capability exists but its Sneat.work integration
+        is still ahead of us.
+      </p>
     </div>
   </section>
 
   <!-- Final CTA -->
   <section class="section cta-band">
     <div class="container text-center">
-      <h2>Bring your work into flow</h2>
-      <p>Start with Flow — the whole engineering workflow, from idea to release.</p>
-      <a class="btn btn-primary" href="/app">Start with Flow</a>
+      <h2>Start with your team</h2>
+      <p>
+        Sneat.team is the people-and-organisation foundation of Sneat.work — the best
+        place to begin.
+      </p>
+      <a class="btn btn-primary" href="https://sneat.team">Explore Sneat.team →</a>
     </div>
   </section>
 </BaseLayout>
@@ -153,6 +298,9 @@ const why = [
     padding-block: var(--space-5);
     text-align: center;
   }
+  .hero .eyebrow {
+    color: var(--color-accent-strong);
+  }
   .hero h1 {
     font-size: clamp(2.2rem, 6vw, 3.4rem);
   }
@@ -161,7 +309,7 @@ const why = [
   }
   .lede {
     font-size: 1.15rem;
-    max-width: 52ch;
+    max-width: 56ch;
     margin-inline: auto;
     color: var(--brand-ink);
     opacity: 0.82;
@@ -180,31 +328,165 @@ const why = [
     color: var(--color-text-muted);
   }
 
-  .step {
-    text-align: center;
-    padding: var(--space-2);
+  /* Pillars */
+  .pillars {
+    margin-top: var(--space-2);
   }
-  .step-icon {
-    font-size: 2rem;
-    display: block;
+  .pillar {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.35rem;
+    padding: var(--space-3);
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--brand-radius);
+    box-shadow: var(--shadow);
+    color: var(--color-text);
   }
-  .step h3 {
+  .pillar:hover {
+    text-decoration: none;
+    transform: translateY(-2px);
+  }
+  .pillar.here {
+    border-color: var(--color-accent);
+    box-shadow: 0 0 0 2px var(--color-accent) inset;
+    cursor: default;
+  }
+  .pillar-icon {
+    font-size: 1.8rem;
+  }
+  .pillar-name {
+    font-weight: 800;
     font-size: 1.1rem;
-    margin-top: 0.4rem;
+  }
+  .pillar-text {
+    color: var(--color-text-muted);
+    font-size: 0.92rem;
+  }
+  .pillar-badge {
+    margin-top: 0.2rem;
+    font-size: 0.7rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--color-accent);
   }
 
-  .why-tile {
-    background: var(--brand-hero-1);
+  /* Team */
+  .team-grid {
+    display: grid;
+    gap: var(--space-4);
+    align-items: center;
+  }
+  .team-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: var(--space-2);
+  }
+  .team-list li {
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--brand-radius);
+    padding: var(--space-2) var(--space-3);
+    font-weight: 600;
+  }
+
+  /* Groups */
+  .group-card {
+    display: flex;
+    gap: var(--space-2);
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
     border-radius: var(--brand-radius);
     padding: var(--space-3);
+    box-shadow: var(--shadow);
+  }
+  .group-icon {
+    font-size: 2rem;
+    line-height: 1;
+  }
+  .group-card h3 {
+    font-size: 1.15rem;
+    margin: 0 0 0.3rem;
+  }
+  .group-card p {
+    margin: 0;
+    font-size: 0.92rem;
+  }
+
+  /* Flow + SpecScore */
+  .flow-grid {
+    display: grid;
+    gap: var(--space-4);
+    align-items: start;
+  }
+  .problem-list {
+    color: var(--color-text-muted);
+    margin: 0 0 var(--space-2);
+    padding-left: 1.2rem;
+  }
+  .specscore-card {
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--brand-radius);
+    padding: var(--space-3);
+    box-shadow: var(--shadow);
+  }
+  .specscore-card .powered {
+    font-weight: 800;
+    color: var(--color-accent);
+    margin-bottom: var(--space-1);
+  }
+  .specscore-card p {
+    font-size: 0.92rem;
+  }
+  .fineprint {
+    font-size: 0.8rem !important;
+    color: var(--color-text-muted);
+    border-top: 1px solid var(--color-border);
+    padding-top: var(--space-2);
+    margin-bottom: 0;
+  }
+
+  /* Status map */
+  .legend {
+    display: flex;
+    gap: var(--space-1);
+    flex-wrap: wrap;
+    justify-content: center;
+    margin-bottom: var(--space-3);
+  }
+  .module-map {
+    display: grid;
+    gap: 0.5rem;
+    max-width: 760px;
+    margin-inline: auto;
+  }
+  .module-row {
+    display: grid;
+    grid-template-columns: 7.5rem 8rem 1fr;
+    align-items: center;
+    gap: var(--space-2);
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--brand-radius);
+    padding: 0.65rem var(--space-2);
+  }
+  .module-name {
+    font-weight: 700;
+  }
+  .module-text {
+    font-size: 0.88rem;
+    color: var(--color-text-muted);
+  }
+  .map-note {
+    max-width: 760px;
+    margin: var(--space-3) auto 0;
+    font-size: 0.85rem;
     text-align: center;
-  }
-  .why-tile span {
-    font-size: 1.6rem;
-  }
-  .why-tile h3 {
-    font-size: 1rem;
-    margin: 0.4rem 0 0;
   }
 
   .cta-band {
@@ -213,5 +495,22 @@ const why = [
   }
   .cta-band .btn {
     margin-top: var(--space-1);
+  }
+
+  @media (min-width: 820px) {
+    .team-grid {
+      grid-template-columns: 1.2fr 0.8fr;
+    }
+    .flow-grid {
+      grid-template-columns: 1.1fr 0.9fr;
+    }
+  }
+  @media (max-width: 560px) {
+    .module-row {
+      grid-template-columns: 7rem 1fr;
+    }
+    .module-row .module-text {
+      grid-column: 1 / -1;
+    }
   }
 </style>
