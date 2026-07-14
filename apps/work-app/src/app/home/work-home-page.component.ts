@@ -11,7 +11,7 @@ import { UserRequiredFieldsService } from '@sneat/auth-ui';
 import { SpacesCardComponent } from '@sneat/space-components';
 import { SpaceService } from '@sneat/space-services';
 
-// Authenticated landing page for template.app. Reuses the shared
+// Authenticated landing page for Sneat Work. Reuses the shared
 // SpacesCardComponent to list the user's spaces. The menu button opens the side
 // menu (in the app shell) which shows the signed-in user + sign-out.
 @Component({

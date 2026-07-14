@@ -1,0 +1,31 @@
+{
+  "name": "@sneat/extension-work",
+  "version": "0.1.0",
+  "publishConfig": {
+    "access": "public"
+  },
+  "peerDependencies": {
+    "@angular/common": "^21.0.0",
+    "@angular/core": "^21.0.0",
+    "@angular/router": "^21.0.0",
+    "@angular/forms": "^21.0.0",
+    "@ionic/angular": "^8.0.0",
+    "@ionic/core": "8.8.6",
+    "rxjs": "^7.0.0",
+    "@sneat/auth-core": "^0.22.0",
+    "@sneat/auth-models": "^0.22.0",
+    "@sneat/auth-ui": "^0.22.0",
+    "@sneat/api": "^0.22.0",
+    "@sneat/core": "^0.22.0",
+    "@sneat/dto": "^0.22.0",
+    "@sneat/random": "^0.0.4",
+    "@sneat/space-components": "^0.22.0",
+    "@sneat/space-models": "^0.22.0",
+    "@sneat/space-services": "^0.22.0",
+    "@sneat/ui": "^0.22.0",
+    "@angular/fire": "^20.0.0",
+    "@sneat/extension-work-contract": "^0.1.0",
+    "vitest": "^4.0.9"
+  },
+  "sideEffects": false
+}

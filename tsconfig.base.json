@@ -15,14 +15,8 @@
     "skipDefaultLibCheck": true,
     "baseUrl": ".",
     "paths": {
-      "@sneat/extension-work-contract": [
-        "./libs/extensions/work/contract/src/index.ts"
-      ],
-      "@sneat/extension-work-shared": [
-        "./libs/extensions/work/shared/src/index.ts"
-      ],
-      "@sneat/extension-work-internal": [
-        "./libs/extensions/work/internal/src/index.ts"
+      "@sneat/extension-work": [
+        "./libs/extensions/work/runtime/src/index.ts"
       ]
     }
   },

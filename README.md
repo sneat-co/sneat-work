@@ -31,11 +31,13 @@ apps/
   work-app/            # the standalone Ionic app (composition root)
   work-app-e2e/        # Playwright e2e
 libs/extensions/work/
-  contract/            # @sneat/extension-work-contract  — tokens & DTOs
-  internal/            # @sneat/extension-work-internal   — service impls + provideWorkInternal()
-  shared/              # @sneat/extension-work-shared      — pages/components
+  runtime/             # @sneat/extension-work — implementation, UI, and provideWork()
 landings/              # static Astro marketing site — the public apex (sneat.work)
 ```
+
+The public `@sneat/extension-work-contract` package owns Work tokens and DTOs;
+this private repository owns the runtime implementation. The app is the
+composition root and calls `provideWork()` at bootstrap.
 
 ## Standalone app (`work-app`)
 

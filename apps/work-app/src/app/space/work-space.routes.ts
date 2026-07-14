@@ -2,15 +2,15 @@ import { Route } from '@angular/router';
 import {
   workRoutes,
   WorkSpaceMenuComponent,
-} from '@sneat/extension-work-shared';
+} from '@sneat/extension-work';
 import { SpaceComponentBaseParams } from '@sneat/space-components';
 
 // Thin, work-only space shell. It provides SpaceComponentBaseParams (which
 // resolves the active space from the :spaceType/:spaceID route params) to all
-// children, then mounts ONLY the template routes — unlike sneat-app's
-// @sneat/space-pages, which bundles every extension. This keeps template.app
+// children, then mounts only Work routes — unlike sneat-app's
+// @sneat/space-pages, which bundles every extension. This keeps Sneat Work
 // decoupled while reusing the published @sneat/space-components context wiring.
-export const templateSpaceRoutes: Route[] = [
+export const workSpaceRoutes: Route[] = [
   {
     path: '',
     providers: [SpaceComponentBaseParams],

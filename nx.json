@@ -91,20 +91,6 @@
       ]
     }
   },
-  "release": {
-    "projects": [
-      "ext-work-contract",
-      "ext-work-internal",
-      "ext-work-shared"
-    ],
-    "projectsRelationship": "independent",
-    "docker": {
-      "skipVersionActions": true
-    },
-    "version": {
-      "preVersionCommand": "pnpm dlx nx run-many -t build"
-    }
-  },
   "plugins": [
     {
       "plugin": "@nx/playwright/plugin",

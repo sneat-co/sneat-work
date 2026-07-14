@@ -27,7 +27,7 @@ test('space-scoped lists route loads without crashing', async ({ page }) => {
   const pageErrors: string[] = [];
   page.on('pageerror', (e) => pageErrors.push(String(e)));
 
-  // Lazy-loads the template space shell + lists route. Unauthenticated, this
+  // Lazy-loads the Work space shell + lists route. Unauthenticated, this
   // redirects to login; the assertion is that the app handles it without throwing.
   await page.goto('/space/family/smoke-test-space/lists');
 

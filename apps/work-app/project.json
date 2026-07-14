@@ -5,8 +5,8 @@
   "prefix": "work",
   "sourceRoot": "apps/work-app/src",
   "tags": [
-    "type:app",
-    "scope:work"
+    "layer:app",
+    "domain:work"
   ],
   "targets": {
     "build": {
