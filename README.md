@@ -32,12 +32,22 @@ apps/
   work-app-e2e/        # Playwright e2e
 libs/extensions/work/
   runtime/             # @sneat/extension-work — implementation, UI, and provideWork()
+backend/               # Go Flow implementation: Meetingus, Scrumus, Retrospectus
 landings/              # static Astro marketing site — the public apex (sneat.work)
 ```
 
 The public `@sneat/extension-work-contract` package owns Work tokens and DTOs;
 this private repository owns the runtime implementation. The app is the
 composition root and calls `provideWork()` at bootstrap.
+
+## Flow backend
+
+`backend/` is the Go module `github.com/sneat-co/sneat-work/backend`. It owns
+the Flow cluster—Meetingus, Scrumus, and Retrospectus—and is deliberately
+independent of sibling implementation backends. Cross-extension data uses
+`ext-*/backend` contracts; the narrow `flowcontactus` adapter reads the stable
+Contactus space record using contract types only. App hosts compose the module;
+this repository owns its implementation and tests.
 
 ## Standalone app (`work-app`)
 
