@@ -1,0 +1,64 @@
+name: Backend CI
+
+# Go CI for the Flow module at backend/.
+on:
+  push:
+    branches: [main]
+    paths:
+      - backend/**
+      - .github/workflows/backend-ci.yml
+  pull_request:
+    paths:
+      - backend/**
+      - .github/workflows/backend-ci.yml
+
+concurrency:
+  group: backend-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  architecture:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Reject sibling implementation dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +e
+          matches="$(git grep -nE 'github\.com/sneat-co/[a-z0-9-]+/backend' -- 'backend/go.mod' ':(glob)backend/**/*.go' 2>&1)"
+          status=$?
+          set -e
+          if [ "$status" -ne 0 ] && [ "$status" -ne 1 ]; then
+            printf '%s\n' "$matches" >&2
+            exit "$status"
+          fi
+          violations=""
+          if [ "$status" -eq 0 ]; then
+            while IFS= read -r match; do
+              case "$match" in
+                *github.com/sneat-co/sneat-work/backend*|*github.com/sneat-co/ext-*/backend*) ;;
+                *) violations="${violations}${match}"$'\n' ;;
+              esac
+            done <<< "$matches"
+          fi
+          if [[ -n "$violations" ]]; then
+            echo "Implementation imports are forbidden; use ext-<id>/backend contracts or a consumer-owned port."
+            printf '%s' "$violations"
+            exit 1
+          fi
+
+  backend:
+    needs: architecture
+    uses: strongo/cicd/.github/workflows/workflow.yml@63952f8f48296bf5cbce9c91be579827b7b9cd06
+    permissions:
+      contents: write
+    secrets:
+      GH_TOKEN: ${{ secrets.SNEAT_CI_READWRITE_TOKEN }}
+    with:
+      working_directory: backend
+      GOPRIVATE: github.com/sneat-co
+      goprivate_git_host: github.com/sneat-co
+      tag_prefix: backend/v
+      # Baseline measured when Flow was extracted; do not lower it.
+      min_test_coverage_percent: 39
