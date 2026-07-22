@@ -6,7 +6,7 @@ require (
 	cloud.google.com/go/firestore v1.24.0
 	github.com/dal-go/dalgo v0.63.0
 	github.com/dal-go/dalgo2firestore v0.9.5
-	github.com/sneat-co/ext-contactus/backend v0.1.3
+	github.com/sneat-co/ext-contactus/backend v0.1.5
 	github.com/sneat-co/sneat-core-modules v0.53.4
 	github.com/sneat-co/sneat-go-core v0.60.3
 	github.com/stretchr/testify v1.11.1

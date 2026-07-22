@@ -76,6 +76,8 @@ github.com/rogpeppe/go-internal v1.14.1 h1:UQB4HGPB6osV0SQTLymcB4TgvyWu6ZyliaW0t
 github.com/rogpeppe/go-internal v1.14.1/go.mod h1:MaRKkUm5W0goXpeCfT7UZI6fk/L7L7so1lCWt35ZSgc=
 github.com/sneat-co/ext-contactus/backend v0.1.3 h1:h3GzME09Rc9cVVkQOy/c9U+0nViwztnsuDKJFnPdKgI=
 github.com/sneat-co/ext-contactus/backend v0.1.3/go.mod h1:4Bv1YKmcoNPHIrgIcNX4NAtb55OyToxwzkWNOB5Ma/k=
+github.com/sneat-co/ext-contactus/backend v0.1.5 h1:eJ6j/6jt/XpM/FeOeKYJJTFOaoILL9VvyxDcmqyojSY=
+github.com/sneat-co/ext-contactus/backend v0.1.5/go.mod h1:4Bv1YKmcoNPHIrgIcNX4NAtb55OyToxwzkWNOB5Ma/k=
 github.com/sneat-co/sneat-core-modules v0.53.4 h1:jQOfLBBy7lXr3ZThcf7/AjfYjA9hUKQ+d9e4DpnsxKw=
 github.com/sneat-co/sneat-core-modules v0.53.4/go.mod h1:o0twkit6dv7M+yXbSAxwyKy+XXF8Qhnvjn6WaLW4z1M=
 github.com/sneat-co/sneat-go-core v0.60.3 h1:S/rc0Em28U8HcgcsxpvnsuvcEI3Bk2Z5BFYnJf7kFos=
