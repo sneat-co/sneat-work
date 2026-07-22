@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
@@ -20,8 +21,8 @@ type WorkerParams struct {
 }
 
 type workerItem struct {
-	Key    *dal.Key
-	Record dal.Record
+	Key    *record.Key
+	Record record.Record
 }
 
 func (v workerItem) GetID() string {
@@ -81,10 +82,10 @@ var GetMeetingAndSpace = func(ctx context.Context, tx dal.ReadwriteTransaction, 
 	params.Meeting = WorkerMeeting{
 		workerItem: workerItem{
 			Key:    meetingKey,
-			Record: dal.NewRecordWithData(meetingKey, recordFactory.NewRecordData()),
+			Record: record.NewRecordWithData(meetingKey, recordFactory.NewRecordData()),
 		},
 	}
-	records := []dal.Record{
+	records := []record.Record{
 		params.Meeting.Record,
 		params.Space.Record,
 	}

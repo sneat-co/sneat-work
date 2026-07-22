@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/ext-contactus/backend/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/ext-contactus/backend/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-core-modules/auth/facade4auth"
@@ -90,7 +91,7 @@ func seedSpaceMembership(t *testing.T, spaceID coretypes.SpaceID, u authUser, co
 		space := dbo4spaceus.NewSpaceEntry(spaceID)
 		contactusSpace := flowcontactus.NewSpaceEntry(spaceID)
 		user := dbo4userus.NewUserEntry(u.uid)
-		if err := tx.GetMulti(ctx, []dal.Record{space.Record, contactusSpace.Record, user.Record}); err != nil {
+		if err := tx.GetMulti(ctx, []record.Record{space.Record, contactusSpace.Record, user.Record}); err != nil {
 			return err
 		}
 
@@ -145,7 +146,7 @@ func seedSpaceMembership(t *testing.T, spaceID coretypes.SpaceID, u authUser, co
 		space.Record.MarkAsChanged()
 		contactusSpace.Record.MarkAsChanged()
 		user.Record.MarkAsChanged()
-		for _, rec := range []dal.Record{space.Record, contactusSpace.Record, user.Record} {
+		for _, rec := range []record.Record{space.Record, contactusSpace.Record, user.Record} {
 			if err := tx.Set(ctx, rec); err != nil {
 				return err
 			}

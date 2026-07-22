@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
@@ -68,7 +69,7 @@ func TestStartRetrospective(t *testing.T) {
 
 	t.Run("should_succeed", func(t *testing.T) {
 		t.Run("new_upcoming_record", func(t *testing.T) {
-			txGetRetrospective = func(ctx context.Context, tx dal.ReadwriteTransaction, record dal.Record) (err error) {
+			txGetRetrospective = func(ctx context.Context, tx dal.ReadwriteTransaction, record record.Record) (err error) {
 				return nil
 			}
 			test(t, newRequest(UpcomingRetrospectiveID, space1, validDurations), expects{isNew: true})
