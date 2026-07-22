@@ -6,7 +6,8 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/update"
+	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-go-core/facade"
@@ -116,8 +117,8 @@ func addRetroItemToUserRetro(ctx facade.ContextWithUser, request AddRetroItemReq
 		started := time.Now()
 
 		userRetro := new(dbo4retrospectus.Retrospective)
-		userRetroRecord := dal.NewRecordWithData(userRetroKey, userRetro)
-		if err = tx.GetMulti(ctx, []dal.Record{user.Record, userRetroRecord}); err != nil {
+		userRetroRecord := record.NewRecordWithData(userRetroKey, userRetro)
+		if err = tx.GetMulti(ctx, []record.Record{user.Record, userRetroRecord}); err != nil {
 			return err
 		}
 
@@ -177,7 +178,7 @@ func addRetroItemToSpaceRetro(ctx facade.ContextWithUser, request AddRetroItemRe
 	err = facade.RunReadwriteTransaction(ctx, func(ctx context.Context, transaction dal.ReadwriteTransaction) error {
 		now := time.Now()
 		retrospective := new(dbo4retrospectus.Retrospective)
-		retrospectiveRecord := dal.NewRecordWithData(retrospectiveKey, retrospective)
+		retrospectiveRecord := record.NewRecordWithData(retrospectiveKey, retrospective)
 		var isNew bool
 
 		if err = txGetRetrospective(ctx, transaction, retrospectiveRecord); err != nil {

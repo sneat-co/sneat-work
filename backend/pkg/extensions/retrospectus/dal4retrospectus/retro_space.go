@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/record"
+	"github.com/dal-go/record"
 	dbo4spaceus2 "github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/retrospectus/const4retrospectus"
@@ -13,9 +13,9 @@ import (
 
 type RetroSpaceEntry = record.DataWithID[string, *dbo4retrospectus.RetroSpaceDbo]
 
-func NewRetroSpaceKey(id coretypes.SpaceID) *dal.Key {
+func NewRetroSpaceKey(id coretypes.SpaceID) *record.Key {
 	key := dbo4spaceus2.NewSpaceKey(id)
-	return dal.NewKeyWithParentAndID(key, dbo4spaceus2.SpaceModulesCollection, const4retrospectus.ExtensionID)
+	return record.NewKeyWithParentAndID(key, dbo4spaceus2.SpaceModulesCollection, const4retrospectus.ExtensionID)
 }
 
 func NewRetroSpaceEntry(spaceID coretypes.SpaceID) RetroSpaceEntry {

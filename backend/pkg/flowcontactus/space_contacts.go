@@ -11,7 +11,7 @@ import (
 	"context"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/record"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/ext-contactus/backend/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/ext-contactus/backend/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dal4spaceus"

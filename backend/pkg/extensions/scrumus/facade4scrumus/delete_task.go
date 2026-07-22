@@ -5,7 +5,7 @@ import (
 	"fmt"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/update"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/scrumus/dbo4scrumus"
 )

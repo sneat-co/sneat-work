@@ -6,6 +6,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/dalgo/mocks/mock_dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/scrumus/dbo4scrumus"
@@ -54,7 +55,7 @@ func TestGetScrum_ReadsExistingScrum(t *testing.T) {
 	// existing records: the space has the caller in UserIDs, and the scrum holds a task.
 	tx.EXPECT().
 		GetMulti(gomock.Any(), gomock.Any()).
-		DoAndReturn(func(_ context.Context, records []dal.Record) error {
+		DoAndReturn(func(_ context.Context, records []record.Record) error {
 			require.Len(t, records, 2)
 			for _, record := range records {
 				// Mark the record as retrieved before accessing its data pointer.

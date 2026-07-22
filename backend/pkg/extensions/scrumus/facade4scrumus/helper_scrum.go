@@ -5,7 +5,8 @@ import (
 	"fmt"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/update"
+	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/dbo4meetingus"
@@ -26,10 +27,10 @@ func runScrumWorker(ctx context.Context, userCtx facade.UserContext, request fac
 // reliably sets a not-found error on the probe record. This is used instead of
 // relying on a record's Exists() state carried over from a GetMulti, which the
 // firestore adapter can report as existing for a materialised-but-unsaved meeting.
-func meetingExists(ctx context.Context, tx dal.ReadwriteTransaction, key *dal.Key) (bool, error) {
-	probe := dal.NewRecordWithData(key, new(dbo4scrumus.Scrum))
+func meetingExists(ctx context.Context, tx dal.ReadwriteTransaction, key *record.Key) (bool, error) {
+	probe := record.NewRecordWithData(key, new(dbo4scrumus.Scrum))
 	if err := tx.Get(ctx, probe); err != nil {
-		if dal.IsNotFound(err) {
+		if record.IsNotFound(err) {
 			return false, nil
 		}
 		return false, err
@@ -50,7 +51,7 @@ func UpdateLastScrumIDIfNeeded(
 
 	var scrumSpace dal4scrumus.ScrumSpaceEntry
 	scrumSpace, err = dal4scrumus.GetScrumSpace(ctx, tx, params.Space.ID)
-	if err != nil && !dal.IsNotFound(err) {
+	if err != nil && !record.IsNotFound(err) {
 		return
 	}
 	if lastScrum := scrumSpace.Data.Last; lastScrum != nil && lastScrum.ID != "" && lastScrum.ID < scrumID {
@@ -60,7 +61,7 @@ func UpdateLastScrumIDIfNeeded(
 		scrum.ScrumIDs.Prev = lastScrum.ID
 		prevScrumKey := dbo4meetingus.NewMeetingKey(params.Space.ID, const4srumus.ExtensionID, lastScrum.ID)
 		prevScrum := new(dbo4scrumus.Scrum)
-		prevScrumRecord := dal.NewRecordWithData(prevScrumKey, prevScrum)
+		prevScrumRecord := record.NewRecordWithData(prevScrumKey, prevScrum)
 		if err = tx.Get(ctx, prevScrumRecord); err != nil {
 			return
 		}

@@ -6,7 +6,8 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/update"
+	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/ext-contactus/backend/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/facade4meetingus"
@@ -55,7 +56,7 @@ func moveRetroItemsFromUsers(ctx context.Context, tx dal.ReadwriteTransaction, p
 	// prepend N nil records, which crashes tx.GetMulti against a real backend
 	// (nil record has no Key). The nil-guard below was written for exactly this
 	// nil-free slice.
-	userRetroRecords := make([]dal.Record, 0, len(retrospective.Contacts))
+	userRetroRecords := make([]record.Record, 0, len(retrospective.Contacts))
 	for _, member := range retrospective.Contacts {
 		if member.UserID != "" && member.HasRole(const4contactus.SpaceMemberRoleContributor) {
 			userRetroRecords = append(userRetroRecords, getUserRetroRecord(member.UserID, params.Space.ID, new(dbo4retrospectus.Retrospective)))

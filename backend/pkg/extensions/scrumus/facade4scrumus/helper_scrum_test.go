@@ -7,6 +7,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/dalgo/mocks/mock_dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/dbo4meetingus"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/scrumus/const4srumus"
 	"github.com/stretchr/testify/assert"
@@ -24,7 +25,7 @@ func TestMeetingExists(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
 		tx := mock_dal.NewMockReadwriteTransaction(ctrl)
-		tx.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, record dal.Record) error {
+		tx.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, record record.Record) error {
 			return dal.NewErrNotFoundByKey(record.Key(), nil)
 		})
 		exists, err := meetingExists(context.Background(), tx, key)
@@ -36,7 +37,7 @@ func TestMeetingExists(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
 		tx := mock_dal.NewMockReadwriteTransaction(ctrl)
-		tx.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, record dal.Record) error {
+		tx.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, record record.Record) error {
 			record.SetError(nil) // mark as retrieved & existing
 			return nil
 		})

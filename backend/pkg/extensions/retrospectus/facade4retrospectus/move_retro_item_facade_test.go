@@ -6,7 +6,8 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/dalgo/mocks/mock_dal"
-	"github.com/dal-go/dalgo/update"
+	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/facade4meetingus"
@@ -41,7 +42,7 @@ func runMoveRetroItemThroughFacade(
 	// tx.Get hydrates the retrospective record with the stored data.
 	tx.EXPECT().
 		Get(gomock.Any(), gomock.Any()).
-		DoAndReturn(func(_ context.Context, record dal.Record) error {
+		DoAndReturn(func(_ context.Context, record record.Record) error {
 			record.SetError(nil)
 			target := record.Data().(*dbo4retrospectus.Retrospective)
 			*target = *stored
@@ -51,7 +52,7 @@ func runMoveRetroItemThroughFacade(
 	// tx.Update captures the persisted "items" tree.
 	tx.EXPECT().
 		Update(gomock.Any(), gomock.Any(), gomock.Any()).
-		DoAndReturn(func(_ context.Context, _ *dal.Key, updates []update.Update, _ ...dal.Precondition) error {
+		DoAndReturn(func(_ context.Context, _ *record.Key, updates []update.Update, _ ...dal.Precondition) error {
 			for _, u := range updates {
 				if u.FieldName() == "items" {
 					persisted, _ = u.Value().([]*dbo4retrospectus.RetroItem)

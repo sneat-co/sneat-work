@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/record"
+	"github.com/dal-go/record"
 	dbo4spaceus2 "github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/scrumus/dbo4scrumus"
@@ -14,9 +14,9 @@ const ScrumusModuleID coretypes.ExtID = "scrumus"
 
 type ScrumSpaceEntry = record.DataWithID[coretypes.ExtID, *dbo4scrumus.ScrumSpaceDto]
 
-func NewScrumSpaceKey(id coretypes.SpaceID) *dal.Key {
+func NewScrumSpaceKey(id coretypes.SpaceID) *record.Key {
 	key := dbo4spaceus2.NewSpaceKey(id)
-	return dal.NewKeyWithParentAndID(key, dbo4spaceus2.SpaceModulesCollection, ScrumusModuleID)
+	return record.NewKeyWithParentAndID(key, dbo4spaceus2.SpaceModulesCollection, ScrumusModuleID)
 }
 
 func NewScrumSpaceEntry(id coretypes.SpaceID) ScrumSpaceEntry {

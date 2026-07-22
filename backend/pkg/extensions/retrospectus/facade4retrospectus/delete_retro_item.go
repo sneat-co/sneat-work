@@ -5,7 +5,8 @@ import (
 	"fmt"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/update"
+	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/retrospectus/dbo4retrospectus"
 	"github.com/strongo/validation"
@@ -36,7 +37,7 @@ func deleteUserRetroItem(ctx context.Context, userCtx facade.UserContext, reques
 	userRetroKey := dbo4retrospectus.NewUserRetrospectiveKey(uid, request.SpaceID)
 	return facade.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		userRetro := new(dbo4retrospectus.Retrospective)
-		userRetroRecord := dal.NewRecordWithData(userRetroKey, userRetro)
+		userRetroRecord := record.NewRecordWithData(userRetroKey, userRetro)
 		if err = tx.Get(ctx, userRetroRecord); err != nil {
 			return err
 		}

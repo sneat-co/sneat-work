@@ -6,7 +6,8 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/update"
+	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	dbo4userus2 "github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-go-core/facade"
@@ -25,9 +26,9 @@ func FixCounts(ctx facade.ContextWithUser, request FixCountsRequest) (err error)
 		var retroSpace dal4retrospectus.RetroSpaceEntry
 		retroSpace, err = dal4retrospectus.GetRetroSpaceEntry(ctx, tx, request.SpaceID)
 		user := new(dbo4userus2.UserDbo)
-		userRecord := dal.NewRecordWithData(userRef, user)
+		userRecord := record.NewRecordWithData(userRef, user)
 
-		if err := tx.GetMulti(ctx, []dal.Record{userRecord, team.Record}); err != nil {
+		if err := tx.GetMulti(ctx, []record.Record{userRecord, team.Record}); err != nil {
 			return err
 		}
 		if retroSpace.Data.UpcomingRetro == nil {

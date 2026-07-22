@@ -8,7 +8,8 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/update"
+	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/facade4meetingus"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/scrumus/dbo4scrumus"
@@ -111,7 +112,7 @@ var addTaskInTransaction = func(
 		if err = scrum.Validate(); err != nil {
 			return nil, err
 		}
-		scrumRecord := dal.NewRecordWithData(params.Meeting.Key, scrum)
+		scrumRecord := record.NewRecordWithData(params.Meeting.Key, scrum)
 		if err = tx.Set(ctx, scrumRecord); err != nil {
 			return nil, fmt.Errorf("failed to update scrum record: %v", err)
 		}
@@ -128,7 +129,7 @@ func AddTask(ctx facade.ContextWithUser, request AddTaskRequest) (response *AddT
 
 	err = runScrumWorker(ctx, ctx.User(), request.Request,
 		func(ctx context.Context, tx dal.ReadwriteTransaction, params facade4meetingus.WorkerParams) (err error) {
-			if err := tx.GetMulti(ctx, []dal.Record{params.SpaceModuleEntry.Record, params.Meeting.Record}); err != nil {
+			if err := tx.GetMulti(ctx, []record.Record{params.SpaceModuleEntry.Record, params.Meeting.Record}); err != nil {
 				return err
 			}
 			response, err = addTaskInTransaction(ctx, params.UserID(), tx, request, params)

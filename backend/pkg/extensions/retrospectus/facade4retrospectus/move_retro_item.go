@@ -5,7 +5,8 @@ import (
 	"fmt"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/update"
+	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/retrospectus/dbo4retrospectus"
 )
@@ -14,7 +15,7 @@ import (
 func MoveRetroItem(ctx facade.ContextWithUser, request MoveRetroItemRequest) (err error) {
 	userCtx := ctx.User()
 	uid := userCtx.GetUserID()
-	var retrospectiveKey *dal.Key
+	var retrospectiveKey *record.Key
 	if request.MeetingID == UpcomingRetrospectiveID {
 		retrospectiveKey = dbo4retrospectus.NewUserRetrospectiveKey(uid, request.SpaceID)
 	} else {
@@ -23,7 +24,7 @@ func MoveRetroItem(ctx facade.ContextWithUser, request MoveRetroItemRequest) (er
 
 	err = facade.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		retrospective := new(dbo4retrospectus.Retrospective)
-		retrospectiveRecord := dal.NewRecordWithData(retrospectiveKey, retrospective)
+		retrospectiveRecord := record.NewRecordWithData(retrospectiveKey, retrospective)
 
 		err = tx.Get(ctx, retrospectiveRecord)
 		//err = txGetRetrospective(ctx, tx, retrospectiveRecord)
