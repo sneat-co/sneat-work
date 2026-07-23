@@ -4,7 +4,7 @@ go 1.26
 
 require (
 	cloud.google.com/go/firestore v1.24.0
-	github.com/dal-go/dalgo v0.63.1
+	github.com/dal-go/dalgo v0.63.2
 	github.com/dal-go/dalgo2firestore v0.9.6
 	github.com/dal-go/record v0.1.0
 	github.com/sneat-co/ext-contactus/backend v0.1.7

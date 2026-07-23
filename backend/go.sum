@@ -26,6 +26,8 @@ github.com/crediterra/money v0.3.3 h1:kHdaJ8a/t8OF3npmWmbk0AUeu2LdWodfcAJVU1b0K4
 github.com/crediterra/money v0.3.3/go.mod h1:0BT7dzPk4Wv+Wi8J6sxlFbCknYioLWVVQM4ciMJh6TI=
 github.com/dal-go/dalgo v0.63.1 h1:GEJAGlNH5xGLdFasSIRrYdqGfd0+4A9DGQ843qJQbyA=
 github.com/dal-go/dalgo v0.63.1/go.mod h1:LtD5XVzb1kAdXaRcWVNy4F2ROC4fqR4jqD3q/GD4fJQ=
+github.com/dal-go/dalgo v0.63.2 h1:L3hDte5QaorZngNK619V1zKach4qfeb9jOQQUsn4vrc=
+github.com/dal-go/dalgo v0.63.2/go.mod h1:LtD5XVzb1kAdXaRcWVNy4F2ROC4fqR4jqD3q/GD4fJQ=
 github.com/dal-go/dalgo2firestore v0.9.6 h1:gd5hxtPd2rgog+VZbSzpN31F/wXf9M9wKbcMMHGezyg=
 github.com/dal-go/dalgo2firestore v0.9.6/go.mod h1:tUOm356wtrPG4+TkOUhEUdCZWJwmnThD3LpJCVoi+sY=
 github.com/dal-go/record v0.1.0 h1:hA4143oZwIgtBH/1BRTUEZMCpDfXQr3ONlVXX8USCNg=
