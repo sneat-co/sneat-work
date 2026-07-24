@@ -1,0 +1,161 @@
+---
+/**
+ * LOCAL COPY — pending @sneat/astro@0.2.0 publish. See the banner comment
+ * in `../data/pricing.ts` for the full rationale + swap-over TODO.
+ * ---------------------------------------------------------------------
+ * Byte-for-byte copy of @sneat/astro's `src/components/PricingTiers.astro`
+ * (sneat-astro PR https://github.com/sneat-co/sneat-astro/pull/2), only the
+ * type import path below is rewritten to the local `../data/pricing`.
+ *
+ * === Original header ===
+ * A responsive grid of subscription-pricing cards, plus an optional quiet
+ * "too big for these tiers?" contact line underneath. Cards are pure data —
+ * name, price, features, an optional launch badge, and a CTA — the
+ * component holds no product copy of its own. Pass `sneatWorkPricing` (see
+ * `@sneat/astro/data/pricing`) for the canonical Sneat.work-family ladder,
+ * or any other `PricingTier[]` for a site-specific one.
+ *
+ * The section wrapper (eyebrow, heading, lede, `id="pricing"` anchor) stays
+ * the page's job, same as `ServiceCard` — this component renders only the
+ * grid + footnote so it composes into any page layout.
+ *
+ * Each card and its CTA carry `data-tier={tier.id}` so a site's own script
+ * can hook a click (e.g. to prefill a waitlist form or intercept a
+ * lifetime-plan checkout) without the component knowing anything about
+ * waitlists, checkout, or plan semantics.
+ */
+import type { PricingTier, PricingContactLine } from '../data/pricing';
+
+interface Props {
+  tiers: PricingTier[];
+  contactLine?: PricingContactLine;
+}
+
+const { tiers, contactLine } = Astro.props;
+---
+
+<div class="pricing-tiers">
+  <div class="plans">
+    {
+      tiers.map((tier) => (
+        <article class:list={['plan', { featured: tier.featured }]} data-tier={tier.id}>
+          {tier.badge && <p class="plan-badge">{tier.badge}</p>}
+          <h3>{tier.name}</h3>
+          <p class="plan-price">{tier.price}</p>
+          {tier.priceNote && <p class="plan-price-note">{tier.priceNote}</p>}
+          <ul class="plan-points">
+            {tier.features.map((f) => (
+              <li>{f}</li>
+            ))}
+          </ul>
+          <a
+            class:list={['btn', tier.featured ? 'btn-primary' : 'btn-secondary', 'plan-cta']}
+            href={tier.cta.href}
+            data-tier={tier.id}
+          >
+            {tier.cta.label}
+          </a>
+        </article>
+      ))
+    }
+  </div>
+
+  {
+    contactLine && (
+      <p class="pricing-footnote text-center">
+        {contactLine.text}{' '}
+        <a href={contactLine.href}>{contactLine.linkLabel}</a>.
+      </p>
+    )
+  }
+</div>
+
+<style>
+  .plans {
+    display: grid;
+    gap: var(--space-2);
+    grid-template-columns: repeat(auto-fit, minmax(215px, 1fr));
+    align-items: stretch;
+  }
+  .plan {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius);
+    padding: var(--space-3) var(--space-2) var(--space-2);
+    box-shadow: var(--shadow);
+  }
+  .plan.featured {
+    border: 2px solid var(--color-accent);
+    background: var(
+      --color-accent-soft,
+      color-mix(in srgb, var(--color-accent) 10%, var(--color-surface))
+    );
+  }
+  .plan-badge {
+    position: absolute;
+    top: -0.85rem;
+    left: 50%;
+    transform: translateX(-50%);
+    white-space: nowrap;
+    background: var(--color-accent);
+    color: var(--color-accent-text, #fff);
+    font-size: 0.72rem;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    padding: 0.3rem 0.8rem;
+    border-radius: var(--radius-pill, 999px);
+    margin: 0;
+  }
+  .plan h3 {
+    font-size: 1.05rem;
+    margin: 0 0 0.3rem;
+  }
+  .plan-price {
+    font-size: 1.7rem;
+    font-weight: 800;
+    color: var(--color-text);
+    margin: 0;
+    line-height: 1.15;
+  }
+  .plan-price-note {
+    font-size: 0.85rem;
+    color: var(--color-text-muted);
+    margin: 0.15rem 0 var(--space-2);
+  }
+  .plan-points {
+    list-style: none;
+    margin: 0 0 var(--space-2);
+    padding: 0;
+    display: grid;
+    gap: 0.4rem;
+    font-size: 0.88rem;
+    color: var(--color-text-muted);
+  }
+  .plan-points li::before {
+    content: '✓ ';
+    color: var(--color-accent);
+    font-weight: 700;
+  }
+  .plan-cta {
+    margin-top: auto;
+    font-size: 0.85rem;
+    padding: 0.65rem 0.9rem;
+    text-align: center;
+  }
+  .pricing-footnote {
+    max-width: 640px;
+    margin: var(--space-3) auto 0;
+    font-size: 0.92rem;
+    color: var(--color-text-muted);
+  }
+  .pricing-footnote a {
+    font-weight: 600;
+  }
+  .text-center {
+    text-align: center;
+  }
+</style>
