@@ -104,7 +104,7 @@
     "typescript-eslint": "^8.63.0",
     "verdaccio": "^6.7.4",
     "vite": "^7.3.6",
-    "vite-tsconfig-paths": "^5.1.4",
+    "vite-tsconfig-paths": "^6.0.0",
     "vitest": "4.1.10"
   },
   "nx": {
