@@ -9,7 +9,7 @@ require (
 	github.com/dal-go/record v0.1.0
 	github.com/sneat-co/ext-contactus/backend v0.1.7
 	github.com/sneat-co/sneat-core-modules v0.53.6
-	github.com/sneat-co/sneat-go-core v0.60.4
+	github.com/sneat-co/sneat-go-core v0.62.0
 	github.com/stretchr/testify v1.11.1
 	github.com/strongo/random v0.0.1
 	github.com/strongo/slice v0.3.5
