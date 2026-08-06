@@ -4,9 +4,9 @@ go 1.26
 
 require (
 	cloud.google.com/go/firestore v1.24.0
-	github.com/dal-go/dalgo v0.63.2
+	github.com/dal-go/dalgo v0.64.4
 	github.com/dal-go/dalgo2firestore v0.9.6
-	github.com/dal-go/record v0.1.0
+	github.com/dal-go/record v0.1.2
 	github.com/sneat-co/ext-contactus/backend v0.1.7
 	github.com/sneat-co/sneat-core-modules v0.53.6
 	github.com/sneat-co/sneat-go-core v0.62.0
@@ -24,7 +24,7 @@ require (
 	cloud.google.com/go/auth/oauth2adapt v0.2.8 // indirect
 	cloud.google.com/go/compute/metadata v0.9.0 // indirect
 	cloud.google.com/go/longrunning v1.2.0 // indirect
-	github.com/RoaringBitmap/roaring/v2 v2.22.0 // indirect
+	github.com/RoaringBitmap/roaring/v2 v2.24.0 // indirect
 	github.com/alexsergivan/transliterator v1.0.1 // indirect
 	github.com/bits-and-blooms/bitset v1.24.6 // indirect
 	github.com/bots-go-framework/bots-fw-store v0.12.0 // indirect

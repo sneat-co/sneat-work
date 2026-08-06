@@ -30,7 +30,7 @@ func runMoveRetroItemThroughFacade(
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
-	db := mock_dal.NewMockDB(ctrl)
+	db := mock_dal.NewMockBackend(ctrl)
 	tx := mock_dal.NewMockReadwriteTransaction(ctrl)
 
 	db.EXPECT().
@@ -61,7 +61,7 @@ func runMoveRetroItemThroughFacade(
 			return nil
 		})
 
-	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), db), "user1")
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), dal.NewDB(db)), "user1")
 	err = MoveRetroItem(ctx, request)
 	return persisted, err
 }
