@@ -42,7 +42,7 @@ func TestGetScrum_ReadsExistingScrum(t *testing.T) {
 	const spaceID = "space1"
 	const meetingID = "2024-07-10"
 
-	db := mock_dal.NewMockDB(ctrl)
+	db := mock_dal.NewMockBackend(ctrl)
 	tx := mock_dal.NewMockReadwriteTransaction(ctrl)
 
 	db.EXPECT().
@@ -76,7 +76,7 @@ func TestGetScrum_ReadsExistingScrum(t *testing.T) {
 			return nil
 		})
 
-	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), db), uid)
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), dal.NewDB(db)), uid)
 	scrum, err := GetScrum(ctx, GetScrumRequest{SpaceID: spaceID, MeetingID: meetingID})
 	require.NoError(t, err)
 
