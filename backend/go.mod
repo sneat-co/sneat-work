@@ -3,9 +3,9 @@ module github.com/sneat-co/sneat-work/backend
 go 1.26
 
 require (
-	cloud.google.com/go/firestore v1.24.0
-	github.com/dal-go/dalgo v0.64.4
-	github.com/dal-go/dalgo2firestore v0.10.3
+	cloud.google.com/go/firestore v1.25.0
+	github.com/dal-go/dalgo v0.64.6
+	github.com/dal-go/dalgo2firestore v0.10.6
 	github.com/dal-go/record v0.1.2
 	github.com/sneat-co/ext-contactus/backend v0.1.7
 	github.com/sneat-co/sneat-core-modules v0.53.6
@@ -59,10 +59,10 @@ require (
 	golang.org/x/sys v0.47.0 // indirect
 	golang.org/x/text v0.40.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
-	google.golang.org/api v0.291.0 // indirect
+	google.golang.org/api v0.292.0 // indirect
 	google.golang.org/genproto v0.0.0-20260319201613-d00831a3d3e7 // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20260630182238-925bb5da69e7 // indirect
-	google.golang.org/genproto/googleapis/rpc v0.0.0-20260724162435-b2f20204f0df // indirect
+	google.golang.org/genproto/googleapis/rpc v0.0.0-20260803160001-6ac0973c030d // indirect
 	google.golang.org/grpc v1.83.0 // indirect
 	google.golang.org/protobuf v1.36.11 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
