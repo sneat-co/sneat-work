@@ -2,11 +2,11 @@ import { SpaceType } from '@sneat/core';
 import { IListGroup } from '@sneat/extension-work-contract';
 
 // Built-in default list groups shown for a space, for instant UX before/alongside
-// the lists persisted on the space DBO. Personal (private) and family spaces both
+// the lists persisted on the space DBO. Personal and family spaces both
 // get To Buy / To Do; other space types have no built-ins. Shared by the lists
 // page and the Work space menu so they stay consistent.
 export function builtInListGroups(spaceType?: SpaceType): IListGroup[] {
-  if (spaceType !== 'family' && spaceType !== 'private') {
+  if (spaceType !== 'family' && spaceType !== 'personal') {
     return [];
   }
   return [

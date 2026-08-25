@@ -1,3 +1,41 @@
+overrides:
+  '@angular/router': 22.1.3
+  '@angular/platform-server': 22.1.3
+  '@angular/platform-browser-dynamic': 22.1.3
+  '@angular/platform-browser': 22.1.3
+  '@angular/forms': 22.1.3
+  '@angular/core': 22.1.3
+  '@angular/compiler': 22.1.3
+  '@angular/common': 22.1.3
+  '@angular/animations': 22.1.3
+  '@sneat/api-firebase-auth': 0.26.4
+  '@sneat/api-public': 0.26.4
+  '@sneat/api': 0.26.4
+  '@sneat/app-auth': 0.26.4
+  '@sneat/app-ionic': 0.26.4
+  '@sneat/app-public': 0.26.4
+  '@sneat/app': 0.26.4
+  '@sneat/auth-core': 0.26.4
+  '@sneat/auth-models': 0.26.4
+  '@sneat/auth-ui': 0.26.4
+  '@sneat/components': 0.26.4
+  '@sneat/core-public': 0.26.4
+  '@sneat/core': 0.26.4
+  '@sneat/data': 0.26.4
+  '@sneat/datagrid': 0.26.4
+  '@sneat/dto': 0.26.4
+  '@sneat/extension-calendarius-contract': 0.26.4
+  '@sneat/extension-calendarius-internal': 0.26.4
+  '@sneat/extension-calendarius-shared': 0.26.4
+  '@sneat/grid': 0.26.4
+  '@sneat/logging': 0.26.4
+  '@sneat/space-components': 0.26.4
+  '@sneat/space-models': 0.26.4
+  '@sneat/space-nav-ionic': 0.26.4
+  '@sneat/space-nav-router': 0.26.4
+  '@sneat/space-services': 0.26.4
+  '@sneat/ui': 0.26.4
+  '@sneat/wizard': 0.26.4
 packages:
   - '.'
 

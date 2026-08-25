@@ -56,6 +56,14 @@
     "serve": {
       "continuous": true,
       "executor": "@angular/build:dev-server",
+      "options": {
+        "port": 4301,
+        // Vite's prebundle cache resolves through the git commondir and can
+        // read/write the CANONICAL clone's .angular/cache when served from a
+        // linked worktree, producing "partially compiled library" / JIT
+        // compiler runtime errors. Production builds are unaffected.
+        "prebundle": false
+      },
       "configurations": {
         "production": {
           "buildTarget": "work-app:build:production"
@@ -81,7 +89,7 @@
       "executor": "@nx/web:file-server",
       "options": {
         "buildTarget": "work-app:build",
-        "port": 4200,
+        "port": 4301,
         "staticFilePath": "dist/apps/work-app/browser",
         "spa": true
       }
