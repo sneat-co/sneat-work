@@ -1,6 +1,6 @@
 module github.com/sneat-co/sneat-work/backend
 
-go 1.26
+go 1.27.0
 
 require (
 	cloud.google.com/go/firestore v1.25.0
