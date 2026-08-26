@@ -4,12 +4,12 @@ go 1.27.0
 
 require (
 	cloud.google.com/go/firestore v1.25.0
-	github.com/dal-go/dalgo v0.64.8
+	github.com/dal-go/dalgo v0.66.0
 	github.com/dal-go/dalgo2firestore v0.10.9
-	github.com/dal-go/record v0.1.2
+	github.com/dal-go/record v0.1.3
 	github.com/sneat-co/sneat-core-modules v0.53.6
 	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.3
-	github.com/sneat-co/sneat-go-core v0.63.0
+	github.com/sneat-co/sneat-go-core v0.66.4
 	github.com/stretchr/testify v1.12.1
 	github.com/strongo/random v0.0.1
 	github.com/strongo/slice v0.3.7
