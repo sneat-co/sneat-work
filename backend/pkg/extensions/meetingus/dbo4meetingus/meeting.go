@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"time"
 
-	briefs4contactus2 "github.com/sneat-co/ext-contactus/backend/contactusmodels/briefs4contactus"
-	"github.com/sneat-co/ext-contactus/backend/contactusmodels/const4contactus"
+	briefs4contactus2 "github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
+	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
 	core "github.com/sneat-co/sneat-go-core"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 	"github.com/strongo/slice"

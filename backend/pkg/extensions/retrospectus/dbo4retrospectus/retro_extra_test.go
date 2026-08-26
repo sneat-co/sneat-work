@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sneat-co/ext-contactus/backend/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
+	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/dbo4meetingus"
 	"github.com/stretchr/testify/assert"
 )
