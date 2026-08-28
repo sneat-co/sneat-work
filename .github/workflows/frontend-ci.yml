@@ -1,0 +1,14 @@
+name: Frontend CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  nx:
+    name: lint · test · build
+    uses: sneat-co/cicd/.github/workflows/nx-ci.yml@main
+    with:
+      working-directory: "."
+      targets: "lint test build"
