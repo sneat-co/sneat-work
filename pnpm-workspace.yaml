@@ -6,45 +6,45 @@ overrides:
   # resolvable — so it keeps getting pulled back in on every `pnpm install`
   # even with no direct dependency on it. `-` tells pnpm to never resolve it.
   'zone.js': '-'
-  '@angular-devkit/core': 22.1.5
-  '@angular-devkit/schematics': 22.1.5
-  '@angular/router': 22.1.3
-  '@angular/platform-server': 22.1.3
-  '@angular/platform-browser-dynamic': 22.1.3
-  '@angular/platform-browser': 22.1.3
-  '@angular/forms': 22.1.3
-  '@angular/core': 22.1.3
-  '@angular/compiler': 22.1.3
-  '@angular/common': 22.1.3
-  '@angular/animations': 22.1.3
-  '@sneat/api-firebase-auth': 0.27.2
-  '@sneat/api-public': 0.27.2
-  '@sneat/api': 0.27.2
-  '@sneat/app-auth': 0.27.2
-  '@sneat/app-ionic': 0.27.2
-  '@sneat/app-public': 0.27.2
-  '@sneat/app': 0.27.2
-  '@sneat/auth-core': 0.27.2
-  '@sneat/auth-models': 0.27.2
-  '@sneat/auth-ui': 0.27.2
-  '@sneat/components': 0.27.2
-  '@sneat/core-public': 0.27.2
-  '@sneat/core': 0.27.2
-  '@sneat/data': 0.27.2
-  '@sneat/datagrid': 0.27.2
-  '@sneat/dto': 0.27.2
+  '@angular-devkit/core': 22.1.6
+  '@angular-devkit/schematics': 22.1.6
+  '@angular/router': 22.1.4
+  '@angular/platform-server': 22.1.4
+  '@angular/platform-browser-dynamic': 22.1.4
+  '@angular/platform-browser': 22.1.4
+  '@angular/forms': 22.1.4
+  '@angular/core': 22.1.4
+  '@angular/compiler': 22.1.4
+  '@angular/common': 22.1.4
+  '@angular/animations': 22.1.4
+  '@sneat/api-firebase-auth': 0.27.6
+  '@sneat/api-public': 0.27.6
+  '@sneat/api': 0.27.6
+  '@sneat/app-auth': 0.27.6
+  '@sneat/app-ionic': 0.27.6
+  '@sneat/app-public': 0.27.6
+  '@sneat/app': 0.27.6
+  '@sneat/auth-core': 0.27.6
+  '@sneat/auth-models': 0.27.6
+  '@sneat/auth-ui': 0.27.6
+  '@sneat/components': 0.27.6
+  '@sneat/core-public': 0.27.6
+  '@sneat/core': 0.27.6
+  '@sneat/data': 0.27.6
+  '@sneat/datagrid': 0.27.6
+  '@sneat/dto': 0.27.6
   '@sneat/extension-calendarius-contract': 0.27.3
-  '@sneat/extension-calendarius-internal': 0.26.4
-  '@sneat/extension-calendarius-shared': 0.26.4
-  '@sneat/grid': 0.27.2
-  '@sneat/logging': 0.27.2
-  '@sneat/space-components': 0.27.2
-  '@sneat/space-models': 0.27.2
-  '@sneat/space-nav-ionic': 0.27.2
-  '@sneat/space-nav-router': 0.27.2
-  '@sneat/space-services': 0.27.2
-  '@sneat/ui': 0.27.2
-  '@sneat/wizard': 0.27.2
+  '@sneat/extension-calendarius-internal': 0.27.2
+  '@sneat/extension-calendarius-shared': 0.27.2
+  '@sneat/grid': 0.27.6
+  '@sneat/logging': 0.27.6
+  '@sneat/space-components': 0.27.6
+  '@sneat/space-models': 0.27.6
+  '@sneat/space-nav-ionic': 0.27.6
+  '@sneat/space-nav-router': 0.27.6
+  '@sneat/space-services': 0.27.6
+  '@sneat/ui': 0.27.6
+  '@sneat/wizard': 0.27.6
 packages:
   - '.'
 
