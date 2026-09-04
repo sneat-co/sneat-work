@@ -11,6 +11,7 @@
     "build:app": "cd .. && npx nx build work-app --base-href=/",
     "preview": "astro preview",
     "astro": "astro",
+    "test:worker": "node --test worker.test.js",
     "smoke": "node ../scripts/post-deploy-smoke.mjs"
   },
   "dependencies": {
