@@ -70,7 +70,7 @@ deployment (hostname-routed in `landings/worker.js`):
 | Host | Serves |
 |------|--------|
 | `sneat.work` | Public **Astro** landings: `/`, `/team/`, `/flow/`, `/privacy/` |
-| `sneat.work/bench/` | WB Workbench website, independently deployed from private `sneat-co/workbench-web` |
+| `sneat.work/bench` | WB Workbench website, independently deployed by the `workbench-web` Worker from private `sneat-co/workbench-web` |
 | `app.sneat.work` | The authenticated **Angular** app (`work-app`, root-mounted SPA) |
 
 Team (the merged former **Sneat.team**) lives at [`sneat.work/team/`](https://sneat.work/team/);
@@ -78,10 +78,11 @@ Flow at [`sneat.work/flow/`](https://sneat.work/flow/). `sneat.team` → `sneat.
 (301). App deep links use `app.sneat.work/space/:spaceType/:spaceID`.
 
 The Workbench site is owned and deployed independently by the private
-`sneat-co/workbench-web` repository through the `wb-sneat-dev` Cloudflare Worker.
+`sneat-co/workbench-web` repository through the `workbench-web` Cloudflare Worker.
 That Worker owns only `sneat.work/bench` and `sneat.work/bench/*`; this repository
 reserves the namespace and links to it but does not build or deploy its assets.
-The former `wb.sneat.dev` host redirects permanently (308) to
+The repository's separate redirect-only `wb-sneat-dev` Worker keeps the former
+`wb.sneat.dev` host and redirects permanently (308) to
 `https://sneat.work/bench`, preserving the remainder of the path and the query string.
 
 ```sh
