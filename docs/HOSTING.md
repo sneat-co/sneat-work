@@ -174,10 +174,16 @@ so deep links look like `https://app.sneat.work/space/{spaceType}/{spaceID}`.
 ### Independent Workbench route
 
 The private `sneat-co/workbench-web` repository owns the Workbench website and
-deploys the `workbench-web` Cloudflare Worker. Its zone routes are deliberately
-narrow: `sneat.work/bench` and `sneat.work/bench/*`. The `sneat-work` Worker
-reserves `/bench` as a public namespace, so an absent narrow route returns 404
-rather than redirecting visitors to `app.sneat.work`.
+deploys the `workbench-web` Cloudflare Worker. Cloudflare route matching includes
+the query string, so the route is `sneat.work/bench*`; an exact `/bench` route
+would miss `/bench?source=docs`. Inside the Worker, a strict pathname check serves
+only `/bench` and `/bench/*`. The original query remains on the request, including
+at the canonical root. Lookalike prefixes such as `/benchmark` delegate unchanged
+through the `SNEAT_WORK` service binding to the parent `sneat-work` Worker.
+
+The parent Worker reserves `/bench` as a public namespace, so a missing or
+nondispatched Bench request returns 404 rather than redirecting visitors to
+`app.sneat.work`.
 
 The same repository deploys a separate redirect-only `wb-sneat-dev` Worker for
 the legacy `wb.sneat.dev` hostname. It returns a 308 redirect to
@@ -234,8 +240,9 @@ attached, point it at `app.sneat.work`.
 - **Landing** = Astro static build (Cloudflare Workers static assets), owns
   `sneat.work` `/` and the module pages.
 - **Workbench** = independent static site from private `sneat-co/workbench-web`,
-  served by `workbench-web` only at `/bench` and `/bench/*`; its separate
-  `wb-sneat-dev` Worker redirects the legacy hostname.
+  dispatched to `workbench-web` by `sneat.work/bench*`, strictly served only at
+  pathname `/bench` and `/bench/*`, with other matches delegated through
+  `SNEAT_WORK`; its separate `wb-sneat-dev` Worker redirects the legacy hostname.
 - **App** = the Angular SPA (`apps/work-app`), assembled into the same `dist/` and
   served on **`app.sneat.work`** (root-mounted), not under `/app/`.
 - **One worker, two custom domains**, hostname-routed in `worker.js` — a single

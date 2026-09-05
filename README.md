@@ -79,8 +79,11 @@ Flow at [`sneat.work/flow/`](https://sneat.work/flow/). `sneat.team` → `sneat.
 
 The Workbench site is owned and deployed independently by the private
 `sneat-co/workbench-web` repository through the `workbench-web` Cloudflare Worker.
-That Worker owns only `sneat.work/bench` and `sneat.work/bench/*`; this repository
-reserves the namespace and links to it but does not build or deploy its assets.
+Cloudflare dispatches `sneat.work/bench*` to that Worker so requests such as
+`/bench?source=docs` are included. The Worker serves only pathname `/bench` or
+`/bench/*`; lookalike prefixes such as `/benchmark` delegate unchanged through
+its `SNEAT_WORK` service binding to this `sneat-work` Worker. This repository
+reserves the Bench namespace and links to it but does not build or deploy its assets.
 The repository's separate redirect-only `wb-sneat-dev` Worker keeps the former
 `wb.sneat.dev` host and redirects permanently (308) to
 `https://sneat.work/bench`, preserving the remainder of the path and the query string.
