@@ -3,6 +3,7 @@
 const links = [
   { href: "/team/", label: "Team" },
   { href: "/flow/", label: "Flow" },
+  { href: "/bench", label: "Workbench" },
   { href: "/#modules", label: "Modules" },
 ];
 // The authenticated Sneat Work app is served from app.sneat.work.
@@ -23,6 +24,7 @@ const APP_URL = "https://app.sneat.work";
       </ul>
     </nav>
 
+    <a href="/bench" class="mobile-workbench">Workbench</a>
     <a href={APP_URL} class="btn signin">Open app</a>
   </div>
 </header>
@@ -81,10 +83,20 @@ const APP_URL = "https://app.sneat.work";
     text-decoration: none;
     transform: translateY(-2px);
   }
+  .mobile-workbench {
+    display: none;
+    margin-left: auto;
+    color: var(--color-text-muted);
+    font-size: 0.9rem;
+    font-weight: 600;
+  }
 
   @media (max-width: 820px) {
     nav {
       display: none;
+    }
+    .mobile-workbench {
+      display: inline;
     }
   }
 </style>

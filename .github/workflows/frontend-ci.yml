@@ -6,6 +6,14 @@ on:
   pull_request:
 
 jobs:
+  landing-router:
+    name: landing router tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test Cloudflare Worker routing
+        run: node --test landings/worker.test.js
+
   nx:
     name: lint · test · build
     uses: sneat-co/cicd/.github/workflows/nx-ci.yml@main

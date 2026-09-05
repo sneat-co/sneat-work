@@ -27,7 +27,10 @@ const MARKETING_HOST = 'sneat.work';
 const RESERVED_LOCALES = ['en'];
 
 // Top-level marketing pages that Astro builds (each -> dist/<name>/index.html).
-const RESERVED_PAGES = ['team', 'flow', 'privacy'];
+// Bench is served by the independent workbench-web Worker on a narrower zone
+// route. Reserve it here as well so a missing/nondispatched Bench request gets
+// a truthful 404 instead of being redirected into the authenticated app.
+const RESERVED_PAGES = ['team', 'flow', 'privacy', 'bench'];
 
 function isReservedPublicPath(pathname) {
   let p = pathname || '/';

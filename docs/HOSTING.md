@@ -162,6 +162,7 @@ hostname in `worker.js`:
 | Host | Serves |
 |------|--------|
 | `sneat.work` | Public product & module landings (`/`, `/team/`, `/flow/`, `/privacy/`) |
+| `sneat.work/bench` | WB Workbench website from the independent `workbench-web` Worker |
 | `app.sneat.work` | The authenticated Sneat Work Angular app (root-mounted SPA) |
 
 The Angular app is still assembled into the single `dist/` (see
@@ -169,6 +170,28 @@ The Angular app is still assembled into the single `dist/` (see
 gets a landing page or the app SPA shell (`index.app.html`). The app's real route
 scheme is `/space/:spaceType/:spaceID` (+ module segments like `/lists`, `/retros`),
 so deep links look like `https://app.sneat.work/space/{spaceType}/{spaceID}`.
+
+### Independent Workbench route
+
+The private `sneat-co/workbench-web` repository owns the Workbench website and
+deploys the `workbench-web` Cloudflare Worker. Cloudflare route matching includes
+the query string, so the route is `sneat.work/bench*`; an exact `/bench` route
+would miss `/bench?source=docs`. Inside the Worker, a strict pathname check serves
+only `/bench` and `/bench/*`. The original query remains on the request, including
+at the canonical root. Lookalike prefixes such as `/benchmark` delegate unchanged
+through the `SNEAT_WORK` service binding to the parent `sneat-work` Worker.
+
+The parent Worker reserves `/bench` as a public namespace, so a missing or
+nondispatched Bench request returns 404 rather than redirecting visitors to
+`app.sneat.work`.
+
+The same repository deploys a separate redirect-only `wb-sneat-dev` Worker for
+the legacy `wb.sneat.dev` hostname. It returns a 308 redirect to
+`https://sneat.work/bench`, preserving the request's path suffix and query
+string. There is no service binding between these Workers.
+
+Firebase Auth's more-specific `app.sneat.work/__/*` zone route is unchanged and
+continues to target `firebase-auth-proxy`; it is outside both Bench routes.
 
 > **Departure from ADR-0001 (recorded, deliberate).** [ADR-0001](https://github.com/sneat-co/backstage/blob/main/docs/decisions/0001-root-mounted-app-routing.md)
 > mandates a same-origin root-mount so the marketing page can read the app's
@@ -216,6 +239,10 @@ attached, point it at `app.sneat.work`.
 
 - **Landing** = Astro static build (Cloudflare Workers static assets), owns
   `sneat.work` `/` and the module pages.
+- **Workbench** = independent static site from private `sneat-co/workbench-web`,
+  dispatched to `workbench-web` by `sneat.work/bench*`, strictly served only at
+  pathname `/bench` and `/bench/*`, with other matches delegated through
+  `SNEAT_WORK`; its separate `wb-sneat-dev` Worker redirects the legacy hostname.
 - **App** = the Angular SPA (`apps/work-app`), assembled into the same `dist/` and
   served on **`app.sneat.work`** (root-mounted), not under `/app/`.
 - **One worker, two custom domains**, hostname-routed in `worker.js` — a single
