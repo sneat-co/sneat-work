@@ -9,6 +9,6 @@ export default defineConfig({
   site: "https://sneat.work",
   output: "static",
   outDir: "./dist",
-  // Bench is independently deployed, but belongs in the apex site's URL graph.
-  integrations: [sitemap({ customPages: ["https://sneat.work/bench"] })],
+  // Workbench is independently deployed, but belongs in the apex site's URL graph.
+  integrations: [sitemap({ customPages: ["https://sneat.dev/wb"] })],
 });
