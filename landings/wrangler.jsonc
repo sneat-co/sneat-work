@@ -5,18 +5,21 @@
   "name": "sneat-work",
   "compatibility_date": "2026-06-23",
   "workers_dev": true,
-  // Edge router: reserved public paths -> landing; everything else -> the
-  // root-mounted Angular SPA (index.app.html). run_worker_first makes the Worker
-  // authoritative for the split (see worker.js).
+  // Static assets with ONE Worker-handled path. `/` is host-dependent
+  // (app.sneat.work -> app shell, sneat.work -> landing home), which assets
+  // config cannot express, so `run_worker_first` lists only "/". Everything
+  // else is served by static assets without a Worker invocation. Unknown paths
+  // get the app shell (dist/index.html) via the SPA fallback, which is what
+  // app.sneat.work deep links (/space/..., /my, /login) need.
   "main": "worker.js",
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
-    "run_worker_first": true,
-    "not_found_handling": "none",
+    "run_worker_first": ["/"],
+    "not_found_handling": "single-page-application",
   },
-  // Two custom domains on ONE worker (single deployment, hostname-routed in
-  // worker.js):
+  // Two custom domains on ONE worker (single deployment; only `/` is
+  // hostname-routed, in worker.js):
   //   sneat.work      -> public product & module landings (marketing)
   //   app.sneat.work  -> the authenticated Sneat Work application (root SPA)
   //
@@ -35,11 +38,5 @@
   "routes": [
     { "pattern": "sneat.work", "custom_domain": true },
     { "pattern": "app.sneat.work", "custom_domain": true }
-  ],
-  // Marketing/app split is LIVE (2026-07-13): app.sneat.work serves the app,
-  // Firebase authorised domain + OAuth + the app.sneat.work/__/* auth-proxy route
-  // are in place, so app deep links on sneat.work 301 to app.sneat.work.
-  "vars": {
-    "APP_SPLIT_ENABLED": "true"
-  }
+  ]
 }
