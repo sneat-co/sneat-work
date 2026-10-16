@@ -65,7 +65,7 @@ pnpm exec nx run-many -t lint test build
 ## Hosting — `sneat.work` (marketing) + `app.sneat.work` (app)
 
 The `sneat-work` Cloudflare worker serves **two custom domains** from one
-deployment (hostname-routed in `landings/worker.js`):
+deployment (static assets; only `/` is hostname-routed, in `landings/worker.js`):
 
 | Host | Serves |
 |------|--------|
@@ -97,7 +97,7 @@ npx wrangler deploy --config wrangler.jsonc
 ```
 
 Deploy config: `landings/wrangler.jsonc` (worker `sneat-work`; custom domains
-`sneat.work` + `app.sneat.work`; `APP_SPLIT_ENABLED` go-live switch). CI:
+`sneat.work` + `app.sneat.work`; `run_worker_first: ["/"]`). CI:
 `.github/workflows/deploy-landings.yml`. Attaching `app.sneat.work`, the Firebase
 authorised domain, and the auth `/__/*` route are **manual** steps — see
 [`docs/HOSTING.md`](docs/HOSTING.md). Decision:

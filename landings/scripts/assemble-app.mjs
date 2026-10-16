@@ -1,13 +1,15 @@
 // Merge the Angular app build into the landing `dist/` to produce the single
 // distribution the Cloudflare Worker serves.
 //
-// The landing owns `dist/index.html` (the `/` home). The app is root-mounted, so
-// its own `index.html` would clobber the landing home — instead we store it as
-// `dist/index.app.html` (the SPA shell the Worker serves for app deep links).
+// The app is root-mounted and its `index.html` is the SPA shell, which the
+// static-assets SPA fallback (`not_found_handling: single-page-application`)
+// serves for every unknown path (app deep links). So the app owns
+// `dist/index.html`, and the Astro landing home moves to `dist/landing.html`;
+// worker.js serves it for `/` on sneat.work (the only Worker-handled path).
 // Angular's hashed JS/CSS and `assets/` do not collide with Astro's `_astro/`.
 //
 // Run AFTER `astro build` (writes dist/) and the app build (writes browser/).
-import { cp, access } from 'node:fs/promises';
+import { cp, access, rename } from 'node:fs/promises';
 import { sep } from 'node:path';
 
 // landings/ sits one level under the monorepo root; nx writes the app build to
@@ -24,16 +26,11 @@ try {
   );
 }
 
-// Copy the app build into dist, but never overwrite the landing's index.html.
-await cp(BROWSER, DIST, {
-  recursive: true,
-  force: true,
-  filter: (src) => !src.endsWith(`${sep}index.html`),
-});
+// The landing home becomes landing.html before the app shell takes index.html.
+await rename(`${DIST}/index.html`, `${DIST}/landing.html`);
 
-// The app's index.html becomes the SPA shell served for application deep links.
-await cp(`${BROWSER}/index.html`, `${DIST}/index.app.html`, { force: true });
+await cp(BROWSER, DIST, { recursive: true, force: true });
 
 console.log(
-  'Assembled Angular app into landing dist (SPA shell: dist/index.app.html).',
+  'Assembled Angular app into landing dist (app shell: dist/index.html, landing home: dist/landing.html).',
 );
