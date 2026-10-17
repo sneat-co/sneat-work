@@ -6,6 +6,7 @@ import (
 
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
+	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/dbo4meetingus"
 	"github.com/stretchr/testify/assert"
 )
@@ -314,5 +315,182 @@ func TestRetroSpaceDbo_ActiveRetro(t *testing.T) {
 		active := &dbo4spaceus.SpaceMeetingInfo{ID: "m1", Stage: "active"}
 		v := &RetroSpaceDbo{Active: active}
 		assert.Equal(t, *active, v.ActiveRetro())
+	})
+}
+
+func TestRetroItem_Validate_More(t *testing.T) {
+	t.Run("missing_created", func(t *testing.T) {
+		item := &RetroItem{ID: "i1", Title: "T"}
+		assert.Error(t, item.Validate())
+	})
+
+	t.Run("by_missing_title", func(t *testing.T) {
+		item := &RetroItem{ID: "i1", Title: "T", Created: time.Now(), By: &RetroUser{UserID: "u1"}}
+		assert.Error(t, item.Validate())
+	})
+
+	t.Run("by_missing_userid", func(t *testing.T) {
+		item := &RetroItem{ID: "i1", Title: "T", Created: time.Now(), By: &RetroUser{Title: "User"}}
+		assert.Error(t, item.Validate())
+	})
+
+	t.Run("child_invalid", func(t *testing.T) {
+		item := &RetroItem{
+			ID: "p1", Title: "Parent", Created: time.Now(),
+			Children: []*RetroItem{{ID: ""}},
+		}
+		assert.Error(t, item.Validate())
+	})
+
+	t.Run("child_same_id_as_parent", func(t *testing.T) {
+		item := &RetroItem{
+			ID: "p1", Title: "Parent", Created: time.Now(),
+			Children: []*RetroItem{{ID: "p1", Title: "Child", Created: time.Now()}},
+		}
+		assert.Error(t, item.Validate())
+	})
+
+	t.Run("duplicate_child_id", func(t *testing.T) {
+		item := &RetroItem{
+			ID: "p1", Title: "Parent", Created: time.Now(),
+			Children: []*RetroItem{
+				{ID: "c1", Title: "C1", Created: time.Now()},
+				{ID: "c1", Title: "C2", Created: time.Now()},
+			},
+		}
+		assert.Error(t, item.Validate())
+	})
+}
+
+func TestMoveRetroItem_More(t *testing.T) {
+	t.Run("get_map_error_duplicate_ids", func(t *testing.T) {
+		items := []*RetroItem{
+			{ID: "dup"},
+			{ID: "dup"},
+		}
+		err := MoveRetroItem(items, "dup", TreePosition{Parent: "p"}, TreePosition{Parent: "p"})
+		assert.Error(t, err)
+	})
+
+	t.Run("already_belongs_to_to_parent_with_clamped_index", func(t *testing.T) {
+		items := []*RetroItem{
+			{ID: "p1", Children: []*RetroItem{{ID: "other"}}},
+			{ID: "p2", Children: []*RetroItem{
+				{ID: "item1"},
+				{ID: "item2"},
+				{ID: "item3"},
+			}},
+		}
+		// from says p1, but item1 is already in p2
+		// indexAtToParent = 0, len(p2.Children) = 3 > 0+1, so to.Index = len - 1 = 2
+		err := MoveRetroItem(items, "item1", TreePosition{Parent: "p1", Index: 0}, TreePosition{Parent: "p2", Index: 0})
+		assert.NoError(t, err)
+	})
+
+	t.Run("already_belongs_to_to_parent_without_clamped_index", func(t *testing.T) {
+		items := []*RetroItem{
+			{ID: "p1", Children: []*RetroItem{{ID: "other"}}},
+			{ID: "p2", Children: []*RetroItem{
+				{ID: "item1"},
+			}},
+		}
+		// len(p2.Children) = 1 <= 0+1
+		err := MoveRetroItem(items, "item1", TreePosition{Parent: "p1", Index: 0}, TreePosition{Parent: "p2", Index: 0})
+		assert.NoError(t, err)
+	})
+
+	t.Run("same_parent_not_at_from_index_and_not_in_children", func(t *testing.T) {
+		// Moving node where from.Parent == to.Parent, but id is not in fromParent.Children
+		child := &RetroItem{ID: "c1"}
+		parent := &RetroItem{ID: "p1", Children: []*RetroItem{{ID: "other"}}}
+		// synthetic tree where nodesByID has c1 with parent p1, but p1.Children doesn't have c1
+		items := []*RetroItem{parent, child}
+		err := MoveRetroItem(items, "c1", TreePosition{Parent: "p1", Index: 0}, TreePosition{Parent: "p1", Index: 0})
+		assert.NoError(t, err)
+	})
+}
+
+func TestGetUpdatePath_ParentNotInByID(t *testing.T) {
+	node := RetroItemTreeNode{
+		item:   &RetroItem{ID: "child"},
+		parent: &RetroItem{ID: "synthetic_root"},
+		index:  2,
+	}
+	assert.Equal(t, "items.2", node.GetUpdatePath(map[string]*RetroItemTreeNode{}))
+}
+
+func TestGetMapOfRetroItemsByID_NestedError(t *testing.T) {
+	root := &RetroItem{
+		ID: "root",
+		Children: []*RetroItem{
+			{
+				ID: "child",
+				Children: []*RetroItem{
+					{ID: "dup"},
+					{ID: "dup"},
+				},
+			},
+		},
+	}
+	_, err := GetMapOfRetroItemsByID(root, make(map[string]*RetroItemTreeNode))
+	assert.Error(t, err)
+}
+
+func TestRetrospective_Validate_More(t *testing.T) {
+	t.Run("meeting_validate_fails", func(t *testing.T) {
+		v := &Retrospective{
+			Meeting: dbo4meetingus.Meeting{
+				Timer: &dbo4meetingus.Timer{Status: "bogus"},
+			},
+			Stage:          StageUpcoming,
+			TimeLastAction: ptrTime(time.Now()),
+			Settings:       RetrospectiveSettings{MaxVotesPerUser: 3},
+		}
+		assert.Error(t, v.Validate())
+	})
+
+	brief := briefs4contactus.ContactBrief{
+		WithUserID: dbmodels.WithUserID{UserID: "u1"},
+		Type:       briefs4contactus.ContactTypePerson,
+		Title:      "User 1",
+	}
+	brief.Roles = []string{"contributor"}
+	validContacts := map[string]*dbo4meetingus.MeetingMemberBrief{
+		"c1": {ContactBrief: brief},
+	}
+
+	t.Run("user_exceeded_max_votes", func(t *testing.T) {
+		v := &Retrospective{
+			Meeting: dbo4meetingus.Meeting{
+				UserIDs:  []string{"u1"},
+				Contacts: validContacts,
+			},
+			Stage:          StageReview,
+			TimeLastAction: ptrTime(time.Now()),
+			Settings:       RetrospectiveSettings{MaxVotesPerUser: 2},
+			Items: []*RetroItem{
+				{ID: "i1", Title: "T1", Created: time.Now(), VotesByUser: map[string]int{"u1": 2}},
+				{ID: "i2", Title: "T2", Created: time.Now(), VotesByUser: map[string]int{"u1": 1}},
+			},
+		}
+		err := v.Validate()
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "exceeded maximum number of votes")
+	})
+
+	t.Run("counts_by_user_id_in_has_member_id", func(t *testing.T) {
+		v := &Retrospective{
+			Meeting: dbo4meetingus.Meeting{
+				UserIDs:  []string{"u1"},
+				Contacts: validContacts,
+			},
+			Stage:          StageUpcoming,
+			TimeLastAction: ptrTime(time.Now()),
+			Settings:       RetrospectiveSettings{MaxVotesPerUser: 5},
+			CountsByMemberAndType: map[string]map[string]int{
+				"u1": {RetroItemTypeGood: 1},
+			},
+		}
+		assert.NoError(t, v.Validate())
 	})
 }

@@ -15,6 +15,11 @@ import (
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/scrumus/dbo4scrumus"
 )
 
+var (
+	randInt31n                = rand.Int31n
+	updateLastScrumIDIfNeeded = UpdateLastScrumIDIfNeeded
+)
+
 var addTaskInTransaction = func(
 	ctx context.Context,
 	uid string,
@@ -51,7 +56,7 @@ var addTaskInTransaction = func(
 	}
 
 	for request.Task == "" {
-		randomID := strconv.Itoa(int(rand.Int31n(9999)))
+		randomID := strconv.Itoa(int(randInt31n(9999)))
 		for _, task := range tasks {
 			if task.ID == randomID {
 				continue
@@ -74,7 +79,7 @@ var addTaskInTransaction = func(
 		return nil, err
 	}
 
-	if err = UpdateLastScrumIDIfNeeded(ctx, tx, params); err != nil {
+	if err = updateLastScrumIDIfNeeded(ctx, tx, params); err != nil {
 		return nil, err
 	}
 

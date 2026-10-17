@@ -9,7 +9,6 @@ import (
 	"github.com/dal-go/record"
 	"github.com/dal-go/record/update"
 	dbo4spaceus2 "github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
-	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	dbo4userus2 "github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-go-core/facade"
@@ -27,7 +26,7 @@ func StartRetrospective(ctx facade.ContextWithUser, request StartRetrospectiveRe
 
 	retrospective := new(dbo4retrospectus.Retrospective)
 
-	err = flowcontactus.RunSpaceWorker(ctx, request.SpaceID,
+	err = runSpaceWorker(ctx, request.SpaceID,
 		func(ctx context.Context, tx dal.ReadwriteTransaction, params *flowcontactus.SpaceWorkerParams) (err error) {
 			team := params.Space
 
@@ -46,7 +45,7 @@ func StartRetrospective(ctx facade.ContextWithUser, request StartRetrospectiveRe
 			}
 
 			var retroSpace dal4retrospectus.RetroSpaceEntry
-			retroSpace, err = dal4retrospectus.GetRetroSpaceEntry(ctx, tx, request.SpaceID)
+			retroSpace, err = getRetroSpaceEntry(ctx, tx, request.SpaceID)
 			if err != nil && !record.IsNotFound(err) {
 				return err
 			}
@@ -97,20 +96,10 @@ func StartRetrospective(ctx facade.ContextWithUser, request StartRetrospectiveRe
 					return fmt.Errorf("failed to check retrospetive record for existence: %w", err)
 				}
 			} else if err = retrospectiveRecord.Error(); err != nil {
-				if record.IsNotFound(err) {
-					isNewRetrospective = true
-				} else {
-					return fmt.Errorf("retrospectiveRecord.Error(): %w", err)
-				}
+				return fmt.Errorf("retrospectiveRecord.Error(): %w", err)
 			} else if !retrospectiveRecord.Exists() {
 				isNewRetrospective = true
 			}
-
-			//if err = txGetRetrospective(ctx, tx, retrospectiveRecord); err != nil {
-			//	return err
-			//}
-
-			isNewRetrospective = !retrospectiveRecord.Exists()
 
 			var usersWithRetroItems map[string]userRetroItems
 
@@ -153,11 +142,8 @@ func StartRetrospective(ctx facade.ContextWithUser, request StartRetrospectiveRe
 					})
 				}
 			} else {
-				if retrospective != nil && retrospective.TimeStarted != nil { // Already started
+				if retrospective.TimeStarted != nil { // Already started
 					return nil
-				}
-				if retrospective == nil {
-					retrospective = &dbo4retrospectus.Retrospective{}
 				}
 				retrospective.Timer = &timer
 				retrospective.StartedBy = &byUser
@@ -213,7 +199,7 @@ type userRetroItems struct {
 	byType dbo4retrospectus.RetroItemsByType
 }
 
-func getUsersWithRetroItems(ctx context.Context, tx dal.ReadwriteTransaction, team dbo4spaceus2.SpaceEntry, retroSpace dal4retrospectus.RetroSpaceEntry) (usersWithRetroItemByUserID map[string]userRetroItems, err error) {
+var getUsersWithRetroItems = func(ctx context.Context, tx dal.ReadwriteTransaction, team dbo4spaceus2.SpaceEntry, retroSpace dal4retrospectus.RetroSpaceEntry) (usersWithRetroItemByUserID map[string]userRetroItems, err error) {
 	teamUsersCount := len(team.Data.UserIDs)
 	usersWithRetroItemByUserID = make(map[string]userRetroItems, teamUsersCount)
 	userIDs := make([]string, 0, teamUsersCount)
@@ -221,13 +207,13 @@ func getUsersWithRetroItems(ctx context.Context, tx dal.ReadwriteTransaction, te
 		userIDs = append(userIDs, userID)
 	}
 	userKeys := dbo4userus2.NewUserKeys(userIDs)
-	var usersRecords []record.Record // []*dbo4userus.UserDbo
+	usersRecords := make([]record.Record, len(userKeys))
 	users := make([]*dbo4userus2.UserDbo, len(userKeys))
 	for i, userKey := range userKeys {
 		users[i] = new(dbo4userus2.UserDbo)
-		usersRecords[i] = record.NewRecordWithData(userKey, users)
+		usersRecords[i] = record.NewRecordWithData(userKey, users[i])
 	}
-	err = dal4userus.TxGetUsers(ctx, tx, usersRecords)
+	err = txGetUsers(ctx, tx, usersRecords)
 	if err != nil {
 		return nil, err
 	}

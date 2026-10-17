@@ -175,6 +175,14 @@ func TestMeeting_Validate_Contacts_and_UserIDs(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name: "user_in_user_ids_not_in_contacts",
+			meeting: build([]string{"u1", "u2"}, map[string]*MeetingMemberBrief{
+				"c1": newMemberBrief("u1", const4contactus.SpaceMemberRoleContributor),
+			}),
+			wantErr: true,
+		},
+
+		{
 			name: "user_both_participant_and_spectator",
 			meeting: build([]string{"u1"}, map[string]*MeetingMemberBrief{
 				"c1": newMemberBrief("u1",

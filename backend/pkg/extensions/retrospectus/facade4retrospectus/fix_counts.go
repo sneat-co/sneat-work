@@ -19,12 +19,12 @@ import (
 func FixCounts(ctx facade.ContextWithUser, request FixCountsRequest) (err error) {
 	userCtx := ctx.User()
 	uid := userCtx.GetUserID()
-	return facade.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+	return runReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		now := time.Now()
 		userRef := dbo4userus2.NewUserKey(uid)
 		team := dbo4spaceus.NewSpaceEntry(request.SpaceID)
 		var retroSpace dal4retrospectus.RetroSpaceEntry
-		retroSpace, err = dal4retrospectus.GetRetroSpaceEntry(ctx, tx, request.SpaceID)
+		retroSpace, err = getRetroSpaceEntry(ctx, tx, request.SpaceID)
 		user := new(dbo4userus2.UserDbo)
 		userRecord := record.NewRecordWithData(userRef, user)
 

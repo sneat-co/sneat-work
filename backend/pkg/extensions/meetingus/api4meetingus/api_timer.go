@@ -40,14 +40,17 @@ func toggleTimerEndpoint(params facade4meetingus.Params, requestValidator func(r
 		if requestValidator != nil {
 			if err = requestValidator(request); err != nil {
 				apicore.ReturnError(ctx, w, r, err)
+				return
 			}
 		}
 		response, err := toggleTimer(ctx, facade4meetingus.ToggleParams{Params: params, Request: request})
 		if err == nil {
 			if err = response.Validate(); err != nil {
 				apicore.ReturnError(ctx, w, r, err)
+				return
 			}
 		}
 		apicore.ReturnJSON(ctx, w, r, http.StatusOK, err, response)
+
 	}
 }

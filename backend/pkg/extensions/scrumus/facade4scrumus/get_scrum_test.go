@@ -2,6 +2,7 @@ package facade4scrumus
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/dal-go/dalgo/dal"
@@ -85,4 +86,24 @@ func TestGetScrum_ReadsExistingScrum(t *testing.T) {
 	assert.Equal(t, "Member 1", status.Member.Title)
 	require.Len(t, status.ByType["todo"], 1)
 	assert.Equal(t, "t1", status.ByType["todo"][0].ID)
+}
+
+func TestGetScrum_Error(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	db := mock_dal.NewMockBackend(ctrl)
+	tx := mock_dal.NewMockReadwriteTransaction(ctrl)
+
+	db.EXPECT().
+		RunReadwriteTransaction(gomock.Any(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(ctx context.Context, f func(context.Context, dal.ReadwriteTransaction) error, _ ...dal.TransactionOption) error {
+			return f(ctx, tx)
+		})
+
+	tx.EXPECT().GetMulti(gomock.Any(), gomock.Any()).Return(errors.New("db error"))
+
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), dal.NewDB(db)), "u1")
+	_, err := GetScrum(ctx, GetScrumRequest{SpaceID: "s1", MeetingID: "2024-07-10"})
+	assert.Error(t, err)
 }

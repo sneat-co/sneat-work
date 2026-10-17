@@ -211,11 +211,6 @@ func (v *Scrum) Validate() error {
 			return err
 		}
 	}
-	if v.Timer != nil {
-		if err := v.Timer.Validate(); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 

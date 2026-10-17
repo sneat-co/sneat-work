@@ -44,6 +44,11 @@ type WorkerMeeting struct {
 	workerItem
 }
 
+// NewWorkerMeeting creates a new WorkerMeeting
+func NewWorkerMeeting(key *record.Key, rec record.Record) WorkerMeeting {
+	return WorkerMeeting{workerItem: workerItem{Key: key, Record: rec}}
+}
+
 // Data returns *dbo4meetingus.Meeting
 func (v WorkerMeeting) Data() *dbo4meetingus.Meeting {
 	return v.Record.Data().(dbo4meetingus.MeetingInstance).BaseMeeting()

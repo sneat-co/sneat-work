@@ -35,7 +35,7 @@ func DeleteRetroItem(ctx facade.ContextWithUser, request RetroItemRequest) (err 
 func deleteUserRetroItem(ctx context.Context, userCtx facade.UserContext, request RetroItemRequest) (err error) {
 	uid := userCtx.GetUserID()
 	userRetroKey := dbo4retrospectus.NewUserRetrospectiveKey(uid, request.SpaceID)
-	return facade.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+	return runReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		userRetro := new(dbo4retrospectus.Retrospective)
 		userRetroRecord := record.NewRecordWithData(userRetroKey, userRetro)
 		if err = tx.Get(ctx, userRetroRecord); err != nil {

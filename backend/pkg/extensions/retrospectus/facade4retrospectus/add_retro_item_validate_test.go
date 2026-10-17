@@ -29,6 +29,7 @@ func TestRetroItemRequest_Validate(t *testing.T) {
 		{name: "missing_space", mutate: func(r *RetroItemRequest) { r.SpaceID = "" }, wantErr: true},
 		{name: "missing_meeting", mutate: func(r *RetroItemRequest) { r.MeetingID = "" }, wantErr: true},
 		{name: "missing_type", mutate: func(r *RetroItemRequest) { r.Type = "" }, wantErr: true},
+		{name: "unknown_type", mutate: func(r *RetroItemRequest) { r.Type = "unknown" }, wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

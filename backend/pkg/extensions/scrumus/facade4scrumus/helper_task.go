@@ -18,7 +18,7 @@ type taskWorkerParams struct {
 
 type taskWorker = func(ctx context.Context, tx dal.ReadwriteTransaction, params taskWorkerParams) (err error)
 
-func runTaskWorker(ctx context.Context, userCtx facade.UserContext, request TaskRequest, worker taskWorker) (err error) {
+var runTaskWorker = func(ctx context.Context, userCtx facade.UserContext, request TaskRequest, worker taskWorker) (err error) {
 	return runScrumWorker(ctx, userCtx, request.Request,
 		func(ctx context.Context, tx dal.ReadwriteTransaction, params facade4meetingus.WorkerParams) (err error) {
 			taskParams := taskWorkerParams{

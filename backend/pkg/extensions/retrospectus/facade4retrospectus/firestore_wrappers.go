@@ -7,7 +7,17 @@ import (
 	"github.com/dal-go/record"
 	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dal4spaceus"
+	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
+	"github.com/sneat-co/sneat-work/backend/pkg/extensions/retrospectus/dal4retrospectus"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/retrospectus/dbo4retrospectus"
+	"github.com/sneat-co/sneat-work/backend/pkg/flowcontactus"
+)
+
+var (
+	getRetroSpaceEntry = dal4retrospectus.GetRetroSpaceEntry
+	getUser            = dal4userus.GetUser
+	txGetUsers         = dal4userus.TxGetUsers
+	runSpaceWorker     = flowcontactus.RunSpaceWorker
 )
 
 //var fsRunTransaction = db.RunTransaction

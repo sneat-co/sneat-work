@@ -114,15 +114,13 @@ func ToggleTimer(ctx facade.ContextWithUser, params ToggleParams) (response Togg
 				if !isActive {
 					return nil
 				}
-				switch request.Operation {
-				case TimerOpStop:
+				if request.Operation == TimerOpStop {
 					timer.Status = TimerStatusStopped
-				case TimerOpPause:
+				} else {
 					timer.Status = TimerStatusPaused
-				default:
-					return errors.New("coding error for timer operation stop or pause: " + request.Operation)
 				}
 				elapsedSeconds := getElapsedSeconds()
+
 				timer.ElapsedSeconds += elapsedSeconds
 				if timer.ActiveMemberID != "" {
 					setMemberDuration(elapsedSeconds)
