@@ -15,8 +15,10 @@ var meetingParams = facade4meetingus.Params{
 	BeforeSafe:    beforeSafeScrum,
 }
 
+var updateLastScrumIDIfNeeded = facade4scrumus.UpdateLastScrumIDIfNeeded
+
 func beforeSafeScrum(ctx context.Context, tx dal.ReadwriteTransaction, params facade4meetingus.WorkerParams) error {
-	if err := facade4scrumus.UpdateLastScrumIDIfNeeded(ctx, tx, params); err != nil {
+	if err := updateLastScrumIDIfNeeded(ctx, tx, params); err != nil {
 		return fmt.Errorf("failed to update space with last scrum ID: %w", err)
 	}
 	return nil

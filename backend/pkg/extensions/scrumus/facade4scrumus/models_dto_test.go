@@ -50,6 +50,24 @@ func TestAddTaskRequest_Validate(t *testing.T) {
 				validation.MustBeFieldError(t, err, "MemberDto")
 			}
 		})
+		t.Run("type", func(t *testing.T) {
+			request := validRequest
+			request.Type = " "
+			if err := request.Validate(); err == nil {
+				t.Error("Should return error for empty type")
+			} else {
+				validation.MustBeFieldError(t, err, "Role")
+			}
+		})
+		t.Run("title", func(t *testing.T) {
+			request := validRequest
+			request.Title = " "
+			if err := request.Validate(); err == nil {
+				t.Error("Should return error for empty title")
+			} else {
+				validation.MustBeFieldError(t, err, "Title")
+			}
+		})
 		t.Run("date", func(t *testing.T) {
 			request := validRequest
 			request.MeetingID = " "
@@ -81,7 +99,7 @@ func TestAddTaskRequest_Validate(t *testing.T) {
 		})
 		t.Run("to_small", func(t *testing.T) {
 			request := validRequest
-			request.MeetingID = now.AddDate(0, 02, 1).Format(validDateFormat)
+			request.MeetingID = now.AddDate(0, 0, -10).Format(validDateFormat)
 			if err := request.Validate(); err == nil {
 				t.Error("Should return error for date too far in past")
 			} else {
@@ -92,25 +110,39 @@ func TestAddTaskRequest_Validate(t *testing.T) {
 }
 
 func TestTaskRequest_Validate(t *testing.T) {
+	validReq := TaskRequest{
+		Task:      "task1",
+		Type:      "done",
+		ContactID: "member1",
+		Request: facade4meetingus.Request{
+			SpaceRequest: dto4spaceus.SpaceRequest{
+				SpaceID: "space1",
+			},
+			MeetingID: "2020-12-13",
+		},
+	}
 	t.Run("empty", func(t *testing.T) {
 		request := TaskRequest{}
 		if err := request.Validate(); err == nil {
 			t.Fatalf("should return error for empty request")
 		}
 	})
-	t.Run("valid", func(t *testing.T) {
-		request := TaskRequest{
-			Task:      "task1",
-			Type:      "done",
-			ContactID: "member1",
-			Request: facade4meetingus.Request{
-				SpaceRequest: dto4spaceus.SpaceRequest{
-					SpaceID: "space1",
-				},
-				MeetingID: "2020-12-13",
-			},
+	t.Run("missing_type", func(t *testing.T) {
+		req := validReq
+		req.Type = ""
+		if err := req.Validate(); err == nil {
+			t.Fatal("expected error for empty type")
 		}
-		if err := request.Validate(); err != nil {
+	})
+	t.Run("missing_task", func(t *testing.T) {
+		req := validReq
+		req.Task = ""
+		if err := req.Validate(); err == nil {
+			t.Fatal("expected error for empty task")
+		}
+	})
+	t.Run("valid", func(t *testing.T) {
+		if err := validReq.Validate(); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 	})

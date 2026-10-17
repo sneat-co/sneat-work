@@ -2,62 +2,167 @@ package facade4retrospectus
 
 import (
 	"context"
+	"errors"
 	"testing"
 
+	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/dalgo/mocks/mock_dal"
+	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/retrospectus/dbo4retrospectus"
+	"github.com/stretchr/testify/assert"
+	"go.uber.org/mock/gomock"
 )
 
-func TestMoveRetroItem(t *testing.T) {
-	t.Skip("TODO: re-enable")
-	//var db dal.DB
-	//testdb.NewMockDB(t, db, testdb.WithProfile1())
-	//const uid = "123"
-
-	t.Run("Should fail", func(t *testing.T) {
-		t.Run("when retrospective not found by ID", func(t *testing.T) {
-			request := MoveRetroItemRequest{
-				Request: RetroRequest{
-					MeetingID: "non_existing_retro",
-					SpaceRequest: dto4spaceus.SpaceRequest{
-						SpaceID: "space1",
-					},
-				},
-				Item: "good1",
-				From: dbo4retrospectus.TreePosition{Parent: "goods", Index: 0},
-				To:   dbo4retrospectus.TreePosition{Parent: "goods", Index: 2},
-			}
-
-			ctx := facade.NewContextWithUserID(context.Background(), "user1")
-
-			err := MoveRetroItem(ctx, request)
-			if err == nil {
-				t.Fatal("Should fail")
-			}
-			t.Logf("Failed as expects: %v", err)
-		})
+func TestMoveRetroItem_EdgeCases(t *testing.T) {
+	origRunTx := runReadwriteTransaction
+	origTxUpdateRetro := txUpdateRetrospective
+	t.Cleanup(func() {
+		runReadwriteTransaction = origRunTx
+		txUpdateRetrospective = origTxUpdateRetro
 	})
 
-	t.Run("Should succeed", func(t *testing.T) {
-		request := MoveRetroItemRequest{
-			Request: RetroRequest{
-				MeetingID: "retro1",
-				SpaceRequest: dto4spaceus.SpaceRequest{
-					SpaceID: "space1",
-				},
+	ctx := facade.NewContextWithUserID(context.Background(), "u1")
+	baseReq := MoveRetroItemRequest{
+		Request: RetroRequest{
+			MeetingID: "m1",
+			SpaceRequest: dto4spaceus.SpaceRequest{
+				SpaceID: "s1",
 			},
+		},
+		Item: "i1",
+		From: dbo4retrospectus.TreePosition{Parent: "p1", Index: 0},
+		To:   dbo4retrospectus.TreePosition{Parent: "p1", Index: 1},
+	}
+
+	t.Run("tx_get_error", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		mockTx := mock_dal.NewMockReadwriteTransaction(ctrl)
+		mockTx.EXPECT().Get(gomock.Any(), gomock.Any()).Return(errors.New("get fail"))
+
+		runReadwriteTransaction = func(ctx context.Context, f func(context.Context, dal.ReadwriteTransaction) error, options ...dal.TransactionOption) error {
+			return f(ctx, mockTx)
 		}
 
-		t.Run("moving within same parent", func(t *testing.T) {
-			t.Skip("TODO: re-enable")
-			request.Item = "g1"
-			request.From = dbo4retrospectus.TreePosition{Parent: "goods", Index: 0}
-			request.To = dbo4retrospectus.TreePosition{Parent: "goods", Index: 1}
+		err := MoveRetroItem(ctx, baseReq)
+		assert.EqualError(t, err, "get fail")
+	})
 
-			if err := MoveRetroItem(facade.NewContextWithUserID(context.Background(), "user1"), request); err != nil {
-				t.Fatalf("failed to move retro item: %v", err)
-			}
+	t.Run("record_error", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		mockTx := mock_dal.NewMockReadwriteTransaction(ctrl)
+		mockTx.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, rec record.Record) error {
+			rec.SetError(errors.New("db error"))
+			return nil
 		})
+
+		runReadwriteTransaction = func(ctx context.Context, f func(context.Context, dal.ReadwriteTransaction) error, options ...dal.TransactionOption) error {
+			return f(ctx, mockTx)
+		}
+
+		err := MoveRetroItem(ctx, baseReq)
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "retrospectiveRecord.Error()")
+	})
+
+	t.Run("record_not_found", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		mockTx := mock_dal.NewMockReadwriteTransaction(ctrl)
+		mockTx.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, rec record.Record) error {
+			rec.SetError(record.ErrRecordNotFound)
+			return nil
+		})
+
+		runReadwriteTransaction = func(ctx context.Context, f func(context.Context, dal.ReadwriteTransaction) error, options ...dal.TransactionOption) error {
+			return f(ctx, mockTx)
+		}
+
+		err := MoveRetroItem(ctx, baseReq)
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "retrospective not found")
+	})
+
+	t.Run("move_retro_item_error", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		mockTx := mock_dal.NewMockReadwriteTransaction(ctrl)
+		mockTx.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, rec record.Record) error {
+			rec.SetError(nil)
+			retro := rec.Data().(*dbo4retrospectus.Retrospective)
+			retro.Items = []*dbo4retrospectus.RetroItem{}
+			return nil
+		})
+
+		runReadwriteTransaction = func(ctx context.Context, f func(context.Context, dal.ReadwriteTransaction) error, options ...dal.TransactionOption) error {
+			return f(ctx, mockTx)
+		}
+
+		err := MoveRetroItem(ctx, baseReq)
+		assert.Error(t, err)
+	})
+
+	t.Run("tx_update_error", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		mockTx := mock_dal.NewMockReadwriteTransaction(ctrl)
+		mockTx.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, rec record.Record) error {
+			rec.SetError(nil)
+			retro := rec.Data().(*dbo4retrospectus.Retrospective)
+			retro.Items = []*dbo4retrospectus.RetroItem{
+				{
+					ID: "p1",
+					Children: []*dbo4retrospectus.RetroItem{
+						{ID: "i1"},
+						{ID: "i2"},
+					},
+				},
+			}
+			return nil
+		})
+
+		runReadwriteTransaction = func(ctx context.Context, f func(context.Context, dal.ReadwriteTransaction) error, options ...dal.TransactionOption) error {
+			return f(ctx, mockTx)
+		}
+		txUpdateRetrospective = func(ctx context.Context, tx dal.ReadwriteTransaction, key *record.Key, retrospective *dbo4retrospectus.Retrospective, updates []update.Update, opts ...dal.Precondition) error {
+			return errors.New("update retro fail")
+		}
+
+		err := MoveRetroItem(ctx, baseReq)
+		assert.EqualError(t, err, "update retro fail")
+	})
+
+	t.Run("upcoming_retro_success", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		mockTx := mock_dal.NewMockReadwriteTransaction(ctrl)
+		mockTx.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, rec record.Record) error {
+			rec.SetError(nil)
+			retro := rec.Data().(*dbo4retrospectus.Retrospective)
+			retro.Items = []*dbo4retrospectus.RetroItem{
+				{
+					ID: "p1",
+					Children: []*dbo4retrospectus.RetroItem{
+						{ID: "i1"},
+						{ID: "i2"},
+					},
+				},
+			}
+			return nil
+		})
+
+		runReadwriteTransaction = func(ctx context.Context, f func(context.Context, dal.ReadwriteTransaction) error, options ...dal.TransactionOption) error {
+			return f(ctx, mockTx)
+		}
+		var updatedKey *record.Key
+		txUpdateRetrospective = func(ctx context.Context, tx dal.ReadwriteTransaction, key *record.Key, retrospective *dbo4retrospectus.Retrospective, updates []update.Update, opts ...dal.Precondition) error {
+			updatedKey = key
+			return nil
+		}
+
+		req := baseReq
+		req.MeetingID = UpcomingRetrospectiveID
+		err := MoveRetroItem(ctx, req)
+		assert.NoError(t, err)
+		assert.NotNil(t, updatedKey)
+		assert.Equal(t, "s1", updatedKey.ID) // User retro key ID is spaceID
 	})
 }

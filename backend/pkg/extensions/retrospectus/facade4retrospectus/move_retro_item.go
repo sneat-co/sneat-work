@@ -22,7 +22,7 @@ func MoveRetroItem(ctx facade.ContextWithUser, request MoveRetroItemRequest) (er
 		retrospectiveKey = dbo4retrospectus.NewSpaceRetrospectiveKey(request.SpaceID, request.MeetingID)
 	}
 
-	err = facade.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+	err = runReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		retrospective := new(dbo4retrospectus.Retrospective)
 		retrospectiveRecord := record.NewRecordWithData(retrospectiveKey, retrospective)
 

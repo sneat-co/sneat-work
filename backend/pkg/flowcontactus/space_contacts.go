@@ -50,6 +50,8 @@ func NewSpaceWorkerParams(userCtx facade.UserContext, spaceID coretypes.SpaceID)
 	)
 }
 
+var runModuleSpaceWorkerWithUserCtx = dal4spaceus.RunModuleSpaceWorkerWithUserCtx[*SpaceContacts]
+
 // RunSpaceWorker executes against Flow's Contactus projection inside the same
 // transaction as the Flow operation.
 func RunSpaceWorker(
@@ -57,7 +59,7 @@ func RunSpaceWorker(
 	spaceID coretypes.SpaceID,
 	worker func(context.Context, dal.ReadwriteTransaction, *SpaceWorkerParams) error,
 ) error {
-	return dal4spaceus.RunModuleSpaceWorkerWithUserCtx(
+	return runModuleSpaceWorkerWithUserCtx(
 		ctx,
 		spaceID,
 		const4contactus.ExtensionID,

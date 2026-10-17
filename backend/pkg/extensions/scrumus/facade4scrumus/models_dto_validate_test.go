@@ -99,3 +99,15 @@ func TestReorderTaskRequest_Validate(t *testing.T) {
 		})
 	}
 }
+
+func TestThumbUpRequest_Validate(t *testing.T) {
+	r := ThumbUpRequest{
+		TaskRequest: TaskRequest{
+			Request:   newScrumRequest(),
+			ContactID: "c1",
+			Type:      "todo",
+			Task:      "t1",
+		},
+	}
+	assert.NoError(t, r.Validate())
+}

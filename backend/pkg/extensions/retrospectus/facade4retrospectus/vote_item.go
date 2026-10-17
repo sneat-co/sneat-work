@@ -29,9 +29,13 @@ func (v *VoteItemRequest) Validate() error {
 	return nil
 }
 
+var validateVoteItem = func(v *VoteItemRequest) error {
+	return v.Validate()
+}
+
 // VoteItem votes an item
 func VoteItem(ctx facade.ContextWithUser, request VoteItemRequest) error {
-	if err := request.Validate(); err != nil {
+	if err := validateVoteItem(&request); err != nil {
 		return err
 	}
 	userCtx := ctx.User()

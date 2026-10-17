@@ -12,7 +12,7 @@ var moveRetroItem = facade4retrospectus.MoveRetroItem
 
 // httpPostMoveRetroItem is an API endpoint that changes position of retrospective item
 func httpPostMoveRetroItem(w http.ResponseWriter, r *http.Request) {
-	ctx, err := apicore.VerifyRequestAndCreateUserContext(w, r, verify.DefaultJsonWithAuthRequired)
+	ctx, err := verifyRequest(w, r, verify.DefaultJsonWithAuthRequired)
 	if err != nil {
 		return
 	}

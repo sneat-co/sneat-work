@@ -8,7 +8,6 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/dal-go/record/update"
-	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/validate"
@@ -59,13 +58,7 @@ func (v *AddRetroItemRequest) Validate() error {
 	if err := v.RetroItemRequest.Validate(); err != nil {
 		return err
 	}
-	if err := validate.RequestTitle(v.Title, "title"); err != nil {
-		return err
-	}
-	if v.Title == "" {
-		return validation.NewErrRecordIsMissingRequiredField("title")
-	}
-	return nil
+	return validate.RequestTitle(v.Title, "title")
 }
 
 // AddRetroItem adds item to retrospective
@@ -87,10 +80,12 @@ func AddRetroItem(ctx facade.ContextWithUser, request AddRetroItemRequest) (resp
 	return
 }
 
+var randomID = random.ID
+
 func addItemWithUniqueID(item *dbo4retrospectus.RetroItem, items []*dbo4retrospectus.RetroItem) []*dbo4retrospectus.RetroItem {
 UniqueID:
 	for {
-		item.ID = random.ID(5)
+		item.ID = randomID(5)
 		for i := 0; i < len(items); i++ {
 			if items[i].ID == item.ID {
 				continue UniqueID
@@ -113,7 +108,7 @@ func addRetroItemToUserRetro(ctx facade.ContextWithUser, request AddRetroItemReq
 	user := dbo4userus.NewUserEntry(uid)
 	userRetroKey := dbo4retrospectus.NewUserRetrospectiveKey(uid, request.SpaceID)
 
-	err = facade.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+	err = runReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		started := time.Now()
 
 		userRetro := new(dbo4retrospectus.Retrospective)
@@ -126,13 +121,17 @@ func addRetroItemToUserRetro(ctx facade.ContextWithUser, request AddRetroItemReq
 			return validation.NewErrBadRequestFieldValue("space", fmt.Sprintf("user does not belong to this team %v, uid=%v", request.SpaceID, uid))
 		}
 
+		var userTitle string
+		if user.Data.Names != nil {
+			userTitle = user.Data.Names.GetFullName()
+		}
 		item := dbo4retrospectus.RetroItem{
 			Title:   request.Title,
 			Type:    request.Type,
 			Created: started,
 			By: &dbo4retrospectus.RetroUser{
 				UserID: uid,
-				Title:  user.Data.Names.GetFullName(),
+				Title:  userTitle,
 			},
 		}
 		userRetro.Items = addItemWithUniqueID(&item, userRetro.Items)
@@ -170,12 +169,12 @@ func addRetroItemToSpaceRetro(ctx facade.ContextWithUser, request AddRetroItemRe
 
 	user := dbo4userus.NewUserEntry(uid)
 
-	if err = dal4userus.GetUser(ctx, nil, user); err != nil {
+	if err = getUser(ctx, nil, user); err != nil {
 		err = fmt.Errorf("failed to get user record: %w", err)
 		return
 	}
 
-	err = facade.RunReadwriteTransaction(ctx, func(ctx context.Context, transaction dal.ReadwriteTransaction) error {
+	err = runReadwriteTransaction(ctx, func(ctx context.Context, transaction dal.ReadwriteTransaction) error {
 		now := time.Now()
 		retrospective := new(dbo4retrospectus.Retrospective)
 		retrospectiveRecord := record.NewRecordWithData(retrospectiveKey, retrospective)
@@ -187,6 +186,8 @@ func addRetroItemToSpaceRetro(ctx facade.ContextWithUser, request AddRetroItemRe
 			isNew = true
 			response.TimeCreated = now
 			retrospective = new(dbo4retrospectus.Retrospective)
+			retrospective.Stage = dbo4retrospectus.StageReview
+			retrospective.Settings.MaxVotesPerUser = 5
 			retrospective.TimeLastAction = &response.TimeCreated
 		}
 
@@ -202,18 +203,20 @@ func addRetroItemToSpaceRetro(ctx facade.ContextWithUser, request AddRetroItemRe
 
 		// adds item to retrospective
 		{
-			if user.Data.Names.FullName == "" {
+			var fullName string
+			if user.Data.Names != nil {
+				fullName = user.Data.Names.GetFullName()
+				if fullName == "" {
+					fullName = user.Data.Names.FullName
+				}
+			}
+			if fullName == "" {
 				return fmt.Errorf("user[%v].Title is empty: %+v", uid, user)
 			}
 
-			if request.MeetingID != UpcomingRetrospectiveID {
-				item.By = &dbo4retrospectus.RetroUser{
-					UserID: uid,
-					Title:  user.Data.Names.FullName,
-				}
-				if item.By.Title == "" {
-					item.By.Title = user.Data.Names.GetFullName()
-				}
+			item.By = &dbo4retrospectus.RetroUser{
+				UserID: uid,
+				Title:  fullName,
 			}
 			retrospective.Items = addItemWithUniqueID(&item, retrospective.Items)
 		}

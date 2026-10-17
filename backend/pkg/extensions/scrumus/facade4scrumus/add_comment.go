@@ -17,6 +17,8 @@ import (
 	"github.com/strongo/validation"
 )
 
+var getUser = dal4userus.GetUser
+
 // AddCommentRequest request
 type AddCommentRequest struct {
 	TaskRequest
@@ -47,7 +49,7 @@ func AddComment(ctx facade.ContextWithUser, request AddCommentRequest) (comment 
 	uid := userCtx.GetUserID()
 
 	user := dbo4userus.NewUserEntry(uid)
-	if err = dal4userus.GetUser(ctx, db, user); err != nil {
+	if err = getUser(ctx, db, user); err != nil {
 		return nil, err
 	}
 

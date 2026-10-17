@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
+	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/dbo4meetingus"
 	"github.com/stretchr/testify/assert"
 )
@@ -68,4 +69,45 @@ func TestScrumSpaceDto_Validate(t *testing.T) {
 		}
 		assert.NoError(t, v.Validate())
 	})
+	t.Run("invalid_scrum_settings", func(t *testing.T) {
+		v := ScrumSpaceDto{
+			ScrumSettings: &ScrumSettings{
+				Duration: &dbo4spaceus.MeetingDurationSettings{Total: -1},
+			},
+		}
+		assert.Error(t, v.Validate())
+	})
+}
+
+func TestComment_Validate_Valid(t *testing.T) {
+	c := &Comment{
+		ID:      "c1",
+		Message: "hello",
+		By:      &dbmodels.ByUser{UID: "u1"},
+	}
+	assert.NoError(t, c.Validate())
+}
+
+func TestValidateTasks_InvalidTask(t *testing.T) {
+	tasks := Tasks{&Task{ID: ""}}
+	assert.Error(t, ValidateTasks(tasks))
+}
+
+func TestScrum_Validate_ValidTimer(t *testing.T) {
+	v := &Scrum{
+		Meeting: dbo4meetingus.Meeting{
+			Timer: &dbo4meetingus.Timer{
+				Status: dbo4meetingus.TimerStatusActive,
+				By:     dbmodels.ByUser{UID: "u1"},
+			},
+		},
+	}
+	assert.NoError(t, v.Validate())
+}
+
+func TestScrumSettings_Validate_Invalid(t *testing.T) {
+	v := &ScrumSettings{
+		Duration: &dbo4spaceus.MeetingDurationSettings{Total: -1},
+	}
+	assert.Error(t, v.Validate())
 }

@@ -60,9 +60,5 @@ jobs:
       GOPRIVATE: github.com/sneat-co
       goprivate_git_host: github.com/sneat-co
       tag_prefix: backend/v
-      # Baseline re-measured 2026-08-26 under Go 1.27: the same tree that
-      # measured 39.9% under go 1.26 measures 36.4% under go 1.27, so the
-      # former floor of 39 became a false alarm on unchanged source. 36 keeps
-      # the do-not-lower intent against the go-1.27 measurement; raise it with
-      # real tests, and re-measure BOTH numbers on the next toolchain bump.
-      min_test_coverage_percent: 36
+      # Enforce 100% statement coverage
+      min_test_coverage_percent: 100

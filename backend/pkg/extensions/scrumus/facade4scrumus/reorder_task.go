@@ -12,6 +12,11 @@ import (
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/scrumus/dbo4scrumus"
 )
 
+var (
+	runReadwriteTransaction = facade.RunReadwriteTransaction
+	getMeetingAndSpace      = facade4meetingus.GetMeetingAndSpace
+)
+
 // ReorderTask reorders tasks
 func ReorderTask(ctx facade.ContextWithUser, request ReorderTaskRequest) (err error) {
 	if err = request.Validate(); err != nil {
@@ -19,16 +24,16 @@ func ReorderTask(ctx facade.ContextWithUser, request ReorderTaskRequest) (err er
 	}
 
 	userCtx := ctx.User()
-	return facade.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) (err error) {
+	return runReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) (err error) {
 		var params facade4meetingus.WorkerParams
-		scrum := dbo4scrumus.Scrum{}
-		if params, err = facade4meetingus.GetMeetingAndSpace(ctx, tx, userCtx, request.SpaceID, request.MeetingID, MeetingRecordFactory{}); err != nil {
+		if params, err = getMeetingAndSpace(ctx, tx, userCtx, request.SpaceID, request.MeetingID, MeetingRecordFactory{}); err != nil {
 			return
 		}
 		if !params.Meeting.Record.Exists() {
 			err = errors.New("scrum record not found by ID: " + request.MeetingID)
 			return
 		}
+		scrum := params.Meeting.Record.Data().(*dbo4scrumus.Scrum)
 		status := scrum.Statuses[request.ContactID]
 		if status == nil {
 			err = errors.New("status not found by member ID: " + request.ContactID)

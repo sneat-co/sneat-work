@@ -1,8 +1,15 @@
 package dal4scrumus
 
 import (
-	"github.com/sneat-co/sneat-go-core/coretypes"
+	"context"
+	"errors"
 	"testing"
+
+	"github.com/dal-go/dalgo/mocks/mock_dal"
+	"github.com/dal-go/record"
+	"github.com/sneat-co/sneat-go-core/coretypes"
+	"github.com/stretchr/testify/assert"
+	"go.uber.org/mock/gomock"
 )
 
 func TestNewScrumSpaceKey(t *testing.T) {
@@ -22,4 +29,20 @@ func TestNewScrumSpaceEntry(t *testing.T) {
 	if entry.Data == nil {
 		t.Error("entry.Data is nil")
 	}
+}
+
+func TestGetScrumSpace(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	tx := mock_dal.NewMockReadTransaction(ctrl)
+	spaceID := coretypes.SpaceID("s1")
+
+	tx.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, r record.Record) error {
+		return errors.New("not found")
+	})
+
+	entry, err := GetScrumSpace(context.Background(), tx, spaceID)
+	assert.Error(t, err)
+	assert.Equal(t, ScrumusModuleID, entry.ID)
 }

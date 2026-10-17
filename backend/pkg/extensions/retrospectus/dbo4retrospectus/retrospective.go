@@ -355,6 +355,8 @@ func (v *Retrospective) Validate() error {
 			}
 			if totalVotes := votesByUser[userID] + votes; totalVotes > v.Settings.MaxVotesPerUser {
 				return fmt.Errorf("user '%v' exceeded maximum number of votes: %v", userID, v.Settings.MaxVotesPerUser)
+			} else {
+				votesByUser[userID] = totalVotes
 			}
 		}
 	}

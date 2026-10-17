@@ -264,6 +264,13 @@ func TestMetricRecord_Validate(t *testing.T) {
 			t.Fatal("expected error for empty ID")
 		}
 	})
+	t.Run("valid", func(t *testing.T) {
+		b := true
+		v := MetricRecord{ID: "m1", MetricValue: MetricValue{Bool: &b}}
+		if err := v.Validate(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
 }
 
 func TestScrumMember_Validate(t *testing.T) {

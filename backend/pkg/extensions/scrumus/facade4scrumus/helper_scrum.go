@@ -18,8 +18,10 @@ import (
 
 type worker = func(ctx context.Context, tx dal.ReadwriteTransaction, params facade4meetingus.WorkerParams) (err error)
 
+var runMeetingWorker = facade4meetingus.RunMeetingWorker
+
 func runScrumWorker(ctx context.Context, userCtx facade.UserContext, request facade4meetingus.Request, worker worker) error {
-	return facade4meetingus.RunMeetingWorker(ctx, userCtx, request, MeetingRecordFactory{}, worker)
+	return runMeetingWorker(ctx, userCtx, request, MeetingRecordFactory{}, worker)
 }
 
 // meetingExists reports whether the scrum meeting document at the given key
@@ -27,7 +29,7 @@ func runScrumWorker(ctx context.Context, userCtx facade.UserContext, request fac
 // reliably sets a not-found error on the probe record. This is used instead of
 // relying on a record's Exists() state carried over from a GetMulti, which the
 // firestore adapter can report as existing for a materialised-but-unsaved meeting.
-func meetingExists(ctx context.Context, tx dal.ReadwriteTransaction, key *record.Key) (bool, error) {
+var meetingExists = func(ctx context.Context, tx dal.ReadwriteTransaction, key *record.Key) (bool, error) {
 	probe := record.NewRecordWithData(key, new(dbo4scrumus.Scrum))
 	if err := tx.Get(ctx, probe); err != nil {
 		if record.IsNotFound(err) {
@@ -37,6 +39,8 @@ func meetingExists(ctx context.Context, tx dal.ReadwriteTransaction, key *record
 	}
 	return probe.Exists(), nil
 }
+
+var getScrumSpace = dal4scrumus.GetScrumSpace
 
 // UpdateLastScrumIDIfNeeded updates scrum if needed
 func UpdateLastScrumIDIfNeeded(
@@ -50,10 +54,11 @@ func UpdateLastScrumIDIfNeeded(
 	scrum := params.Meeting.Record.Data().(*dbo4scrumus.Scrum)
 
 	var scrumSpace dal4scrumus.ScrumSpaceEntry
-	scrumSpace, err = dal4scrumus.GetScrumSpace(ctx, tx, params.Space.ID)
+	scrumSpace, err = getScrumSpace(ctx, tx, params.Space.ID)
 	if err != nil && !record.IsNotFound(err) {
 		return
 	}
+
 	if lastScrum := scrumSpace.Data.Last; lastScrum != nil && lastScrum.ID != "" && lastScrum.ID < scrumID {
 		if scrum.ScrumIDs == nil {
 			scrum.ScrumIDs = &dbo4scrumus.ScrumIDs{}
