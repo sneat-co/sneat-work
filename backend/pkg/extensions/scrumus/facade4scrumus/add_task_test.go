@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/dalgo/mocks/mock_dal"
@@ -38,9 +39,11 @@ func TestAddTask(t *testing.T) {
 
 	const (
 		spaceID   = "space1"
-		meetingID = "2026-10-17"
 		contactID = "c1"
 	)
+
+	// Keep the valid-path fixture inside the production seven-day age window.
+	meetingID := time.Now().UTC().Format(time.DateOnly)
 
 	validReq := AddTaskRequest{
 		TaskRequest: TaskRequest{
