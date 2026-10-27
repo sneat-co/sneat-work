@@ -6,17 +6,23 @@ overrides:
   # resolvable — so it keeps getting pulled back in on every `pnpm install`
   # even with no direct dependency on it. `-` tells pnpm to never resolve it.
   'zone.js': '-'
-  '@angular-devkit/core': 22.1.6
-  '@angular-devkit/schematics': 22.1.6
-  '@angular/router': 22.1.4
-  '@angular/platform-server': 22.1.4
-  '@angular/platform-browser-dynamic': 22.1.4
-  '@angular/platform-browser': 22.1.4
-  '@angular/forms': 22.1.4
-  '@angular/core': 22.1.4
-  '@angular/compiler': 22.1.4
-  '@angular/common': 22.1.4
-  '@angular/animations': 22.1.4
+  # Angular 22.2.x brings in a newer magic-string/sourcemap-codec pair that is
+  # expected by the Angular compiler tooling. Keep this repo aligned with the
+  # version set the Angular 22.2 toolchain expects instead of resolving older
+  # transitive subtrees that are incompatible with the ESM/CJS import model.
+  '@jridgewell/sourcemap-codec': 1.6.0
+  'magic-string': 1.4.1
+  '@angular-devkit/core': 22.2.4
+  '@angular-devkit/schematics': 22.2.4
+  '@angular/router': 22.2.3
+  '@angular/platform-server': 22.2.3
+  '@angular/platform-browser-dynamic': 22.2.3
+  '@angular/platform-browser': 22.2.3
+  '@angular/forms': 22.2.3
+  '@angular/core': 22.2.3
+  '@angular/compiler': 22.2.3
+  '@angular/common': 22.2.3
+  '@angular/animations': 22.2.3
   '@sneat/api-firebase-auth': 0.27.8
   '@sneat/api-public': 0.27.8
   '@sneat/api': 0.27.8
