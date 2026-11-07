@@ -4,12 +4,11 @@ go 1.27.0
 
 require (
 	cloud.google.com/go/firestore v1.29.0
-	github.com/dal-go/dalgo v0.95.4
+	github.com/dal-go/dalgo v0.97.1
 	github.com/dal-go/dalgo2firestore v0.10.41
 	github.com/dal-go/record v0.1.5
-	github.com/sneat-co/sneat-core-modules v0.104.4
-	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.12
-	github.com/sneat-co/sneat-go-core v0.72.2
+	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261102200843-5369c566c639
+	github.com/sneat-co/sneat-go-core v0.77.1
 	github.com/stretchr/testify v1.12.1
 	github.com/strongo/random v0.0.3
 	github.com/strongo/slice v0.3.14
@@ -27,7 +26,6 @@ require (
 	github.com/RoaringBitmap/roaring/v2 v2.30.0 // indirect
 	github.com/alexsergivan/transliterator v1.0.1 // indirect
 	github.com/bits-and-blooms/bitset v1.24.6 // indirect
-	github.com/bots-go-framework/bots-fw-store v0.14.2 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/crediterra/money v0.4.2 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect
@@ -36,8 +34,6 @@ require (
 	github.com/google/s2a-go v0.1.11 // indirect
 	github.com/googleapis/enterprise-certificate-proxy v0.3.23 // indirect
 	github.com/googleapis/gax-go/v2 v2.26.2 // indirect
-	github.com/gosimple/slug v1.15.0 // indirect
-	github.com/gosimple/unidecode v1.0.1 // indirect
 	github.com/mschoch/smat v0.2.0 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/sneat-co/sneat-ext-contracts/media v0.1.2 // indirect

@@ -82,6 +82,7 @@ func TestAddComment(t *testing.T) {
 
 	t.Run("get_user_error", func(t *testing.T) {
 		mockBackend := mock_dal.NewMockBackend(ctrl)
+		mockBackend.EXPECT().Adapter().Return(dal.NewAdapter("memory", "0")).AnyTimes()
 		ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), dal.NewDB(mockBackend)), "u1")
 
 		getUser = func(ctx context.Context, tx dal.ReadSession, user dbo4userus.UserEntry) error {
@@ -94,6 +95,7 @@ func TestAddComment(t *testing.T) {
 
 	t.Run("run_task_worker_task_nil", func(t *testing.T) {
 		mockBackend := mock_dal.NewMockBackend(ctrl)
+		mockBackend.EXPECT().Adapter().Return(dal.NewAdapter("memory", "0")).AnyTimes()
 		ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), dal.NewDB(mockBackend)), "u1")
 
 		getUser = func(ctx context.Context, tx dal.ReadSession, user dbo4userus.UserEntry) error {
@@ -111,6 +113,7 @@ func TestAddComment(t *testing.T) {
 
 	t.Run("success_with_id_collision_and_update", func(t *testing.T) {
 		mockBackend := mock_dal.NewMockBackend(ctrl)
+		mockBackend.EXPECT().Adapter().Return(dal.NewAdapter("memory", "0")).AnyTimes()
 		ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), dal.NewDB(mockBackend)), "u1")
 
 		getUser = func(ctx context.Context, tx dal.ReadSession, user dbo4userus.UserEntry) error {

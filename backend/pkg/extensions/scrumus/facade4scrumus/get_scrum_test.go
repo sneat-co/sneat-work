@@ -44,6 +44,7 @@ func TestGetScrum_ReadsExistingScrum(t *testing.T) {
 	const meetingID = "2024-07-10"
 
 	db := mock_dal.NewMockBackend(ctrl)
+	db.EXPECT().Adapter().Return(dal.NewAdapter("memory", "0")).AnyTimes()
 	tx := mock_dal.NewMockReadwriteTransaction(ctrl)
 
 	db.EXPECT().
@@ -93,6 +94,7 @@ func TestGetScrum_Error(t *testing.T) {
 	defer ctrl.Finish()
 
 	db := mock_dal.NewMockBackend(ctrl)
+	db.EXPECT().Adapter().Return(dal.NewAdapter("memory", "0")).AnyTimes()
 	tx := mock_dal.NewMockReadwriteTransaction(ctrl)
 
 	db.EXPECT().

@@ -73,6 +73,7 @@ func TestToggleTimer_Operations(t *testing.T) {
 
 	setupMockDB := func(t *testing.T, ctrl *gomock.Controller) (*mock_dal.MockBackend, *mock_dal.MockReadwriteTransaction) {
 		db := mock_dal.NewMockBackend(ctrl)
+		db.EXPECT().Adapter().Return(dal.NewAdapter("memory", "0")).AnyTimes()
 		tx := mock_dal.NewMockReadwriteTransaction(ctrl)
 		db.EXPECT().
 			RunReadwriteTransaction(gomock.Any(), gomock.Any(), gomock.Any()).

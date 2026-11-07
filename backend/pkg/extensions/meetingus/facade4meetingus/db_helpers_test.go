@@ -47,6 +47,7 @@ func TestRunMeetingWorker(t *testing.T) {
 	defer ctrl.Finish()
 
 	db := mock_dal.NewMockBackend(ctrl)
+	db.EXPECT().Adapter().Return(dal.NewAdapter("memory", "0")).AnyTimes()
 	tx := mock_dal.NewMockReadwriteTransaction(ctrl)
 
 	db.EXPECT().
