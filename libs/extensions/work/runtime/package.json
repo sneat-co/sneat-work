@@ -18,7 +18,7 @@
     "@sneat/api": "^0.27.45",
     "@sneat/core": "^0.27.45",
     "@sneat/dto": "^0.27.45",
-    "@sneat/random": ">=0.0.5 <0.1.0",
+    "@sneat/random": ">=0.0.4 <0.1.0",
     "@sneat/space-components": "^0.27.45",
     "@sneat/space-models": "^0.27.45",
     "@sneat/space-services": "^0.27.45",
