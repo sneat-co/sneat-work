@@ -11,18 +11,18 @@ overrides:
   # version set the Angular 22.2 toolchain expects instead of resolving older
   # transitive subtrees that are incompatible with the ESM/CJS import model.
   '@jridgewell/sourcemap-codec': 1.6.0
-  'magic-string': 1.4.1
-  '@angular-devkit/core': 22.2.4
-  '@angular-devkit/schematics': 22.2.4
-  '@angular/router': 22.2.3
-  '@angular/platform-server': 22.2.3
-  '@angular/platform-browser-dynamic': 22.2.3
-  '@angular/platform-browser': 22.2.3
-  '@angular/forms': 22.2.3
-  '@angular/core': 22.2.3
-  '@angular/compiler': 22.2.3
-  '@angular/common': 22.2.3
-  '@angular/animations': 22.2.3
+  'magic-string': 1.4.5
+  '@angular-devkit/core': 22.2.6
+  '@angular-devkit/schematics': 22.2.6
+  '@angular/router': 22.2.5
+  '@angular/platform-server': 22.2.5
+  '@angular/platform-browser-dynamic': 22.2.5
+  '@angular/platform-browser': 22.2.5
+  '@angular/forms': 22.2.5
+  '@angular/core': 22.2.5
+  '@angular/compiler': 22.2.5
+  '@angular/common': 22.2.5
+  '@angular/animations': 22.2.5
   '@sneat/api-firebase-auth': 0.27.51
   '@sneat/api-public': 0.27.51
   '@sneat/api': 0.27.51
