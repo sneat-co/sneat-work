@@ -4,12 +4,12 @@ go 1.27.0
 
 require (
 	cloud.google.com/go/firestore v1.29.2
-	github.com/dal-go/dalgo v0.102.1
+	github.com/dal-go/dalgo v0.102.2
 	github.com/dal-go/dalgo2firestore v0.11.0
 	github.com/dal-go/record v0.1.5
 	github.com/sneat-co/sneat-core-modules v0.116.0
-	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261102200843-5369c566c639
-	github.com/sneat-co/sneat-go-core v0.77.1
+	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261109072201-29d429b93910
+	github.com/sneat-co/sneat-go-core v0.77.3
 	github.com/stretchr/testify v1.12.1
 	github.com/strongo/random v0.0.3
 	github.com/strongo/slice v0.3.14
@@ -36,6 +36,9 @@ require (
 	github.com/google/s2a-go v0.1.11 // indirect
 	github.com/googleapis/enterprise-certificate-proxy v0.3.24 // indirect
 	github.com/googleapis/gax-go/v2 v2.27.0 // indirect
+	github.com/gosimple/slug v1.15.0 // indirect
+	github.com/gosimple/unidecode v1.0.1 // indirect
+	github.com/kr/text v0.2.0 // indirect
 	github.com/mschoch/smat v0.2.0 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/sneat-co/sneat-ext-contracts/media v0.1.2 // indirect
@@ -47,6 +50,7 @@ require (
 	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.68.0 // indirect
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.69.0 // indirect
 	go.opentelemetry.io/otel v1.47.0 // indirect
+	go.opentelemetry.io/otel/log v1.47.0 // indirect
 	go.opentelemetry.io/otel/metric v1.47.0 // indirect
 	go.opentelemetry.io/otel/trace v1.47.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
