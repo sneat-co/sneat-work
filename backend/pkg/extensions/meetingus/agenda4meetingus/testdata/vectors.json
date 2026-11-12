@@ -1,0 +1,385 @@
+{
+  "schema": "agenda4meetingus golden vectors v1. All instants/durations are seconds (numbers, fractions allowed) relative to the epoch; the scheduled window is [input.startSec, input.endSec). A vector has an input and several checkpoints; a checkpoint evaluates the SAME input at nowSec and its 'expect' object is compared as a SUBSET of the computed output (only keys present are compared; arrays are compared element-wise and must have equal length; objects inside arrays are subset-compared; the special key 'slotsPartial' lists some slots, each matched to the computed slot with the same id and attempt (attempt defaults to 1) and subset-compared). See ../README.md section 'Golden vectors' for the output key list.",
+  "epoch": "2026-11-12T19:00:00Z",
+  "plans": {
+    "P1": {
+      "slots": [
+        {"id": "open", "kind": "opening", "durationSec": 60},
+        {"id": "tA", "kind": "turn", "durationSec": 255, "owner": "A"},
+        {"id": "tB", "kind": "turn", "durationSec": 255, "owner": "B"},
+        {"id": "tC", "kind": "turn", "durationSec": 255, "owner": "C"},
+        {"id": "tD", "kind": "turn", "durationSec": 255, "owner": "D"},
+        {"id": "close", "kind": "closing", "durationSec": 120}
+      ],
+      "lateTurnDurationSec": 100
+    }
+  },
+  "vectors": [
+    {
+      "name": "pg-agenda-turns-and-reload",
+      "covers": "peer-groups pg-agenda-turns (1 min opening, four 4m15s turns, 2 min closing), pg-agenda-no-job (reload mid-turn within 1 s), AC:shared-agenda",
+      "input": {"startSec": 0, "endSec": 1200, "extensionSec": 600, "planRef": "P1", "population": {"atStart": ["A", "B", "C", "D"], "late": []}},
+      "checkpoints": [
+        {"nowSec": 0, "expect": {"phase": "structured", "currentSlot": "open#1", "speaker": "", "slotElapsedSec": 0, "slotRemainingSec": 60, "meetingElapsedSec": 0, "meetingRemainingSec": 1200, "paused": false, "informal": false, "pending": ["tA", "tB", "tC", "tD"],
+          "slots": [
+            {"id": "open", "attempt": 1, "status": "current", "startSec": 0, "endSec": 60},
+            {"id": "tA", "attempt": 1, "status": "pending", "startSec": 60, "endSec": 315},
+            {"id": "tB", "attempt": 1, "status": "pending", "startSec": 315, "endSec": 570},
+            {"id": "tC", "attempt": 1, "status": "pending", "startSec": 570, "endSec": 825},
+            {"id": "tD", "attempt": 1, "status": "pending", "startSec": 825, "endSec": 1080},
+            {"id": "close", "attempt": 1, "status": "pending", "startSec": 1080, "endSec": 1200}
+          ]}},
+        {"nowSec": 59.5, "expect": {"currentSlot": "open#1", "slotRemainingSec": 0.5}},
+        {"nowSec": 60, "expect": {"currentSlot": "tA#1", "speaker": "A", "slotElapsedSec": 0, "slotRemainingSec": 255, "pending": ["tB", "tC", "tD"]}},
+        {"nowSec": 100, "expect": {"currentSlot": "tA#1", "speaker": "A", "slotElapsedSec": 40, "slotRemainingSec": 215}},
+        {"nowSec": 100.5, "expect": {"currentSlot": "tA#1", "speaker": "A", "slotElapsedSec": 40.5, "slotRemainingSec": 214.5}},
+        {"nowSec": 1079, "expect": {"currentSlot": "tD#1", "speaker": "D", "slotRemainingSec": 1}},
+        {"nowSec": 1080, "expect": {"currentSlot": "close#1", "speaker": "", "slotRemainingSec": 120, "pending": []}},
+        {"nowSec": 1199, "expect": {"phase": "structured", "informal": false, "slotRemainingSec": 1, "meetingRemainingSec": 1}},
+        {"nowSec": 1200, "expect": {"phase": "extension", "informal": true, "currentSlot": "", "structuredEndedBy": "scheduled_end", "structuredEndSec": 1200, "meetingRemainingSec": 0}},
+        {"nowSec": 1799, "expect": {"phase": "extension", "informal": true}},
+        {"nowSec": 1800, "expect": {"phase": "closed", "informal": false}}
+      ]
+    },
+    {
+      "name": "pg-agenda-short-session",
+      "covers": "peer-groups pg-agenda-short-session: 10-minute session, 6 members, 70 s turns (plan is product input)",
+      "input": {"startSec": 0, "endSec": 600, "extensionSec": 0, "population": {"atStart": ["A", "B", "C", "D", "E", "F"], "late": []},
+        "plan": {"slots": [
+          {"id": "open", "kind": "opening", "durationSec": 60},
+          {"id": "tA", "kind": "turn", "durationSec": 70, "owner": "A"},
+          {"id": "tB", "kind": "turn", "durationSec": 70, "owner": "B"},
+          {"id": "tC", "kind": "turn", "durationSec": 70, "owner": "C"},
+          {"id": "tD", "kind": "turn", "durationSec": 70, "owner": "D"},
+          {"id": "tE", "kind": "turn", "durationSec": 70, "owner": "E"},
+          {"id": "tF", "kind": "turn", "durationSec": 70, "owner": "F"},
+          {"id": "close", "kind": "closing", "durationSec": 120}]}},
+      "checkpoints": [
+        {"nowSec": 130, "expect": {"currentSlot": "tB#1", "speaker": "B", "slotElapsedSec": 0, "slotRemainingSec": 70}},
+        {"nowSec": 479, "expect": {"currentSlot": "tF#1", "slotRemainingSec": 1}},
+        {"nowSec": 599, "expect": {"currentSlot": "close#1", "slotRemainingSec": 1}},
+        {"nowSec": 600, "expect": {"phase": "closed", "currentSlot": ""}}
+      ]
+    },
+    {
+      "name": "pg-speaking-order-late-appended",
+      "covers": "peer-groups pg-speaking-order-stable: D joins 4 minutes late and is appended after C; the closing is truncated at the scheduled end",
+      "input": {"startSec": 0, "endSec": 1200, "extensionSec": 0, "population": {"atStart": ["A", "B", "C"], "late": [{"id": "D", "atSec": 240}]},
+        "plan": {"lateTurnDurationSec": 100, "slots": [
+          {"id": "open", "kind": "opening", "durationSec": 60},
+          {"id": "tA", "kind": "turn", "durationSec": 340, "owner": "A"},
+          {"id": "tB", "kind": "turn", "durationSec": 340, "owner": "B"},
+          {"id": "tC", "kind": "turn", "durationSec": 340, "owner": "C"},
+          {"id": "close", "kind": "closing", "durationSec": 120}]}},
+      "checkpoints": [
+        {"nowSec": 100, "expect": {"pending": ["tB", "tC"]}},
+        {"nowSec": 300, "expect": {"pending": ["tB", "tC", "late-D"], "slots": [
+          {"id": "open", "status": "done", "startSec": 0, "endSec": 60},
+          {"id": "tA", "status": "current", "startSec": 60, "endSec": 400},
+          {"id": "tB", "status": "pending", "startSec": 400, "endSec": 740},
+          {"id": "tC", "status": "pending", "startSec": 740, "endSec": 1080},
+          {"id": "late-D", "late": true, "status": "pending", "startSec": 1080, "endSec": 1180},
+          {"id": "close", "status": "pending", "startSec": 1180, "endSec": 1200, "truncated": true}]}},
+        {"nowSec": 1100, "expect": {"currentSlot": "late-D#1", "speaker": "D", "slotElapsedSec": 20, "slotRemainingSec": 80}}
+      ]
+    },
+    {
+      "name": "skip-once-absent-twice-dropped",
+      "covers": "REQ:speaking-order: a member not connected at their turn is skipped and moved to the end once; absent again -> dropped",
+      "input": {"startSec": 0, "endSec": 1200, "extensionSec": 0, "population": {"atStart": ["A", "B", "C"], "late": [{"id": "D", "atSec": 240}]},
+        "presence": {"A": [{"startSec": 0, "endSec": null}], "C": [{"startSec": 0, "endSec": null}], "D": [{"startSec": 240, "endSec": null}], "B": [{"startSec": 0, "endSec": 100}]},
+        "plan": {"lateTurnDurationSec": 100, "slots": [
+          {"id": "open", "kind": "opening", "durationSec": 60},
+          {"id": "tA", "kind": "turn", "durationSec": 300, "owner": "A"},
+          {"id": "tB", "kind": "turn", "durationSec": 300, "owner": "B"},
+          {"id": "tC", "kind": "turn", "durationSec": 300, "owner": "C"},
+          {"id": "close", "kind": "closing", "durationSec": 120}]}},
+      "checkpoints": [
+        {"nowSec": 400, "expect": {"currentSlot": "tC#1", "slotElapsedSec": 40, "slotRemainingSec": 260, "pending": ["late-D", "tB"],
+          "slotsPartial": [
+            {"id": "tB", "attempt": 1, "status": "skipped", "skipReason": "absent", "startSec": 360, "endSec": 360},
+            {"id": "tC", "status": "current", "startSec": 360, "endSec": 660},
+            {"id": "late-D", "status": "pending", "startSec": 660, "endSec": 760},
+            {"id": "tB", "attempt": 2, "status": "pending", "startSec": 760, "endSec": 1060},
+            {"id": "close", "status": "pending", "startSec": 1060, "endSec": 1180}]}},
+        {"nowSec": 1000, "expect": {"phase": "informal", "informal": true, "structuredEndedBy": "plan", "structuredEndSec": 880, "currentSlot": "", "pending": [],
+          "slots": [
+            {"id": "open", "status": "done", "startSec": 0, "endSec": 60},
+            {"id": "tA", "status": "done", "startSec": 60, "endSec": 360},
+            {"id": "tB", "attempt": 1, "status": "skipped", "skipReason": "absent", "startSec": 360, "endSec": 360},
+            {"id": "tC", "status": "done", "startSec": 360, "endSec": 660},
+            {"id": "late-D", "status": "done", "startSec": 660, "endSec": 760},
+            {"id": "tB", "attempt": 2, "status": "dropped", "skipReason": "absent", "startSec": 760, "endSec": 760},
+            {"id": "close", "status": "done", "startSec": 760, "endSec": 880}]}}
+      ]
+    },
+    {
+      "name": "skip-once-reconnects-for-second-attempt",
+      "input": {"startSec": 0, "endSec": 1200, "extensionSec": 0, "population": {"atStart": ["A", "B", "C"], "late": [{"id": "D", "atSec": 240}]},
+        "presence": {"A": [{"startSec": 0, "endSec": null}], "C": [{"startSec": 0, "endSec": null}], "D": [{"startSec": 240, "endSec": null}], "B": [{"startSec": 0, "endSec": 100}, {"startSec": 500, "endSec": null}]},
+        "plan": {"lateTurnDurationSec": 100, "slots": [
+          {"id": "open", "kind": "opening", "durationSec": 60},
+          {"id": "tA", "kind": "turn", "durationSec": 300, "owner": "A"},
+          {"id": "tB", "kind": "turn", "durationSec": 300, "owner": "B"},
+          {"id": "tC", "kind": "turn", "durationSec": 300, "owner": "C"},
+          {"id": "close", "kind": "closing", "durationSec": 120}]}},
+      "checkpoints": [
+        {"nowSec": 1000, "expect": {"phase": "structured", "currentSlot": "tB#2", "speaker": "B", "slotElapsedSec": 240, "slotRemainingSec": 60,
+          "slotsPartial": [
+            {"id": "tB", "attempt": 2, "status": "current", "startSec": 760, "endSec": 1060},
+            {"id": "close", "status": "pending", "startSec": 1060, "endSec": 1180}]}}
+      ]
+    },
+    {
+      "name": "pg-facilitator-alone",
+      "covers": "peer-groups pg-facilitator-alone: only A connected; opening starts on time, A's turn follows; absent B is skipped once then dropped",
+      "input": {"startSec": 0, "endSec": 1200, "extensionSec": 0, "population": {"atStart": ["A", "B"], "late": []},
+        "presence": {"A": [{"startSec": 0, "endSec": null}]},
+        "plan": {"slots": [
+          {"id": "open", "kind": "opening", "durationSec": 60},
+          {"id": "tA", "kind": "turn", "durationSec": 300, "owner": "A"},
+          {"id": "tB", "kind": "turn", "durationSec": 300, "owner": "B"},
+          {"id": "close", "kind": "closing", "durationSec": 120}]}},
+      "checkpoints": [
+        {"nowSec": 30, "expect": {"currentSlot": "open#1", "slotElapsedSec": 30}},
+        {"nowSec": 100, "expect": {"currentSlot": "tA#1", "speaker": "A"}},
+        {"nowSec": 1000, "expect": {"phase": "informal", "structuredEndedBy": "plan", "structuredEndSec": 480,
+          "slots": [
+            {"id": "open", "status": "done"},
+            {"id": "tA", "status": "done", "startSec": 60, "endSec": 360},
+            {"id": "tB", "attempt": 1, "status": "skipped", "startSec": 360, "endSec": 360},
+            {"id": "tB", "attempt": 2, "status": "dropped", "startSec": 360, "endSec": 360},
+            {"id": "close", "status": "done", "startSec": 360, "endSec": 480}]}}
+      ]
+    },
+    {
+      "name": "pg-meeting-master-extend-and-pause",
+      "covers": "peer-groups pg-meeting-master-extend: +60 s once per turn, second refused, pause recorded, agenda still ends at the scheduled end",
+      "input": {"startSec": 0, "endSec": 1200, "extensionSec": 0, "planRef": "P1", "population": {"atStart": ["A", "B", "C", "D"], "late": []},
+        "adjustments": [
+          {"kind": "master_set", "atSec": 70, "by": "B"},
+          {"kind": "extend", "atSec": 100, "by": "B"},
+          {"kind": "extend", "atSec": 110, "by": "B"},
+          {"kind": "pause", "atSec": 120, "by": "B"},
+          {"kind": "resume", "atSec": 300, "by": "B"}]},
+      "checkpoints": [
+        {"nowSec": 65, "expect": {"master": "", "notYetEffective": [0, 1, 2, 3, 4], "slotRemainingSec": 250}},
+        {"nowSec": 100, "expect": {"master": "B", "currentSlot": "tA#1", "slotElapsedSec": 40, "slotRemainingSec": 275, "notYetEffective": [2, 3, 4], "slotsPartial": [{"id": "open"}, {"id": "tA", "extended": true}]}},
+        {"nowSec": 130, "expect": {"paused": true, "slotElapsedSec": 60, "slotRemainingSec": 255, "rejected": [{"index": 2, "err": "already_extended"}], "notYetEffective": [4],
+          "slots": [
+            {"id": "open", "status": "done"},
+            {"id": "tA", "status": "current", "startSec": 60, "endSec": 385},
+            {"id": "tB", "startSec": 385, "endSec": 640},
+            {"id": "tC", "startSec": 640, "endSec": 895},
+            {"id": "tD", "startSec": 895, "endSec": 1150},
+            {"id": "close", "startSec": 1150, "endSec": 1200, "truncated": true}]}},
+        {"nowSec": 200, "expect": {"paused": true, "speaker": "A", "slotElapsedSec": 60, "slotRemainingSec": 255, "meetingElapsedSec": 200, "meetingRemainingSec": 1000}},
+        {"nowSec": 310, "expect": {"paused": false, "slotElapsedSec": 70, "slotRemainingSec": 245, "rejected": [{"index": 2, "err": "already_extended"}], "notYetEffective": []}},
+        {"nowSec": 1199, "expect": {"currentSlot": "tD#1", "slotElapsedSec": 134, "slotRemainingSec": 121, "pending": [],
+          "slots": [{"id": "open"}, {"id": "tA"}, {"id": "tB"}, {"id": "tC"}, {"id": "tD", "status": "current", "startSec": 1065, "endSec": 1200, "truncated": true}, {"id": "close", "status": "cut", "startSec": null, "endSec": null}]}}
+      ]
+    },
+    {
+      "name": "pg-early-end-lapses",
+      "covers": "peer-groups pg-early-end-unanimous: A requests at 19:04, B approves, C does not respond within 60 s: the request lapses and the agenda continues",
+      "input": {"startSec": 0, "endSec": 1200, "extensionSec": 0, "planRef": "P1", "population": {"atStart": ["A", "B", "C", "D"], "late": []},
+        "presence": {"A": [{"startSec": 0, "endSec": null}], "B": [{"startSec": 0, "endSec": null}], "C": [{"startSec": 0, "endSec": null}]},
+        "adjustments": [
+          {"kind": "end_early_request", "atSec": 240, "by": "A"},
+          {"kind": "end_early_approve", "atSec": 250, "by": "B"},
+          {"kind": "end_early_approve", "atSec": 305, "by": "C"}]},
+      "checkpoints": [
+        {"nowSec": 245, "expect": {"phase": "structured", "earlyEnds": [{"outcome": "pending", "electorate": ["A", "B", "C"], "approvals": ["A"], "lapsesAtSec": 300}]}},
+        {"nowSec": 255, "expect": {"earlyEnds": [{"outcome": "pending", "approvals": ["A", "B"]}], "notYetEffective": [2]}},
+        {"nowSec": 320, "expect": {"phase": "structured", "currentSlot": "tB#1", "earlyEnds": [{"outcome": "lapsed", "approvals": ["A", "B"]}], "rejected": [{"index": 2, "err": "end_early_lapsed"}], "notYetEffective": []}}
+      ]
+    },
+    {
+      "name": "pg-early-end-approved",
+      "covers": "peer-groups pg-early-end-marks-present: A, B, C approve at 19:04 (absent D does not vote); structured agenda ends, informal discussion until the scheduled end, then the extension",
+      "input": {"startSec": 0, "endSec": 1200, "extensionSec": 600, "planRef": "P1", "population": {"atStart": ["A", "B", "C", "D"], "late": []},
+        "presence": {"A": [{"startSec": 0, "endSec": null}], "B": [{"startSec": 0, "endSec": null}], "C": [{"startSec": 0, "endSec": null}]},
+        "adjustments": [
+          {"kind": "end_early_request", "atSec": 240, "by": "A"},
+          {"kind": "end_early_approve", "atSec": 250, "by": "B"},
+          {"kind": "end_early_approve", "atSec": 255, "by": "D"},
+          {"kind": "end_early_approve", "atSec": 260, "by": "C"},
+          {"kind": "end_early_approve", "atSec": 270, "by": "C"}]},
+      "checkpoints": [
+        {"nowSec": 300, "expect": {"phase": "informal", "informal": true, "structuredEndedBy": "early_end", "structuredEndSec": 260, "currentSlot": "", "speaker": "", "meetingRemainingSec": 900,
+          "earlyEnds": [{"outcome": "approved", "approvedAtSec": 260, "approvals": ["A", "B", "C"], "electorate": ["A", "B", "C"]}],
+          "rejected": [{"index": 2, "err": "not_connected"}, {"index": 4, "err": "structured_ended"}],
+          "slots": [
+            {"id": "open", "status": "done"},
+            {"id": "tA", "status": "done", "startSec": 60, "endSec": 260, "truncated": true},
+            {"id": "tB", "status": "cut", "startSec": null, "endSec": null},
+            {"id": "tC", "status": "cut"},
+            {"id": "tD", "status": "cut"},
+            {"id": "close", "status": "cut"}]}},
+        {"nowSec": 1250, "expect": {"phase": "extension", "informal": true}}
+      ]
+    },
+    {
+      "name": "end-early-sole-connected-member",
+      "input": {"startSec": 0, "endSec": 1200, "extensionSec": 0, "population": {"atStart": ["A", "B"], "late": []},
+        "presence": {"A": [{"startSec": 0, "endSec": null}]},
+        "plan": {"slots": [
+          {"id": "open", "kind": "opening", "durationSec": 60},
+          {"id": "tA", "kind": "turn", "durationSec": 300, "owner": "A"},
+          {"id": "tB", "kind": "turn", "durationSec": 300, "owner": "B"},
+          {"id": "close", "kind": "closing", "durationSec": 120}]},
+        "adjustments": [{"kind": "end_early_request", "atSec": 100, "by": "A"}]},
+      "checkpoints": [
+        {"nowSec": 150, "expect": {"phase": "informal", "structuredEndedBy": "early_end", "structuredEndSec": 100, "earlyEnds": [{"outcome": "approved", "approvedAtSec": 100, "electorate": ["A"], "approvals": ["A"]}]}}
+      ]
+    },
+    {
+      "name": "end-early-rejections",
+      "input": {"startSec": 0, "endSec": 1200, "extensionSec": 0, "population": {"atStart": ["A", "B", "C", "D", "E"], "late": []},
+        "presence": {"A": [{"startSec": 0, "endSec": null}], "B": [{"startSec": 0, "endSec": null}], "C": [{"startSec": 0, "endSec": null}], "E": [{"startSec": 108, "endSec": null}]},
+        "plan": {"slots": [
+          {"id": "open", "kind": "opening", "durationSec": 60},
+          {"id": "tA", "kind": "turn", "durationSec": 200, "owner": "A"},
+          {"id": "tB", "kind": "turn", "durationSec": 200, "owner": "B"},
+          {"id": "tC", "kind": "turn", "durationSec": 200, "owner": "C"},
+          {"id": "tD", "kind": "turn", "durationSec": 200, "owner": "D"},
+          {"id": "tE", "kind": "turn", "durationSec": 200, "owner": "E"},
+          {"id": "close", "kind": "closing", "durationSec": 140}]},
+        "adjustments": [
+          {"kind": "end_early_request", "atSec": 100, "by": "D"},
+          {"kind": "end_early_request", "atSec": 100, "by": "A"},
+          {"kind": "end_early_request", "atSec": 105, "by": "B"},
+          {"kind": "end_early_approve", "atSec": 110, "by": "A"},
+          {"kind": "end_early_approve", "atSec": 110, "by": "E"},
+          {"kind": "end_early_approve", "atSec": 120, "by": "B"},
+          {"kind": "end_early_approve", "atSec": 130, "by": "C"},
+          {"kind": "end_early_request", "atSec": 140, "by": "A"}]},
+      "checkpoints": [
+        {"nowSec": 150, "expect": {"phase": "informal", "structuredEndSec": 130,
+          "earlyEnds": [{"outcome": "approved", "approvedAtSec": 130, "electorate": ["A", "B", "C"], "approvals": ["A", "B", "C"]}],
+          "rejected": [{"index": 0, "err": "not_connected"}, {"index": 2, "err": "end_early_in_progress"}, {"index": 3, "err": "already_approved"}, {"index": 4, "err": "not_in_electorate"}, {"index": 7, "err": "structured_ended"}]}}
+      ]
+    },
+    {
+      "name": "master-skip-moves-to-end-once",
+      "covers": "REQ:meeting-master-optional skip; skip-once: first skip moves the turn to the end, second drops it",
+      "input": {"startSec": 0, "endSec": 1200, "extensionSec": 0, "planRef": "P1", "population": {"atStart": ["A", "B", "C", "D"], "late": []},
+        "adjustments": [
+          {"kind": "master_set", "atSec": 10, "by": "B"},
+          {"kind": "skip", "atSec": 100, "by": "B"},
+          {"kind": "skip", "atSec": 880, "by": "B"}]},
+      "checkpoints": [
+        {"nowSec": 120, "expect": {"currentSlot": "tB#1", "speaker": "B", "slotElapsedSec": 20, "slotRemainingSec": 235, "pending": ["tC", "tD", "tA"], "notYetEffective": [2],
+          "slots": [
+            {"id": "open", "status": "done"},
+            {"id": "tA", "attempt": 1, "status": "skipped", "skipReason": "master", "startSec": 60, "endSec": 100},
+            {"id": "tB", "status": "current", "startSec": 100, "endSec": 355},
+            {"id": "tC", "startSec": 355, "endSec": 610},
+            {"id": "tD", "startSec": 610, "endSec": 865},
+            {"id": "tA", "attempt": 2, "status": "pending", "startSec": 865, "endSec": 1120},
+            {"id": "close", "startSec": 1120, "endSec": 1200, "truncated": true}]}},
+        {"nowSec": 900, "expect": {"currentSlot": "close#1", "slotElapsedSec": 20, "slotRemainingSec": 100, "pending": [], "notYetEffective": [],
+          "slotsPartial": [
+            {"id": "tA", "attempt": 2, "status": "dropped", "skipReason": "master", "startSec": 865, "endSec": 880},
+            {"id": "close", "status": "current", "startSec": 880, "endSec": 1000}]}}
+      ]
+    },
+    {
+      "name": "master-reorder-pending-turns",
+      "input": {"startSec": 0, "endSec": 1200, "extensionSec": 0, "planRef": "P1", "population": {"atStart": ["A", "B", "C", "D"], "late": []},
+        "adjustments": [
+          {"kind": "master_set", "atSec": 10, "by": "B"},
+          {"kind": "reorder", "atSec": 70, "by": "B", "order": ["D", "C", "B"]},
+          {"kind": "reorder", "atSec": 80, "by": "B", "order": ["D", "C"]},
+          {"kind": "pause", "atSec": 90, "by": "C"},
+          {"kind": "reorder", "atSec": 95, "by": "B", "order": ["A", "B", "C"]}]},
+      "checkpoints": [
+        {"nowSec": 100, "expect": {"currentSlot": "tA#1", "pending": ["tD", "tC", "tB"],
+          "rejected": [{"index": 2, "err": "reorder_mismatch"}, {"index": 3, "err": "not_master"}, {"index": 4, "err": "reorder_mismatch"}],
+          "slots": [
+            {"id": "open"},
+            {"id": "tA", "startSec": 60, "endSec": 315},
+            {"id": "tD", "startSec": 315, "endSec": 570},
+            {"id": "tC", "startSec": 570, "endSec": 825},
+            {"id": "tB", "startSec": 825, "endSec": 1080},
+            {"id": "close", "startSec": 1080, "endSec": 1200}]}}
+      ]
+    },
+    {
+      "name": "adjustment-rejection-catalogue",
+      "input": {"startSec": 0, "endSec": 1200, "extensionSec": 600, "planRef": "P1", "population": {"atStart": ["A", "B", "C", "D"], "late": []},
+        "adjustments": [
+          {"kind": "master_set", "atSec": 10, "by": "B"},
+          {"kind": "master_set", "atSec": 20, "by": "C"},
+          {"kind": "pause", "atSec": 30, "by": "A"},
+          {"kind": "resume", "atSec": 40, "by": "B"},
+          {"kind": "extend", "atSec": 50, "by": "B"},
+          {"kind": "skip", "atSec": 55, "by": "B"},
+          {"kind": "pause", "atSec": 70, "by": "B"},
+          {"kind": "pause", "atSec": 80, "by": "B"},
+          {"kind": "master_release", "atSec": 85, "by": "A"},
+          {"kind": "master_set", "atSec": 90, "by": "Q"},
+          {"kind": "end_early_approve", "atSec": 95, "by": "C"},
+          {"kind": "dance", "atSec": 96, "by": "C"},
+          {"kind": "pause", "atSec": -100, "by": "B"},
+          {"kind": "pause", "atSec": 1200, "by": "B"}]},
+      "checkpoints": [
+        {"nowSec": 1250, "expect": {"phase": "extension", "rejected": [
+          {"index": 1, "err": "master_already_set"}, {"index": 2, "err": "not_master"}, {"index": 3, "err": "not_paused"}, {"index": 4, "err": "not_a_turn"},
+          {"index": 5, "err": "not_a_turn"}, {"index": 7, "err": "already_paused"}, {"index": 8, "err": "not_master"}, {"index": 9, "err": "unknown_participant"},
+          {"index": 10, "err": "no_end_early_request"}, {"index": 11, "err": "unknown_adjustment"}, {"index": 12, "err": "adjustment_before_start"}, {"index": 13, "err": "adjustment_after_end"}]}}
+      ]
+    },
+    {
+      "name": "late-arrival-after-closing-has-no-turn",
+      "input": {"startSec": 0, "endSec": 1200, "extensionSec": 600, "planRef": "P1", "population": {"atStart": ["A", "B", "C", "D"], "late": [{"id": "E", "atSec": 1100}, {"id": "F", "atSec": 1250}]}},
+      "checkpoints": [
+        {"nowSec": 1050, "expect": {"unscheduled": []}},
+        {"nowSec": 1300, "expect": {"phase": "extension", "unscheduled": ["E", "F"], "slots": [{"id": "open"}, {"id": "tA"}, {"id": "tB"}, {"id": "tC"}, {"id": "tD"}, {"id": "close"}]}}
+      ]
+    },
+    {
+      "name": "plan-shorter-than-window-then-informal",
+      "input": {"startSec": 0, "endSec": 1200, "extensionSec": 600, "population": {"atStart": ["A"], "late": []},
+        "plan": {"slots": [
+          {"id": "open", "kind": "opening", "durationSec": 60},
+          {"id": "tA", "kind": "turn", "durationSec": 60, "owner": "A"},
+          {"id": "close", "kind": "closing", "durationSec": 60}]}},
+      "checkpoints": [
+        {"nowSec": 179, "expect": {"phase": "structured", "informal": false}},
+        {"nowSec": 300, "expect": {"phase": "informal", "informal": true, "structuredEndedBy": "plan", "structuredEndSec": 180, "meetingRemainingSec": 900}},
+        {"nowSec": 1200, "expect": {"phase": "extension", "informal": true}},
+        {"nowSec": 1800, "expect": {"phase": "closed"}}
+      ]
+    },
+    {
+      "name": "before-start-only-master-adjustments",
+      "input": {"startSec": 0, "endSec": 1200, "extensionSec": 0, "planRef": "P1", "population": {"atStart": ["A", "B", "C", "D"], "late": []},
+        "adjustments": [{"kind": "master_set", "atSec": -60, "by": "B"}, {"kind": "pause", "atSec": -10, "by": "B"}]},
+      "checkpoints": [
+        {"nowSec": -100, "expect": {"phase": "not_started", "currentSlot": "", "meetingElapsedSec": 0, "meetingRemainingSec": 1200, "master": "", "notYetEffective": [0, 1], "pending": ["tA", "tB", "tC", "tD"],
+          "slotsPartial": [{"id": "open", "status": "pending", "startSec": 0, "endSec": 60}, {"id": "tA", "status": "pending", "startSec": 60, "endSec": 315}]}},
+        {"nowSec": -30, "expect": {"master": "B", "notYetEffective": [1], "rejected": []}},
+        {"nowSec": -5, "expect": {"rejected": [{"index": 1, "err": "adjustment_before_start"}]}}
+      ]
+    },
+    {
+      "name": "pause-never-resumed-agenda-still-ends-at-scheduled-end",
+      "input": {"startSec": 0, "endSec": 1200, "extensionSec": 600, "planRef": "P1", "population": {"atStart": ["A", "B", "C", "D"], "late": []},
+        "adjustments": [{"kind": "master_set", "atSec": 10, "by": "B"}, {"kind": "pause", "atSec": 100, "by": "B"}]},
+      "checkpoints": [
+        {"nowSec": 1100, "expect": {"phase": "structured", "paused": true, "speaker": "A", "slotElapsedSec": 40, "slotRemainingSec": 215, "meetingRemainingSec": 100}},
+        {"nowSec": 1250, "expect": {"phase": "extension", "currentSlot": "", "slots": [{"id": "open"}, {"id": "tA", "status": "done", "startSec": 60, "endSec": 1200, "truncated": true}, {"id": "tB", "status": "cut"}, {"id": "tC", "status": "cut"}, {"id": "tD", "status": "cut"}, {"id": "close", "status": "cut"}]}}
+      ]
+    },
+    {
+      "name": "master-release-while-paused-resumes",
+      "input": {"startSec": 0, "endSec": 1200, "extensionSec": 0, "planRef": "P1", "population": {"atStart": ["A", "B", "C", "D"], "late": []},
+        "adjustments": [{"kind": "master_set", "atSec": 10, "by": "B"}, {"kind": "pause", "atSec": 100, "by": "B"}, {"kind": "master_release", "atSec": 200, "by": "B"}, {"kind": "master_set", "atSec": 210, "by": "C"}]},
+      "checkpoints": [
+        {"nowSec": 150, "expect": {"paused": true, "master": "B"}},
+        {"nowSec": 300, "expect": {"paused": false, "master": "C", "slotElapsedSec": 140, "slotRemainingSec": 115}}
+      ]
+    }
+  ]
+}
