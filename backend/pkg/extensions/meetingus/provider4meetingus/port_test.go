@@ -211,23 +211,27 @@ func TestExpiryBound(t *testing.T) {
 }
 
 func TestAliases(t *testing.T) {
-	key := NewSecret("k")
-	a, err := NewAlias(key, "grpt-room", "subject-1")
+	const k32 = "0123456789abcdef0123456789abcdef"
+	const roomA, roomB = "grpt-room-aaaaaaaaaaaa", "grpt-room-bbbbbbbbbbbb"
+	key := NewSecret(k32)
+	a, err := NewAlias(key, roomA, "subject-1")
 	if err != nil || len(a.String()) != AliasLen || a.IsZero() {
 		t.Fatal(a, err)
 	}
-	if again, _ := NewAlias(key, "grpt-room", "subject-1"); again != a {
+	if again, _ := NewAlias(key, roomA, "subject-1"); again != a {
 		t.Fatal("not deterministic")
 	}
 	for _, other := range []struct {
 		k    Secret
 		r, s string
-	}{{NewSecret("k2"), "grpt-room", "subject-1"}, {key, "grpt-room2", "subject-1"}, {key, "grpt-room", "subject-2"}} {
+	}{{NewSecret(k32 + "x"), roomA, "subject-1"}, {key, roomB, "subject-1"}, {key, roomA, "subject-2"}} {
 		if b, _ := NewAlias(other.k, other.r, other.s); b == a {
 			t.Fatal("collision", other)
 		}
 	}
-	for _, c := range [][3]string{{"", "r", "s"}, {"k", "", "s"}, {"k", "r", ""}} {
+	// review m3: short keys, invalid room names (including a NUL) and empty subjects are refused
+	for _, c := range [][3]string{{"", roomA, "s"}, {k32[:31], roomA, "s"}, {k32, "", "s"}, {k32, "short", "s"},
+		{k32, "grpt-room-aaaa\x00aaaaaaa", "s"}, {k32, roomA, ""}} {
 		if _, err := NewAlias(NewSecret(c[0]), c[1], c[2]); !errors.Is(err, ErrInvalidRequest) {
 			t.Fatal(c, err)
 		}
@@ -242,6 +246,26 @@ func TestAliases(t *testing.T) {
 	}
 	if !(Alias{}).IsZero() {
 		t.Fatal("zero")
+	}
+}
+
+// review m4: an Alias survives encoding/json and refuses malformed input.
+func TestAliasTextRoundTrip(t *testing.T) {
+	type holder struct {
+		A Alias `json:"a"`
+		Z Alias `json:"z"`
+	}
+	in := holder{A: testAlias(t)}
+	b, err := json.Marshal(in)
+	if err != nil || string(b) != `{"a":"`+aliasText+`","z":""}` {
+		t.Fatal(string(b), err)
+	}
+	var out holder
+	if err := json.Unmarshal(b, &out); err != nil || out != in {
+		t.Fatal(out, err)
+	}
+	if err := json.Unmarshal([]byte(`{"a":"John Smith"}`), &out); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatal(err)
 	}
 }
 

@@ -335,6 +335,17 @@ func (c *Client) EnsureRoom(ctx context.Context, name string, profile p.RoomProf
 		Unique: profile.EnforceUniqueUserIDs, Recording: profile.RecordingEnabled, Permissions: participantPermissions(),
 	}}
 	var lastErr error
+	// mayHaveApplied: some earlier attempt answered "unknown" or "exists" (409,
+	// or 400 as Daily's PROVISIONAL duplicate answer). From then on no error
+	// may be reported as definitely-not-applied, even if a lagging readback
+	// says 404 and a later create is refused (transport review m2).
+	mayHaveApplied := false
+	fail := func(err error) (p.Room, error) {
+		if mayHaveApplied {
+			return p.Room{}, p.NewError(p.KindUnknownOutcome, op, p.StatusOf(err))
+		}
+		return p.Room{}, err
+	}
 	for attempt := 0; attempt < 2; attempt++ {
 		r, err := doJSON[roomJSON](c, ctx, op, http.MethodPost, "/rooms", body, false)
 		if err == nil {
@@ -346,8 +357,9 @@ func (c *Client) EnsureRoom(ctx context.Context, name string, profile p.RoomProf
 		}
 		// Daily may answer a duplicate name with 400 (PROVISIONAL), so 400 also reads back.
 		if k := p.KindOf(err); k != p.KindConflict && k != p.KindUnknownOutcome && p.StatusOf(err) != http.StatusBadRequest {
-			return p.Room{}, err
+			return fail(err)
 		}
+		mayHaveApplied = true
 		room, gerr := c.getRoom(ctx, op+".readback", name)
 		switch {
 		case gerr == nil:
@@ -355,14 +367,14 @@ func (c *Client) EnsureRoom(ctx context.Context, name string, profile p.RoomProf
 		case errors.Is(gerr, p.ErrMismatch):
 			return p.Room{}, gerr // a room exists and is unsafe or different: not retryable
 		case errors.Is(gerr, p.ErrNotFound):
-			lastErr = err // nothing is there: create once more, then report the create error
+			lastErr = err // nothing is visible: create once more
 		default:
 			// A conflict or duplicate answer says the room exists or may exist and the
 			// readback failed: never report "not applied".
 			return p.Room{}, p.NewError(p.KindUnknownOutcome, op+".readback", 0)
 		}
 	}
-	return p.Room{}, lastErr
+	return fail(lastErr)
 }
 
 func verifyProfile(room p.Room, want p.RoomProfile, op string) (p.Room, error) {

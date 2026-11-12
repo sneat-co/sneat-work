@@ -53,11 +53,20 @@ func ValidOpaqueID(id string) bool { return opaqueIDPattern.MatchString(id) }
 // back from the provider), so a real name or user id cannot be passed by mistake.
 type Alias struct{ v string }
 
+// MinAliasKeyLen is the minimum alias key length in bytes. A participant knows
+// their own subject, the room name and their own alias, so a short key could be
+// brute-forced offline to learn every other participant's alias.
+const MinAliasKeyLen = 32
+
 // NewAlias derives the alias of subject (the caller's per-room participant
-// identity) in a room: base64url(HMAC-SHA256(key, room NUL subject)) cut to AliasLen.
+// identity) in a room: base64url(HMAC-SHA256(key, room NUL subject)) cut to
+// AliasLen (192 bits). The key must be at least MinAliasKeyLen bytes and the
+// room a valid room name (which also rules out a NUL in it). Rotating the key
+// changes every alias, so callers must STORE an epoch's aliases rather than
+// recompute them.
 func NewAlias(key Secret, roomName, subject string) (Alias, error) {
 	k := key.Reveal()
-	if k == "" || roomName == "" || subject == "" {
+	if len(k) < MinAliasKeyLen || !ValidRoomName(roomName) || subject == "" {
 		return Alias{}, NewError(KindInvalidRequest, "new_alias", 0)
 	}
 	m := hmac.New(sha256.New, []byte(k))
@@ -65,7 +74,8 @@ func NewAlias(key Secret, roomName, subject string) (Alias, error) {
 	return Alias{v: base64.RawURLEncoding.EncodeToString(m.Sum(nil))[:AliasLen]}, nil
 }
 
-// ParseAlias validates the shape of an alias read back from the provider.
+// ParseAlias validates the shape of an alias read back from the provider or
+// from storage. It cannot prove the value was produced by NewAlias.
 func ParseAlias(s string) (Alias, error) {
 	if !aliasPattern.MatchString(s) {
 		return Alias{}, NewError(KindInvalidRequest, "parse_alias", 0)
@@ -78,6 +88,26 @@ func (a Alias) String() string { return a.v }
 
 // IsZero reports an unset alias.
 func (a Alias) IsZero() bool { return a.v == "" }
+
+// MarshalText makes an Alias persist and travel as its value (encoding/json and
+// other TextMarshaler-aware codecs). The Firestore struct codec does NOT use
+// TextMarshaler: storage records must hold alias.String() and re-parse it.
+// A zero Alias marshals to the empty string.
+func (a Alias) MarshalText() ([]byte, error) { return []byte(a.v), nil }
+
+// UnmarshalText accepts the empty string (zero Alias) or a value ParseAlias accepts.
+func (a *Alias) UnmarshalText(b []byte) error {
+	if len(b) == 0 {
+		*a = Alias{}
+		return nil
+	}
+	v, err := ParseAlias(string(b))
+	if err != nil {
+		return err
+	}
+	*a = v
+	return nil
+}
 
 // Mode is the generic group room mode carried by the room name prefix.
 type Mode string
@@ -258,10 +288,17 @@ type BanResult struct {
 
 // Transport is the provider-neutral room transport port.
 //
-// Mutations return KindUnknownOutcome when they may have been applied and a
-// definite kind (see DefinitelyNotApplied) when they were not. A cancelled
-// context surfaces as KindUnavailable or KindUnknownOutcome; callers should
-// also check ctx.Err().
+// Every error falls in exactly one of three classes:
+//   - UnknownOutcome(err): a mutation may have been applied; reconcile by
+//     reading back before retrying.
+//   - DefinitelyNotApplied(err): the provider refused; nothing changed.
+//   - KindUnavailable or KindMismatch: a READ could not be completed or found
+//     an unsafe/different room. Nothing was written by this call: a mutation
+//     that pre-reads (SetRoomExpiry) returns KindUnavailable when its pre-read
+//     fails, before any write. Neither helper reports true for these kinds.
+//
+// A cancelled context surfaces as KindUnavailable or KindUnknownOutcome;
+// callers should also check ctx.Err().
 type Transport interface {
 	// EnsureRoom is idempotent by name. A create that conflicts or has an
 	// unknown outcome is resolved by reading the room back and validating it

@@ -1313,13 +1313,14 @@ func TestEnsureRoomReadbackOutcomes(t *testing.T) {
 		create, readback int
 		want             p.Kind
 	}{
-		"409 then readback 503":   {409, 503, p.KindUnknownOutcome},
-		"400 then readback 503":   {400, 503, p.KindUnknownOutcome},
-		"409 then readback 429":   {409, 429, p.KindUnknownOutcome},
-		"409 then readback 401":   {409, 401, p.KindUnknownOutcome},
-		"503 then readback 503":   {503, 503, p.KindUnknownOutcome},
-		"409 then readback 404x2": {409, 404, p.KindConflict}, // vanished twice: the create error
-		"400 then readback 404x2": {400, 404, p.KindInvalidRequest},
+		"409 then readback 503": {409, 503, p.KindUnknownOutcome},
+		"400 then readback 503": {400, 503, p.KindUnknownOutcome},
+		"409 then readback 429": {409, 429, p.KindUnknownOutcome},
+		"409 then readback 401": {409, 401, p.KindUnknownOutcome},
+		"503 then readback 503": {503, 503, p.KindUnknownOutcome},
+		// an "exists" answer followed by a lagging 404 readback may still have applied (review m2)
+		"409 then readback 404x2": {409, 404, p.KindUnknownOutcome},
+		"400 then readback 404x2": {400, 404, p.KindUnknownOutcome},
 		"503 then readback 404x2": {503, 404, p.KindUnknownOutcome},
 	} {
 		creates := 0
@@ -1355,6 +1356,34 @@ func TestEnsureRoomReadbackOutcomes(t *testing.T) {
 	})))
 	if got, err := c.EnsureRoom(context.Background(), room, p.GroupProfile(roomEnd)); err != nil || got.Name != room || n != 3 {
 		t.Fatal(got, err, n)
+	}
+}
+
+// TestEnsureRoomNeverReportsNotAppliedAfterMaybeApplied: once any attempt may
+// have applied, no later definite answer can turn the result into "not applied"
+// (transport review m2).
+func TestEnsureRoomNeverReportsNotAppliedAfterMaybeApplied(t *testing.T) {
+	for name, seq := range map[string][]int{
+		"503 404 400 404": {503, 404, 400, 404},
+		"503 404 429":     {503, 404, 429},
+		"409 404 401":     {409, 404, 401},
+		"400 404 422":     {400, 404, 422},
+	} {
+		n := 0
+		c := mk(t, cfg(rt(func(r *http.Request) (*http.Response, error) {
+			st := seq[n]
+			n++
+			return resp(st, ""), nil
+		})))
+		_, err := c.EnsureRoom(context.Background(), room, p.GroupProfile(roomEnd))
+		if !p.UnknownOutcome(err) || p.DefinitelyNotApplied(err) || n != len(seq) {
+			t.Fatalf("%s: %v (requests %d)", name, err, n)
+		}
+	}
+	// a definite refusal of the FIRST create is still definite
+	c := mk(t, cfg(rt(func(*http.Request) (*http.Response, error) { return resp(429, ""), nil })))
+	if _, err := c.EnsureRoom(context.Background(), room, p.GroupProfile(roomEnd)); !p.DefinitelyNotApplied(err) {
+		t.Fatal(err)
 	}
 }
 
