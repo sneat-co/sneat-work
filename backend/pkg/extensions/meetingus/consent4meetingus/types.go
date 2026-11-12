@@ -24,20 +24,44 @@ const (
 	ErrSequenceGap        Err = "sequence_gap"
 	ErrUserMismatch       Err = "user_mismatch"
 	ErrCommandIDReused    Err = "command_id_reused"
-	ErrTimeRegression     Err = "time_regression"
+	ErrInvalidStream      Err = "invalid_stream"
 	ErrNoPendingAsk       Err = "no_pending_ask"
 	ErrOccurrenceMismatch Err = "occurrence_mismatch"
 	ErrScopeNotOffered    Err = "scope_not_offered"
 	ErrDisclosureMismatch Err = "disclosure_mismatch"
 	ErrSequenceConflict   Err = "sequence_conflict"
 	ErrInvalidAppend      Err = "invalid_append"
+
+	// ErrBlockingNotPersisted means a withdrawal or refusal could not be
+	// recorded. The caller MUST treat the person's consent state as UNKNOWN:
+	// stop any recording and forbid starting one until the command is
+	// persisted (retry) or the person is removed from the call.
+	ErrBlockingNotPersisted Err = "blocking_not_persisted"
 )
 
 // UserID is the authenticated user reference.
 type UserID string
 
-// OccurrenceID identifies one call (a specific date/time occurrence) of a series.
+// OccurrenceID is an OPAQUE, stable, immutable identifier of one call of a
+// series (for example the meeting/session id). It must never be a date or
+// time string and must not change when the call is rescheduled: a call-level
+// refusal or withdrawal is keyed by it and persists across reschedules.
 type OccurrenceID string
+
+// Occurrence is an occurrence id together with its CURRENT scheduled start.
+// A call-level "yes" counts only while the start equals the one the person
+// was shown when answering.
+type Occurrence struct {
+	ID    OccurrenceID
+	Start time.Time
+}
+
+// Purpose is what a consent is for. Only PurposeRecording exists; the
+// recording gate rejects events of any other purpose.
+type Purpose string
+
+// PurposeRecording is the only supported purpose.
+const PurposeRecording Purpose = "recording"
 
 // ScopeKind is the extent of an answer or withdrawal.
 type ScopeKind string
@@ -76,6 +100,10 @@ const (
 )
 
 // Disclosure identifies what a person was told: version, hash and call kind.
+// Version is the per-series disclosure revision: it increases on EVERY change
+// (audience setting, who set it, wording, locale) and is never reused, so a
+// return to an earlier content still gets a new, higher version. A consent
+// counts only if its Version, Hash and Kind equal the current ones.
 type Disclosure struct {
 	Version int
 	Hash    string
@@ -103,24 +131,38 @@ const (
 	CauseDisclosureChange CauseKind = "disclosure_change"
 )
 
-// Cause records who or what caused an event. By is set for CauseUser.
+// CauseCode is the fixed reason code of a system cause. No free text.
+type CauseCode string
+
+// CodeMembershipEnded is the only code allowed on a system withdrawal.
+const CodeMembershipEnded CauseCode = "membership_ended"
+
+// Cause records who or what caused an event. By is set for CauseUser; Code
+// is set for a system withdrawal (CodeMembershipEnded).
 type Cause struct {
 	Kind CauseKind
 	By   UserID
+	Code CauseCode
 }
 
 // Event is one append-only fact about one user's consent stream.
-// Seq starts at 1 and has no gaps.
+// Seq starts at 1 and has no gaps. At is the instant of record (clamped to
+// never precede the previous event); ClaimedAt is the instant the command
+// claimed. OccurrenceStart is the scheduled start of the call a call-level
+// prompt/answer named.
 type Event struct {
-	Seq        int
-	CommandID  string
-	Type       EventType
-	User       UserID
-	Scope      Scope
-	Answer     Answer
-	Disclosure Disclosure
-	At         time.Time
-	Cause      Cause
+	Seq             int
+	CommandID       string
+	Purpose         Purpose
+	Type            EventType
+	User            UserID
+	Scope           Scope
+	Answer          Answer
+	Disclosure      Disclosure
+	OccurrenceStart time.Time
+	At              time.Time
+	ClaimedAt       time.Time
+	Cause           Cause
 }
 
 // Reason is the reason code of a Decision.
@@ -135,6 +177,8 @@ const (
 	ReasonStaleDisclosure Reason = "stale_disclosure"
 	ReasonConsentedSeries Reason = "consented_series"
 	ReasonConsentedCall   Reason = "consented_call"
+	ReasonInvalidStream   Reason = "invalid_stream"  // corrupt, gapped, foreign or malformed events
+	ReasonInvalidRequest  Reason = "invalid_request" // empty occurrence id or zero start
 )
 
 // Decision is the effective consent of one user for one occurrence.
@@ -145,7 +189,11 @@ type Decision struct {
 	Seq       int
 }
 
-// Blocking names a user who prevents recording and why. For server use only.
+// Blocking names a user who prevents recording and why. SERVER ONLY: never
+// show it, or anything derived from it, to participants. Participants may
+// only ever see "Waiting for everyone to agree": not who, and not whether
+// someone refused or simply has not answered (in groups of 2 to 6 that
+// identifies the person).
 type Blocking struct {
 	User   UserID
 	Reason Reason

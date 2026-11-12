@@ -10,6 +10,19 @@ import (
 	"testing"
 )
 
+func usesTimeNow(file *ast.File) bool {
+	found := false
+	ast.Inspect(file, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok {
+			if id, ok := sel.X.(*ast.Ident); ok && id.Name == "time" && sel.Sel.Name == "Now" {
+				found = true
+			}
+		}
+		return true
+	})
+	return found
+}
+
 // TestPackageIsPure forbids any use of the wall clock (a call or the
 // function passed as a value) and any non-standard-library import in the
 // non-test sources of this package and consenttest.
@@ -34,14 +47,9 @@ func TestPackageIsPure(t *testing.T) {
 					t.Errorf("%s imports non-stdlib %s", f, p)
 				}
 			}
-			ast.Inspect(file, func(n ast.Node) bool {
-				if sel, ok := n.(*ast.SelectorExpr); ok {
-					if id, ok := sel.X.(*ast.Ident); ok && id.Name == "time" && sel.Sel.Name == "Now" {
-						t.Errorf("%s uses time.Now", f)
-					}
-				}
-				return true
-			})
+			if usesTimeNow(file) {
+				t.Errorf("%s uses time.Now", f)
+			}
 		}
 		if checked == 0 {
 			t.Fatalf("no sources found in %s", dir)
@@ -59,16 +67,7 @@ func TestPurityDetectorCatchesBothForms(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		found := false
-		ast.Inspect(file, func(n ast.Node) bool {
-			if sel, ok := n.(*ast.SelectorExpr); ok {
-				if id, ok := sel.X.(*ast.Ident); ok && id.Name == "time" && sel.Sel.Name == "Now" {
-					found = true
-				}
-			}
-			return true
-		})
-		if !found {
+		if !usesTimeNow(file) {
 			t.Errorf("not detected: %q", src)
 		}
 	}

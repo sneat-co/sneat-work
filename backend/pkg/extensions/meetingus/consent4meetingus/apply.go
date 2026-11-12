@@ -1,6 +1,8 @@
 package consent4meetingus
 
-import "time"
+import (
+	"time"
+)
 
 // CommandType is the kind of a command.
 type CommandType string
@@ -14,75 +16,115 @@ const (
 )
 
 // Command asks Apply to append one event to a user's stream. ID is the
-// idempotency key. Scope and Answer are used by ask/answer/withdraw; for an
-// ask, Scope.Occurrence is the call the prompt is about. Disclosure is the
-// disclosure shown (ask, answer) or the new one (supersede).
+// idempotency key (a bounded opaque token). Scope and Answer are used by
+// ask/answer/withdraw; for an ask, Scope.Occurrence is the call the prompt is
+// about. OccurrenceStart is that call's scheduled start as shown to the
+// person (ask, call-level answer). Disclosure is the disclosure shown (ask,
+// answer) or the new one (supersede). At is the claimed instant.
 type Command struct {
-	ID         string
-	Type       CommandType
-	User       UserID
-	Scope      Scope
-	Answer     Answer
-	Disclosure Disclosure
-	At         time.Time
-	Cause      Cause
+	ID              string
+	Type            CommandType
+	User            UserID
+	Scope           Scope
+	Answer          Answer
+	Disclosure      Disclosure
+	OccurrenceStart time.Time
+	At              time.Time
+	Cause           Cause
+}
+
+// Blocking reports whether the command can only reduce consent: a withdrawal
+// or a "no". Blocking commands are never refused for technical reasons.
+func (c Command) Blocking() bool {
+	return c.Type == CmdWithdraw || c.Type == CmdAnswer && c.Answer == AnswerNo
 }
 
 // Apply validates cmd against the user's existing events and returns the
-// events to append (always exactly one). It never panics.
+// single event to append. It never panics.
 //
-// Replaying a command whose ID is already in events returns that original
-// event unchanged (its Seq is <= len(events); see Replayed) and no error;
-// the same ID with different content is ErrCommandIDReused.
+// The stream is validated first (sorted by Seq; gaps, foreign users and
+// malformed events are errors; such a stream blocks recording on its own, see
+// Effective). A withdrawal or a "no" is never refused for a technical reason:
+// its time is clamped to max(previous, claimed) (claimed kept in ClaimedAt),
+// it needs no pending ask, and a malformed or mismatching scope is widened
+// (a call "no" without an occurrence becomes a series "no"; a withdrawal
+// without a valid call scope becomes a series withdrawal). Only a "yes" is
+// strict: pending ask, exact disclosure (version, hash, kind), the asked
+// occurrence and start, and the person themself as cause. All events'
+// times are clamped the same way.
+//
+// Replaying a command whose ID is already in events returns the original
+// event (its Seq is <= len(events); see Replayed) when the meaning (user,
+// type, scope, answer, disclosure, occurrence start) is the same, whatever
+// the timestamps; the same ID with different meaning is ErrCommandIDReused.
 func Apply(events []Event, cmd Command) ([]Event, error) {
-	if err := checkStream(events, cmd.User); err != nil {
-		return nil, err
-	}
 	if err := checkCommand(cmd); err != nil {
 		return nil, err
 	}
+	sorted, err := canonical(events, cmd.User)
+	if err != nil {
+		return nil, err
+	}
+	ev := build(sorted, cmd)
+	for _, p := range sorted {
+		if p.CommandID == cmd.ID {
+			cand := ev
+			cand.Seq = p.Seq
+			if sameMeaning(p, cand) {
+				return []Event{p}, nil
+			}
+			return nil, ErrCommandIDReused
+		}
+	}
+	switch cmd.Type {
+	case CmdAsk:
+		err = checkAsk(cmd)
+	case CmdAnswer:
+		if cmd.Answer == AnswerNo {
+			break
+		}
+		err = checkYes(sorted, cmd)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return []Event{ev}, nil
+}
+
+// build assembles the event, normalising blocking commands.
+func build(sorted []Event, cmd Command) Event {
 	ev := Event{
-		Seq: len(events) + 1, CommandID: cmd.ID, User: cmd.User, Scope: cmd.Scope,
-		Answer: cmd.Answer, Disclosure: cmd.Disclosure, At: cmd.At, Cause: cmd.Cause,
+		Seq: len(sorted) + 1, CommandID: cmd.ID, Purpose: PurposeRecording, User: cmd.User,
+		Scope: cmd.Scope, Answer: cmd.Answer, Disclosure: cmd.Disclosure, OccurrenceStart: cmd.OccurrenceStart,
+		At: cmd.At, ClaimedAt: cmd.At, Cause: cmd.Cause,
+	}
+	if n := len(sorted); n > 0 && sorted[n-1].At.After(ev.At) {
+		ev.At = sorted[n-1].At
 	}
 	switch cmd.Type {
 	case CmdAsk:
 		ev.Type = EventAsked
 	case CmdAnswer:
 		ev.Type = EventAnswered
+		if cmd.Answer == AnswerNo {
+			ev.Scope = Scope{Kind: ScopeNone}
+			if cmd.Scope.Kind == ScopeCall && cmd.Scope.Occurrence != "" {
+				ev.Scope = cmd.Scope
+			}
+		} else if cmd.Scope.Kind == ScopeSeries {
+			ev.OccurrenceStart = time.Time{}
+		}
 	case CmdWithdraw:
 		ev.Type = EventWithdrawn
+		ev.Answer, ev.Disclosure, ev.OccurrenceStart = "", Disclosure{}, time.Time{}
+		if cmd.Scope.Kind != ScopeCall || cmd.Scope.Occurrence == "" {
+			ev.Scope = Scope{Kind: ScopeSeries}
+		}
 	default:
 		ev.Type = EventSuperseded
+		ev.Scope, ev.Answer, ev.OccurrenceStart = Scope{}, "", time.Time{}
 	}
-	for _, p := range events {
-		if p.CommandID == cmd.ID {
-			cand := ev
-			cand.Seq = p.Seq
-			if sameEvent(p, cand) {
-				return []Event{p}, nil
-			}
-			return nil, ErrCommandIDReused
-		}
-	}
-	if len(events) > 0 && cmd.At.Before(events[len(events)-1].At) {
-		return nil, ErrTimeRegression
-	}
-	var err error
-	switch cmd.Type {
-	case CmdAsk:
-		err = checkAsk(cmd)
-	case CmdAnswer:
-		err = checkAnswer(events, cmd)
-	case CmdWithdraw:
-		err = checkWithdraw(cmd)
-	default:
-		err = checkSupersede(cmd)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return []Event{ev}, nil
+	return ev
 }
 
 // Replayed reports whether the events returned by Apply are a replay of
@@ -91,62 +133,40 @@ func Replayed(existing, applied []Event) bool {
 	return len(applied) > 0 && applied[0].Seq <= len(existing)
 }
 
-func sameEvent(a, b Event) bool {
-	at := a.At.Equal(b.At)
-	a.At, b.At = time.Time{}, time.Time{}
-	return at && a == b
-}
-
-func checkStream(events []Event, user UserID) error {
-	for i, e := range events {
-		if e.Seq != i+1 {
-			return ErrSequenceGap
-		}
-		if e.User != user {
-			return ErrUserMismatch
-		}
-	}
-	return nil
+func sameMeaning(a, b Event) bool {
+	return a.User == b.User && a.Type == b.Type && a.Scope == b.Scope && a.Answer == b.Answer &&
+		a.Disclosure == b.Disclosure && a.OccurrenceStart.Equal(b.OccurrenceStart)
 }
 
 func checkCommand(cmd Command) error {
-	if cmd.ID == "" || cmd.User == "" || cmd.At.IsZero() {
+	if !validToken(cmd.ID) || cmd.User == "" || cmd.At.IsZero() {
 		return ErrInvalidCommand
 	}
+	var e Event
+	e.User, e.Cause = cmd.User, cmd.Cause
 	switch cmd.Type {
-	case CmdAsk, CmdAnswer, CmdWithdraw, CmdSupersede:
+	case CmdAsk:
+		e.Type = EventAsked
+	case CmdAnswer:
+		e.Type = EventAnswered
+		if cmd.Answer != AnswerYes && cmd.Answer != AnswerNo {
+			return ErrInvalidAnswer
+		}
+	case CmdWithdraw:
+		e.Type = EventWithdrawn
+	case CmdSupersede:
+		e.Type = EventSuperseded
 	default:
 		return ErrInvalidCommand
 	}
-	switch cmd.Cause.Kind {
-	case CauseUser:
-		if cmd.Cause.By == "" {
-			return ErrCauseInvalid
-		}
-	case CauseSystem, CauseDisclosureChange:
-	default:
+	if !causeOK(e) {
 		return ErrCauseInvalid
 	}
-	switch cmd.Type {
-	case CmdAnswer:
-		// Only the person can answer for themselves.
-		if cmd.Cause.Kind != CauseUser || cmd.Cause.By != cmd.User {
-			return ErrCauseInvalid
-		}
-	case CmdSupersede:
-		if cmd.Cause.Kind != CauseDisclosureChange {
-			return ErrCauseInvalid
-		}
-	}
 	return nil
-}
-
-func validDisclosure(d Disclosure) bool {
-	return d.Hash != "" && d.Version > 0 && (d.Kind == KindGroup || d.Kind == KindOneToOne)
 }
 
 func checkAsk(cmd Command) error {
-	if (cmd.Scope.Kind != ScopeSeries && cmd.Scope.Kind != ScopeCall) || cmd.Scope.Occurrence == "" {
+	if (cmd.Scope.Kind != ScopeSeries && cmd.Scope.Kind != ScopeCall) || cmd.Scope.Occurrence == "" || cmd.OccurrenceStart.IsZero() {
 		return ErrInvalidScope
 	}
 	if !validDisclosure(cmd.Disclosure) {
@@ -155,25 +175,9 @@ func checkAsk(cmd Command) error {
 	return nil
 }
 
-func checkWithdraw(cmd Command) error {
-	switch {
-	case cmd.Scope.Kind == ScopeSeries && cmd.Scope.Occurrence == "":
-	case cmd.Scope.Kind == ScopeCall && cmd.Scope.Occurrence != "":
-	default:
-		return ErrInvalidScope
-	}
-	return nil
-}
-
-func checkSupersede(cmd Command) error {
-	if !validDisclosure(cmd.Disclosure) {
-		return ErrInvalidDisclosure
-	}
-	return nil
-}
-
-func checkAnswer(events []Event, cmd Command) error {
-	pending := Derive(events).PendingAsk
+// checkYes holds the strict rules for a "yes".
+func checkYes(sorted []Event, cmd Command) error {
+	pending := Derive(sorted).PendingAsk
 	if pending == nil {
 		return ErrNoPendingAsk
 	}
@@ -181,38 +185,25 @@ func checkAnswer(events []Event, cmd Command) error {
 		return ErrDisclosureMismatch
 	}
 	s := cmd.Scope
-	// Shape: series=yes, none=no, call=yes|no, with the right occurrence field.
 	switch s.Kind {
-	case ScopeSeries, ScopeNone:
-		want := AnswerYes
-		if s.Kind == ScopeNone {
-			want = AnswerNo
-		}
+	case ScopeSeries:
 		if s.Occurrence != "" {
 			return ErrInvalidScope
-		}
-		if cmd.Answer != want {
-			return ErrInvalidAnswer
 		}
 	case ScopeCall:
 		if s.Occurrence == "" {
 			return ErrInvalidScope
 		}
-		if cmd.Answer != AnswerYes && cmd.Answer != AnswerNo {
-			return ErrInvalidAnswer
+		if s.Occurrence != pending.Scope.Occurrence || !cmd.OccurrenceStart.Equal(pending.OccurrenceStart) {
+			return ErrOccurrenceMismatch
 		}
+	case ScopeNone:
+		return ErrInvalidAnswer // "none" is a "no"
 	default:
 		return ErrInvalidScope
 	}
-	if s.Kind == ScopeCall && s.Occurrence != pending.Scope.Occurrence {
-		return ErrOccurrenceMismatch
-	}
 	// A single-call prompt offers only yes/no for its own call.
 	if pending.Scope.Kind == ScopeCall && s.Kind != ScopeCall {
-		return ErrScopeNotOffered
-	}
-	// A series prompt offers all calls / that one call (yes) / no consent.
-	if pending.Scope.Kind == ScopeSeries && s.Kind == ScopeCall && cmd.Answer != AnswerYes {
 		return ErrScopeNotOffered
 	}
 	return nil

@@ -7,23 +7,25 @@ import (
 	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/consent4meetingus"
 )
 
+const retention = 30
+
 func groupFields() c.DisclosureFields {
 	return c.DisclosureFields{
-		Version: 3, Kind: c.KindGroup, MissedMemberSharing: true, SettingActor: c.ActorMentor,
+		Version: 3, Kind: c.KindGroup, MissedMemberSharing: true, SettingActor: c.ActorMentor, SettingActorRef: "user-mentor-1",
 		GrantRoutes:   []c.GrantRoute{c.RouteAllParticipants, c.RouteGroupAdmin},
 		Viewers:       []c.Viewer{c.ViewerParticipants, c.ViewerMissedMembers, c.ViewerModeratorsOnReport},
-		RetentionDays: 30,
+		RetentionDays: retention, Wording: "recording-consent-v1:abc123", Locale: "en-IE",
 	}
 }
 
 func TestHashDisclosure_StableAndSensitive(t *testing.T) {
-	base := groupFields()
-	h := c.HashDisclosure(base)
+	h := c.HashDisclosure(groupFields())
 	if len(h) != 64 || h != c.HashDisclosure(groupFields()) {
 		t.Fatalf("hash not stable: %q", h)
 	}
-	// Golden value pins the canonical encoding; changing it invalidates all stored consents.
-	const golden = "f870afa40682aede47b4031a2f42c63fd964eec9087ff4f3f96d665e2b649673"
+	// Golden value pins the canonical encoding (v2); changing it invalidates
+	// every stored consent, so it needs a new encoding line and a new Version.
+	const golden = "b3dee7720cb762cb9f96570227b711d7d29df3223c3b80532df3138750b70aa7"
 	if h != golden {
 		t.Fatalf("encoding changed: %s", h)
 	}
@@ -32,9 +34,12 @@ func TestHashDisclosure_StableAndSensitive(t *testing.T) {
 		"kind":      func(f *c.DisclosureFields) { f.Kind = c.KindOneToOne },
 		"sharing":   func(f *c.DisclosureFields) { f.MissedMemberSharing = false },
 		"actor":     func(f *c.DisclosureFields) { f.SettingActor = c.ActorCreator },
+		"actorref":  func(f *c.DisclosureFields) { f.SettingActorRef = "user-mentor-2" },
 		"routes":    func(f *c.DisclosureFields) { f.GrantRoutes = f.GrantRoutes[:1] },
 		"viewers":   func(f *c.DisclosureFields) { f.Viewers = f.Viewers[:2] },
 		"retention": func(f *c.DisclosureFields) { f.RetentionDays = 31 },
+		"wording":   func(f *c.DisclosureFields) { f.Wording = "recording-consent-v2:def456" },
+		"locale":    func(f *c.DisclosureFields) { f.Locale = "ga-IE" },
 	}
 	for name, m := range mut {
 		f := groupFields()
@@ -42,6 +47,11 @@ func TestHashDisclosure_StableAndSensitive(t *testing.T) {
 		if c.HashDisclosure(f) == h {
 			t.Errorf("hash insensitive to %s", name)
 		}
+	}
+	f := groupFields()
+	f.SettingActorRef = ""
+	if c.HashDisclosure(f) == h {
+		t.Error("empty actor ref must differ")
 	}
 }
 
@@ -58,7 +68,6 @@ func TestHashDisclosure_ListOrderAndAmbiguity(t *testing.T) {
 	if c.HashDisclosure(x) == c.HashDisclosure(y) {
 		t.Error("length-prefixing must separate list elements")
 	}
-	// Input slices are not reordered.
 	in := []c.Viewer{"z", "a"}
 	f := groupFields()
 	f.Viewers = in
@@ -69,44 +78,65 @@ func TestHashDisclosure_ListOrderAndAmbiguity(t *testing.T) {
 }
 
 func TestValidateAndNewDisclosure(t *testing.T) {
-	oneToOne := c.DisclosureFields{Version: 1, Kind: c.KindOneToOne, Viewers: []c.Viewer{c.ViewerParticipants, c.ViewerModeratorsOnReport}, RetentionDays: 30}
+	oneToOne := func() c.DisclosureFields {
+		return c.DisclosureFields{Version: 1, Kind: c.KindOneToOne, Viewers: []c.Viewer{c.ViewerParticipants, c.ViewerModeratorsOnReport},
+			RetentionDays: retention, Wording: "recording-consent-121-v1:abc", Locale: "en-IE"}
+	}
+	mod := func(f func(*c.DisclosureFields)) func() c.DisclosureFields {
+		return func() c.DisclosureFields { g := groupFields(); f(&g); return g }
+	}
+	mod1 := func(f func(*c.DisclosureFields)) func() c.DisclosureFields {
+		return func() c.DisclosureFields { g := oneToOne(); f(&g); return g }
+	}
 	tests := []struct {
 		name string
 		f    func() c.DisclosureFields
+		ret  int
 		ok   bool
 	}{
-		{"group ok", groupFields, true},
-		{"group sharing off ok", func() c.DisclosureFields {
-			f := groupFields()
+		{"group ok", groupFields, retention, true},
+		{"group sharing off ok", mod(func(f *c.DisclosureFields) {
 			f.MissedMemberSharing = false
-			f.Viewers = []c.Viewer{c.ViewerParticipants}
-			return f
-		}, true},
-		{"one-to-one ok", func() c.DisclosureFields { return oneToOne }, true},
-		{"bad version", func() c.DisclosureFields { f := groupFields(); f.Version = 0; return f }, false},
-		{"bad retention", func() c.DisclosureFields { f := groupFields(); f.RetentionDays = 0; return f }, false},
-		{"bad kind", func() c.DisclosureFields { f := groupFields(); f.Kind = "x"; return f }, false},
-		{"group no actor", func() c.DisclosureFields { f := groupFields(); f.SettingActor = ""; return f }, false},
-		{"group one route", func() c.DisclosureFields {
-			f := groupFields()
-			f.GrantRoutes = []c.GrantRoute{c.RouteGroupAdmin}
-			return f
-		}, false},
-		{"group other route", func() c.DisclosureFields {
-			f := groupFields()
-			f.GrantRoutes = []c.GrantRoute{c.RouteAllParticipants}
-			return f
-		}, false},
-		{"group sharing mismatch", func() c.DisclosureFields { f := groupFields(); f.MissedMemberSharing = false; return f }, false},
-		{"121 sharing", func() c.DisclosureFields { o := oneToOne; o.MissedMemberSharing = true; return o }, false},
-		{"121 missed viewer", func() c.DisclosureFields { o := oneToOne; o.Viewers = []c.Viewer{c.ViewerMissedMembers}; return o }, false},
-		{"121 actor", func() c.DisclosureFields { o := oneToOne; o.SettingActor = c.ActorMentor; return o }, false},
-		{"121 routes", func() c.DisclosureFields { o := oneToOne; o.GrantRoutes = []c.GrantRoute{c.RouteGroupAdmin}; return o }, false},
+			f.Viewers = []c.Viewer{c.ViewerParticipants, c.ViewerModeratorsOnReport}
+		}), retention, true},
+		{"group creator ok", mod(func(f *c.DisclosureFields) { f.SettingActor = c.ActorCreator }), retention, true},
+		{"one-to-one ok", oneToOne, retention, true},
+		{"bad version", mod(func(f *c.DisclosureFields) { f.Version = 0 }), retention, false},
+		{"retention differs from product", groupFields, 60, false},
+		{"retention 3650 even if product says so", mod(func(f *c.DisclosureFields) { f.RetentionDays = 3650 }), 3650, false},
+		{"retention zero", mod(func(f *c.DisclosureFields) { f.RetentionDays = 0 }), 0, false},
+		{"fields retention wrong", mod(func(f *c.DisclosureFields) { f.RetentionDays = 3650 }), retention, false},
+		{"no wording", mod(func(f *c.DisclosureFields) { f.Wording = "" }), retention, false},
+		{"no locale", mod(func(f *c.DisclosureFields) { f.Locale = "" }), retention, false},
+		{"locale too long", mod(func(f *c.DisclosureFields) { f.Locale = "0123456789012345678901234567890123456" }), retention, false},
+		{"bad kind", mod(func(f *c.DisclosureFields) { f.Kind = "x" }), retention, false},
+		{"group no actor", mod(func(f *c.DisclosureFields) { f.SettingActor = "" }), retention, false},
+		{"group unknown actor", mod(func(f *c.DisclosureFields) { f.SettingActor = "moderator" }), retention, false},
+		{"group no actor ref", mod(func(f *c.DisclosureFields) { f.SettingActorRef = "" }), retention, false},
+		{"group one route", mod(func(f *c.DisclosureFields) { f.GrantRoutes = []c.GrantRoute{c.RouteGroupAdmin} }), retention, false},
+		{"group extra route", mod(func(f *c.DisclosureFields) { f.GrantRoutes = append(f.GrantRoutes, "anyone") }), retention, false},
+		{"group duplicate route", mod(func(f *c.DisclosureFields) {
+			f.GrantRoutes = []c.GrantRoute{c.RouteGroupAdmin, c.RouteGroupAdmin}
+		}), retention, false},
+		{"public viewer", mod(func(f *c.DisclosureFields) { f.Viewers = []c.Viewer{"public"} }), retention, false},
+		{"extra viewer", mod(func(f *c.DisclosureFields) { f.Viewers = append(f.Viewers, "public") }), retention, false},
+		{"missing moderators viewer", mod(func(f *c.DisclosureFields) {
+			f.Viewers = []c.Viewer{c.ViewerParticipants, c.ViewerMissedMembers}
+		}), retention, false},
+		{"group sharing mismatch", mod(func(f *c.DisclosureFields) { f.MissedMemberSharing = false }), retention, false},
+		{"group missed viewer absent", mod(func(f *c.DisclosureFields) {
+			f.Viewers = []c.Viewer{c.ViewerParticipants, c.ViewerModeratorsOnReport}
+		}), retention, false},
+		{"121 sharing", mod1(func(f *c.DisclosureFields) { f.MissedMemberSharing = true }), retention, false},
+		{"121 missed viewer", mod1(func(f *c.DisclosureFields) { f.Viewers = append(f.Viewers, c.ViewerMissedMembers) }), retention, false},
+		{"121 actor", mod1(func(f *c.DisclosureFields) { f.SettingActor = c.ActorMentor }), retention, false},
+		{"121 actor ref", mod1(func(f *c.DisclosureFields) { f.SettingActorRef = "x" }), retention, false},
+		{"121 routes", mod1(func(f *c.DisclosureFields) { f.GrantRoutes = []c.GrantRoute{c.RouteGroupAdmin} }), retention, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := tt.f()
-			d, err := c.NewDisclosure(f)
+			d, err := c.NewDisclosure(f, tt.ret)
 			if tt.ok {
 				if err != nil || d.Hash != c.HashDisclosure(f) || d.Version != f.Version || d.Kind != f.Kind {
 					t.Fatalf("got %+v %v", d, err)
