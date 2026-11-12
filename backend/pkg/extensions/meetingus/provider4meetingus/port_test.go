@@ -15,6 +15,17 @@ import (
 
 const tokenValue = "s3cr3t-token-value"
 
+const aliasText = "abcdefghijklmnopqrstuvwxyz012345"
+
+func testAlias(t *testing.T) Alias {
+	t.Helper()
+	a, err := ParseAlias(aliasText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
 func assertRedacted(t *testing.T, label, got string) {
 	t.Helper()
 	if strings.Contains(got, tokenValue) {
@@ -113,13 +124,14 @@ func TestProfile(t *testing.T) {
 
 func TestTokenRequest(t *testing.T) {
 	nbf := time.Unix(1800000000, 0)
-	ok := TokenRequest{Room: "opaque-room-00000001", Alias: "alias_1", Slot: 1, NotBefore: nbf, Expires: nbf.Add(2 * time.Minute)}
+	ok := TokenRequest{Room: "opaque-room-00000001", Alias: testAlias(t), Slot: 1, NotBefore: nbf, Expires: nbf.Add(2 * time.Minute)}
 	if err := ok.Validate(); err != nil {
 		t.Fatal(err)
 	}
 	bad := []func(*TokenRequest){
 		func(r *TokenRequest) { r.Room = "short" },
-		func(r *TokenRequest) { r.Alias = "bad alias" },
+		func(r *TokenRequest) { r.Alias = Alias{} },
+		func(r *TokenRequest) { r.Alias = Alias{v: "short"} },
 		func(r *TokenRequest) { r.Slot = 0 },
 		func(r *TokenRequest) { r.Slot = MaxDeviceSlot + 1 },
 		func(r *TokenRequest) { r.NotBefore = time.Time{} },
@@ -135,21 +147,21 @@ func TestTokenRequest(t *testing.T) {
 			t.Fatalf("case %d: %v", i, err)
 		}
 	}
-	if !ValidRoomName("opaque-room-00000001") || ValidRoomName("../x") || !ValidAlias("a") || ValidAlias("") {
+	if !ValidRoomName("opaque-room-00000001") || ValidRoomName("../x") || !ValidOpaqueID("a") || ValidOpaqueID("") {
 		t.Fatal("names")
 	}
 }
 
 func TestTokenWindowAndDefaults(t *testing.T) {
 	now := time.Unix(1800000000, 123)
-	r := TokenRequest{Room: "opaque-room-00000001", Alias: "alias", Slot: 2}.WithDefaults(now)
+	r := TokenRequest{Room: "opaque-room-00000001", Alias: testAlias(t), Slot: 2}.WithDefaults(now)
 	if r.NotBefore.Unix() != 1800000000 || r.NotBefore.Nanosecond() != 0 || r.Expires.Sub(r.NotBefore) != DefaultTokenLifetime {
 		t.Fatal(r)
 	}
 	if r.WithDefaults(now.Add(time.Hour)) != r { // explicit values are kept
 		t.Fatal("overwritten")
 	}
-	if r.UserID() != "alias-2" {
+	if r.UserID() != aliasText+"-2" || len(r.UserID()) > MaxProviderUserIDLen {
 		t.Fatal(r.UserID())
 	}
 	if err := r.ValidateAt(now); err != nil {
@@ -198,12 +210,56 @@ func TestExpiryBound(t *testing.T) {
 	}
 }
 
-func TestUserIDs(t *testing.T) {
-	a, s, ok := SplitUserID(UserID("alias-x", 3))
-	if !ok || a != "alias-x" || s != 3 {
-		t.Fatal(a, s, ok)
+func TestAliases(t *testing.T) {
+	key := NewSecret("k")
+	a, err := NewAlias(key, "grpt-room", "subject-1")
+	if err != nil || len(a.String()) != AliasLen || a.IsZero() {
+		t.Fatal(a, err)
 	}
-	for _, bad := range []string{"", "-1", "alias", "alias-0", "alias-33", "alias-x", "bad id-1"} {
+	if again, _ := NewAlias(key, "grpt-room", "subject-1"); again != a {
+		t.Fatal("not deterministic")
+	}
+	for _, other := range []struct {
+		k    Secret
+		r, s string
+	}{{NewSecret("k2"), "grpt-room", "subject-1"}, {key, "grpt-room2", "subject-1"}, {key, "grpt-room", "subject-2"}} {
+		if b, _ := NewAlias(other.k, other.r, other.s); b == a {
+			t.Fatal("collision", other)
+		}
+	}
+	for _, c := range [][3]string{{"", "r", "s"}, {"k", "", "s"}, {"k", "r", ""}} {
+		if _, err := NewAlias(NewSecret(c[0]), c[1], c[2]); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatal(c, err)
+		}
+	}
+	if _, err := ParseAlias(a.String()); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"", "short", aliasText + "x", "John Smith John Smith John Smi", "abcdefghijklmnopqrstuvwxyz01234!"} {
+		if _, err := ParseAlias(bad); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatal(bad, err)
+		}
+	}
+	if !(Alias{}).IsZero() {
+		t.Fatal("zero")
+	}
+}
+
+func TestUserIDs(t *testing.T) {
+	a := testAlias(t)
+	id := UserID(a, 3)
+	if len(id) > MaxProviderUserIDLen || MaxDeviceSlot > 99 || AliasLen+1+2 > MaxProviderUserIDLen {
+		t.Fatal("sizes")
+	}
+	back, s, ok := SplitUserID(id)
+	if !ok || back != a || s != 3 {
+		t.Fatal(back, s, ok)
+	}
+	if _, s, ok := SplitUserID(UserID(a, MaxDeviceSlot)); !ok || s != MaxDeviceSlot {
+		t.Fatal("max slot")
+	}
+	for _, bad := range []string{"", "-1", aliasText, aliasText + "-0", aliasText + "-100", aliasText + "-x", aliasText + "-01", aliasText + "-+1",
+		aliasText + "--1", "short-1", aliasText + "x-1", aliasText + "-1 "} {
 		if _, _, ok := SplitUserID(bad); ok {
 			t.Fatal(bad)
 		}

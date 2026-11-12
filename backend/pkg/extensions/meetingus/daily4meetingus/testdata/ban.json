@@ -3,10 +3,10 @@
   "name": "ban",
   "request": {
     "method": "POST",
-    "path": "/v1/rooms/opaque-room-00000001/eject",
+    "path": "/v1/rooms/grpt-abcdefghijklmnopqrstuvwxyz0123456789ABCD/eject",
     "body": {
       "user_ids": [
-        "alias-0001a-1"
+        "abcdefghijklmnopqrstuvwxyz012345-1"
       ],
       "ban": true
     }

@@ -5,7 +5,7 @@
     "method": "POST",
     "path": "/v1/rooms",
     "body": {
-      "name": "opaque-room-00000001",
+      "name": "grpt-abcdefghijklmnopqrstuvwxyz0123456789ABCD",
       "privacy": "private",
       "properties": {
         "exp": 1800003600,
@@ -29,7 +29,7 @@
     "status": 400,
     "body": {
       "error": "fake-error",
-      "info": "a room named opaque-room-00000001 already exists"
+      "info": "a room named grpt-abcdefghijklmnopqrstuvwxyz0123456789ABCD already exists"
     }
   }
 }

@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	roomName = "opaque-room-00000001"
+	roomName = "grpt-abcdefghijklmnopqrstuvwxyz0123456789ABCD"
 	base     = "https://api.fake.test"
 )
 
@@ -58,10 +58,12 @@ func createBody(name string, exp int64, max int, unique bool) string {
 		`,"max_participants":` + strconv.Itoa(max) + `,"eject_at_room_exp":true,"enforce_unique_user_ids":` + strconv.FormatBool(unique) + `,"enable_recording":false}}`
 }
 
+const okPerms = `{"hasPresence":true,"canSend":true,"canReceive":{"base":true},"canAdmin":false}`
+
 func mint(t *testing.T, f *Fake, room, user string, nbf, exp int64) string {
 	t.Helper()
 	st, body, _ := call(t, f, "POST", "/v1/meeting-tokens",
-		`{"properties":{"room_name":"`+room+`","user_id":"`+user+`","nbf":`+strconv.FormatInt(nbf, 10)+`,"exp":`+strconv.FormatInt(exp, 10)+`}}`)
+		`{"properties":{"room_name":"`+room+`","user_id":"`+user+`","nbf":`+strconv.FormatInt(nbf, 10)+`,"exp":`+strconv.FormatInt(exp, 10)+`,"permissions":`+okPerms+`}}`)
 	if st != 200 {
 		t.Fatal(st, body)
 	}
@@ -144,21 +146,21 @@ func TestRoutingAuthAndValidation(t *testing.T) {
 func TestJoinRulesAndCap(t *testing.T) {
 	f, clk := newFake()
 	call(t, f, "POST", "/v1/rooms", createBody(roomName, 1800003600, 12, false))
-	call(t, f, "POST", "/v1/rooms", createBody("other-room-00000002", 1800003600, 12, false))
+	call(t, f, "POST", "/v1/rooms", createBody("grpt-other0123456789012345678901234567890123", 1800003600, 12, false))
 	now := t0.Unix()
 	if _, err := f.Join(roomName, "nope"); !errors.Is(err, ErrTokenInvalid) {
 		t.Fatal(err)
 	}
 	tok := mint(t, f, roomName, "alias-a", now, now+120)
-	if _, err := f.Join("other-room-00000002", tok); !errors.Is(err, ErrWrongRoom) {
+	if _, err := f.Join("grpt-other0123456789012345678901234567890123", tok); !errors.Is(err, ErrWrongRoom) {
 		t.Fatal(err)
 	}
 	future := mint(t, f, roomName, "alias-a", now+60, now+120)
 	if _, err := f.Join(roomName, future); !errors.Is(err, ErrTokenNotYetValid) {
 		t.Fatal(err)
 	}
-	ghost := mint(t, f, "ghost-room-00000003", "alias-a", now, now+120)
-	if _, err := f.Join("ghost-room-00000003", ghost); !errors.Is(err, ErrRoomNotFound) {
+	ghost := mint(t, f, "grpt-ghost0123456789012345678901234567890123", "alias-a", now, now+120)
+	if _, err := f.Join("grpt-ghost0123456789012345678901234567890123", ghost); !errors.Is(err, ErrRoomNotFound) {
 		t.Fatal(err)
 	}
 	// 12 connections from the same alias (multi-device): all allowed; the 13th refused.
@@ -308,21 +310,120 @@ func TestConcurrentEnsureOneRoom(t *testing.T) {
 	}
 }
 
-func tokenBody(room, user string, extra string) string {
-	return `{"properties":{"room_name":"` + room + `","user_id":"` + user + `","user_name":"alias","nbf":1800000000,"exp":1800000060` + extra + `}}`
+func tokenBody(room, user, extra, perms string) string {
+	if perms != "" {
+		perms = `,"permissions":` + perms
+	}
+	return `{"properties":{"room_name":"` + room + `","user_id":"` + user + `","nbf":1800000000,"exp":1800000060` + extra + perms + `}}`
 }
 
 func TestTokenRightsRefused(t *testing.T) {
 	f, _ := newFake()
 	for _, extra := range []string{`,"is_owner":true`, `,"enable_recording":"cloud"`, `,"enable_recording":true`, `,"enable_recording_ui":true`,
-		`,"start_cloud_recording":true`, `,"auto_start_transcription":true`, `,"permissions":{"canAdmin":true}`, `,"permissions":{"canAdmin":["transcription"]}`} {
-		if st, b, _ := call(t, f, "POST", "/v1/meeting-tokens", tokenBody(roomName, "alias-1", extra)); st != 400 {
+		`,"start_cloud_recording":true`, `,"auto_start_transcription":true`} {
+		if st, b, _ := call(t, f, "POST", "/v1/meeting-tokens", tokenBody(roomName, "alias-1", extra, okPerms)); st != 400 {
 			t.Fatal(extra, st, b)
 		}
 	}
-	off := `,"is_owner":false,"enable_recording":false,"enable_recording_ui":"","start_cloud_recording":null,"auto_start_transcription":false,"permissions":{"canAdmin":false}`
-	if st, b, _ := call(t, f, "POST", "/v1/meeting-tokens", tokenBody(roomName, "alias-1", off)); st != 200 {
+	for _, perms := range []string{
+		`{"hasPresence":true,"canSend":true,"canReceive":{"base":true},"canAdmin":true}`,
+		`{"hasPresence":true,"canSend":true,"canReceive":{"base":true},"canAdmin":["transcription"]}`,
+		`{"hasPresence":false,"canSend":true,"canReceive":{"base":true}}`, // hidden participant
+		`{"canSend":true,"canReceive":{"base":true}}`,
+		`{"hasPresence":true,"canSend":false,"canReceive":{"base":true}}`,
+		`{"hasPresence":true,"canReceive":{"base":true}}`,
+		`{"hasPresence":true,"canSend":true,"canReceive":{"base":false}}`,
+		`{"hasPresence":true,"canSend":true}`,
+		``, // absent
+	} {
+		if st, b, _ := call(t, f, "POST", "/v1/meeting-tokens", tokenBody(roomName, "alias-1", "", perms)); st != 400 {
+			t.Fatal(perms, st, b)
+		}
+	}
+	off := `,"is_owner":false,"enable_recording":false,"enable_recording_ui":"","start_cloud_recording":null,"auto_start_transcription":false`
+	if st, b, _ := call(t, f, "POST", "/v1/meeting-tokens", tokenBody(roomName, "alias-1", off, okPerms)); st != 200 {
 		t.Fatal(st, b)
+	}
+}
+
+func TestRoomPermissionsRefusedAtCreate(t *testing.T) {
+	f, _ := newFake()
+	for _, perms := range []string{`{"hasPresence":false,"canSend":true}`, `{"hasPresence":true,"canSend":false}`, `{"canSend":true}`,
+		`{"hasPresence":true,"canSend":true,"canAdmin":true}`, `"nope"`} {
+		b := `{"name":"` + roomName + `","privacy":"private","properties":{"exp":1800003600,"permissions":` + perms + `}}`
+		if st, body, _ := call(t, f, "POST", "/v1/rooms", b); st != 400 {
+			t.Fatal(perms, st, body)
+		}
+	}
+}
+
+func TestRecordingStateMachineIsExplicit(t *testing.T) {
+	f, _ := newFake()
+	if _, err := f.RecordingStateOf(roomName); !errors.Is(err, ErrRoomNotFound) {
+		t.Fatal(err)
+	}
+	if err := f.TransitionRecording(roomName, RecordingStarting); !errors.Is(err, ErrRoomNotFound) {
+		t.Fatal(err)
+	}
+	call(t, f, "POST", "/v1/rooms", createBody(roomName, 1800003600, 5, true))
+	if st, _ := f.RecordingStateOf(roomName); st != RecordingOff {
+		t.Fatal(st)
+	}
+	for _, to := range []RecordingState{RecordingRecording, RecordingStopping} {
+		if err := f.TransitionRecording(roomName, to); !errors.Is(err, ErrBadRecordingTransition) {
+			t.Fatal(to, err)
+		}
+	}
+	for _, to := range []RecordingState{RecordingStarting, RecordingRecording} {
+		if err := f.TransitionRecording(roomName, to); err != nil {
+			t.Fatal(to, err)
+		}
+	}
+	// while recording, nothing a client can read says so: room config and presence are unchanged
+	_, body, _ := call(t, f, "GET", "/v1/rooms/"+roomName, "")
+	if !bytes.Contains([]byte(body), []byte(`"enable_recording":""`)) || bytes.Contains([]byte(body), []byte("recording\":\"recording")) {
+		t.Fatal(body)
+	}
+	if _, pb, _ := call(t, f, "GET", "/v1/rooms/"+roomName+"/presence", ""); pb != `{"data":[],"total_count":0}` {
+		t.Fatal(pb)
+	}
+	if st, _ := f.RecordingStateOf(roomName); st != RecordingRecording {
+		t.Fatal(st)
+	}
+	for _, to := range []RecordingState{RecordingStopping, RecordingUnknown, RecordingStopping, RecordingOff} {
+		if err := f.TransitionRecording(roomName, to); err != nil {
+			t.Fatal(to, err)
+		}
+	}
+}
+
+func TestExpiredRoomsRetained(t *testing.T) {
+	f, clk := newFake(WithExpiredRoomsRetained())
+	call(t, f, "POST", "/v1/rooms", createBody(roomName, 1800003600, 5, true))
+	now := t0.Unix()
+	tok := mint(t, f, roomName, "alias-a-1", now, now+10000)
+	if _, err := f.Join(roomName, tok); err != nil {
+		t.Fatal(err)
+	}
+	clk.Add(2 * time.Hour)
+	if f.RoomCount() != 0 {
+		t.Fatal("expired room counted live")
+	}
+	if st, body, _ := call(t, f, "GET", "/v1/rooms/"+roomName, ""); st != 200 || !bytes.Contains([]byte(body), []byte(`"exp":1800003600`)) {
+		t.Fatal("retained room unreadable", st, body)
+	}
+	if _, body, _ := call(t, f, "GET", "/v1/rooms/"+roomName+"/presence", ""); !bytes.Contains([]byte(body), []byte(`"total_count":0`)) {
+		t.Fatal("sessions not ejected", body)
+	}
+	if _, err := f.Join(roomName, tok); !errors.Is(err, ErrRoomExpired) {
+		t.Fatal(err)
+	}
+	if st, _, _ := call(t, f, "POST", "/v1/rooms", createBody(roomName, 1800010000, 5, true)); st != 400 {
+		t.Fatal("name still taken", st)
+	}
+	// an update REOPENS a retained expired room: exactly what the client must prevent
+	if st, _, _ := call(t, f, "POST", "/v1/rooms/"+roomName, `{"properties":{"exp":1800020000}}`); st != 200 || f.RoomCount() != 1 {
+		t.Fatal("reopen", st)
 	}
 }
 

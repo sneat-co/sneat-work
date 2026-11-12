@@ -30,6 +30,7 @@ var (
 	ErrRoomNotFound     = errors.New("dailyfake: room not found or expired")
 	ErrRoomFull         = errors.New("dailyfake: room is full")
 	ErrDuplicateUser    = errors.New("dailyfake: duplicate user id")
+	ErrRoomExpired      = errors.New("dailyfake: room expired")
 	ErrBanned           = errors.New("dailyfake: user id is banned from the room")
 	ErrNoSession        = errors.New("dailyfake: unknown session")
 	errResponseLost     = errors.New("dailyfake: response lost")
@@ -66,16 +67,70 @@ type room struct {
 	perms     json.RawMessage
 	banned    map[string]bool
 	sessions  []*session
+	recState  RecordingState
+}
+
+// RecordingState is the fake's explicit room-level recording state. It is NOT
+// reflected in the room config (enable_recording), presence or tokens, so a
+// test can never read "not recording" from room config by accident.
+type RecordingState string
+
+const (
+	RecordingOff       RecordingState = "off"
+	RecordingStarting  RecordingState = "starting"
+	RecordingRecording RecordingState = "recording"
+	RecordingStopping  RecordingState = "stopping"
+	RecordingUnknown   RecordingState = "unknown"
+)
+
+// ErrBadRecordingTransition is returned for a transition the machine forbids.
+var ErrBadRecordingTransition = errors.New("dailyfake: illegal recording transition")
+
+var recordingTransitions = map[RecordingState][]RecordingState{
+	RecordingOff:       {RecordingStarting},
+	RecordingStarting:  {RecordingRecording, RecordingOff, RecordingUnknown},
+	RecordingRecording: {RecordingStopping, RecordingUnknown},
+	RecordingStopping:  {RecordingOff, RecordingUnknown},
+	RecordingUnknown:   {RecordingOff, RecordingRecording, RecordingStopping},
+}
+
+// RecordingStateOf returns a room's explicit recording state.
+func (f *Fake) RecordingStateOf(roomName string) (RecordingState, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.purge()
+	r, ok := f.rooms[roomName]
+	if !ok {
+		return "", ErrRoomNotFound
+	}
+	return r.recState, nil
+}
+
+// TransitionRecording drives the recording state machine; only explicit test
+// calls (and, later, future port methods) move it.
+func (f *Fake) TransitionRecording(roomName string, to RecordingState) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.purge()
+	r, ok := f.rooms[roomName]
+	if !ok {
+		return ErrRoomNotFound
+	}
+	if !slices.Contains(recordingTransitions[r.recState], to) {
+		return ErrBadRecordingTransition
+	}
+	r.recState = to
+	return nil
 }
 
 type session struct {
-	id, user, name, room, meeting string
-	joined                        time.Time
+	id, user, room, meeting string
+	joined                  time.Time
 }
 
 type claims struct {
-	room, user, name string
-	nbf, exp         int64
+	room, user string
+	nbf, exp   int64
 }
 
 // Fake is the fake Daily service and an http.RoundTripper.
@@ -86,6 +141,7 @@ type Fake struct {
 	domain    string
 	dupStatus int
 	dupUser   DuplicateBehaviour
+	retain    bool
 	rooms     map[string]*room
 	tokens    map[string]claims
 	faults    []faultRule
@@ -115,6 +171,12 @@ const (
 
 // WithDuplicateUserBehaviour sets the unique-user-id behaviour.
 func WithDuplicateUserBehaviour(b DuplicateBehaviour) Option { return func(f *Fake) { f.dupUser = b } }
+
+// WithExpiredRoomsRetained makes expired rooms persist: they stay readable and
+// updatable (so an update REOPENS them), joins are refused and sessions are
+// ejected. Default: an expired room disappears (404). Which one Daily does is a
+// PROVISIONAL question.
+func WithExpiredRoomsRetained() Option { return func(f *Fake) { f.retain = true } }
 
 // New builds a Fake driven by now.
 func New(now func() time.Time, opts ...Option) *Fake {
@@ -147,7 +209,13 @@ func (f *Fake) RoomCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.purge()
-	return len(f.rooms)
+	live := 0
+	for _, r := range f.rooms {
+		if r.exp > f.now().Unix() {
+			live++
+		}
+	}
+	return live
 }
 
 // Join connects a participant to a room with a token and returns the session id.
@@ -171,6 +239,9 @@ func (f *Fake) Join(roomName, token string) (string, error) {
 	if !ok {
 		return "", ErrRoomNotFound
 	}
+	if r.exp <= now {
+		return "", ErrRoomExpired
+	}
 	if r.banned[c.user] {
 		return "", ErrBanned
 	}
@@ -190,7 +261,7 @@ func (f *Fake) Join(roomName, token string) (string, error) {
 		return "", ErrRoomFull
 	}
 	f.sesSeq++
-	s := &session{id: "fake-session-" + strconv.Itoa(f.sesSeq), user: c.user, name: c.name, room: roomName,
+	s := &session{id: "fake-session-" + strconv.Itoa(f.sesSeq), user: c.user, room: roomName,
 		meeting: "fake-meeting-1", joined: f.now()}
 	r.sessions = append(r.sessions, s)
 	return s.id, nil
@@ -211,11 +282,17 @@ func (f *Fake) Leave(sessionID string) error {
 	return ErrNoSession
 }
 
-// purge removes expired rooms, ejecting everyone. Caller holds the lock.
+// purge ejects everyone from expired rooms and removes them, unless expired
+// rooms are retained. Caller holds the lock.
 func (f *Fake) purge() {
 	now := f.now().Unix()
 	for n, r := range f.rooms {
-		if r.exp <= now {
+		if r.exp > now {
+			continue
+		}
+		if f.retain {
+			r.sessions = nil
+		} else {
 			delete(f.rooms, n)
 		}
 	}
@@ -346,6 +423,15 @@ func (f *Fake) createRoom(in []byte) (int, []byte) {
 	if json.Unmarshal(in, &req) != nil || req.Name == "" || req.Properties.Exp <= f.now().Unix() {
 		return apiError(http.StatusBadRequest, "invalid room request")
 	}
+	var perms struct {
+		Presence *bool           `json:"hasPresence"`
+		Send     *bool           `json:"canSend"`
+		Admin    json.RawMessage `json:"canAdmin"`
+	}
+	if len(req.Properties.Perms) > 0 && (json.Unmarshal(req.Properties.Perms, &perms) != nil ||
+		perms.Presence == nil || !*perms.Presence || perms.Send == nil || !*perms.Send || on(perms.Admin)) {
+		return apiError(http.StatusBadRequest, "room permissions must give presence and send and no admin")
+	}
 	if _, dup := f.rooms[req.Name]; dup {
 		return apiError(f.dupStatus, "a room named "+req.Name+" already exists")
 	}
@@ -362,7 +448,7 @@ func (f *Fake) createRoom(in []byte) (int, []byte) {
 	}
 	r := &room{name: req.Name, privacy: req.Privacy, exp: req.Properties.Exp, max: req.Properties.Max,
 		eject: req.Properties.Eject, unique: req.Properties.Unique, recording: rec,
-		transcr: req.Properties.Transcr, perms: req.Properties.Perms, banned: map[string]bool{}}
+		transcr: req.Properties.Transcr, perms: req.Properties.Perms, banned: map[string]bool{}, recState: RecordingOff}
 	f.rooms[r.name] = r
 	return reply(http.StatusOK, f.roomJSON(r))
 }
@@ -397,7 +483,6 @@ func (f *Fake) mintToken(in []byte) (int, []byte) {
 		Properties struct {
 			Room        string          `json:"room_name"`
 			User        string          `json:"user_id"`
-			Name        string          `json:"user_name"`
 			Nbf         int64           `json:"nbf"`
 			Exp         int64           `json:"exp"`
 			Owner       json.RawMessage `json:"is_owner"`
@@ -406,7 +491,10 @@ func (f *Fake) mintToken(in []byte) (int, []byte) {
 			StartCloud  json.RawMessage `json:"start_cloud_recording"`
 			Transcribe  json.RawMessage `json:"auto_start_transcription"`
 			Permissions struct {
-				Admin json.RawMessage `json:"canAdmin"`
+				Presence *bool           `json:"hasPresence"`
+				Send     *bool           `json:"canSend"`
+				Receive  map[string]bool `json:"canReceive"`
+				Admin    json.RawMessage `json:"canAdmin"`
 			} `json:"permissions"`
 		} `json:"properties"`
 	}
@@ -419,9 +507,13 @@ func (f *Fake) mintToken(in []byte) (int, []byte) {
 			return apiError(http.StatusBadRequest, "owner, recording and admin rights are refused")
 		}
 	}
+	// Our tokens must never hide a participant from presence or mute/deafen them.
+	if pm := pr.Permissions; pm.Presence == nil || !*pm.Presence || pm.Send == nil || !*pm.Send || !pm.Receive["base"] {
+		return apiError(http.StatusBadRequest, "tokens must grant presence, send and receive")
+	}
 	f.tokSeq++
 	tok := "fake-token-" + strconv.Itoa(f.tokSeq)
-	f.tokens[tok] = claims{room: pr.Room, user: pr.User, name: pr.Name, nbf: pr.Nbf, exp: pr.Exp}
+	f.tokens[tok] = claims{room: pr.Room, user: pr.User, nbf: pr.Nbf, exp: pr.Exp}
 	return reply(http.StatusOK, map[string]string{"token": tok})
 }
 
@@ -480,16 +572,15 @@ func (f *Fake) presence(name string) (int, []byte) {
 		return apiError(http.StatusNotFound, "room not found")
 	}
 	type entry struct {
-		ID       string `json:"id"`
-		UserID   string `json:"userId"`
-		UserName string `json:"userName"`
-		Room     string `json:"room"`
-		Join     string `json:"joinTime"`
-		Meeting  string `json:"mtgSessionId"`
+		ID      string `json:"id"`
+		UserID  string `json:"userId"`
+		Room    string `json:"room"`
+		Join    string `json:"joinTime"`
+		Meeting string `json:"mtgSessionId"`
 	}
 	data := make([]entry, 0, len(r.sessions))
 	for _, s := range r.sessions {
-		data = append(data, entry{s.id, s.user, s.name, name, s.joined.UTC().Format("2006-01-02T15:04:05.000Z"), s.meeting})
+		data = append(data, entry{s.id, s.user, name, s.joined.UTC().Format("2006-01-02T15:04:05.000Z"), s.meeting})
 	}
 	return reply(http.StatusOK, map[string]any{"total_count": len(data), "data": data})
 }

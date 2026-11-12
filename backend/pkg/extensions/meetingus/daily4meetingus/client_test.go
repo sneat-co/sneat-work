@@ -24,7 +24,11 @@ import (
 )
 
 const (
-	room    = "opaque-room-00000001"
+	room    = "grpt-abcdefghijklmnopqrstuvwxyz0123456789ABCD"
+	aliasA  = "abcdefghijklmnopqrstuvwxyz012345"
+	aliasB  = "bcdefghijklmnopqrstuvwxyz0123456"
+	ghost   = "grpt-ghost01234567890123456789012345678901234"
+	legacy  = "0123456789abcdef0123456789abcdef"
 	baseURL = "http://127.0.0.1/v1"
 	apiKey  = "fake-api-key"
 )
@@ -51,8 +55,17 @@ type errBody struct{}
 func (errBody) Read([]byte) (int, error) { return 0, errors.New("boom") }
 
 func cfg(h http.RoundTripper) Config {
-	return Config{BaseURL: baseURL, RoomHost: "fake.daily.test", APIKey: p.NewSecret(apiKey), HTTPClient: &http.Client{Transport: h},
+	return Config{Mode: p.ModeTest, BaseURL: baseURL, RoomHost: "fake.daily.test", APIKey: p.NewSecret(apiKey), HTTPClient: &http.Client{Transport: h},
 		Now: func() time.Time { return t0 }, Retries: -1}
+}
+
+func al(t *testing.T, s string) p.Alias {
+	t.Helper()
+	a, err := p.ParseAlias(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
 }
 
 func mk(t *testing.T, c Config) *Client {
@@ -199,7 +212,7 @@ func TestContractExpiryEjectBan(t *testing.T) {
 	if err := mk(t, cfg(serving(t, loadFixture(t, "eject")))).Eject(ctx, room, "fake-session-1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := mk(t, cfg(serving(t, loadFixture(t, "ban")))).Ban(ctx, room, "alias-0001a-1"); err != nil {
+	if err := mk(t, cfg(serving(t, loadFixture(t, "ban")))).Ban(ctx, room, aliasA+"-1"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -207,14 +220,14 @@ func TestContractExpiryEjectBan(t *testing.T) {
 func TestContractTokenAndPresence(t *testing.T) {
 	fx := loadFixture(t, "meeting_token")
 	c := mk(t, cfg(serving(t, fx)))
-	cred, err := c.IssueEntryToken(context.Background(), p.TokenRequest{Room: room, Alias: "alias-0001a", Slot: 1, NotBefore: t0, Expires: t0.Add(time.Minute)})
+	cred, err := c.IssueEntryToken(context.Background(), p.TokenRequest{Room: room, Alias: al(t, aliasA), Slot: 1, NotBefore: t0, Expires: t0.Add(time.Minute)})
 	if err != nil || cred.Reveal() != "fake-token-1" {
 		t.Fatal(cred, err)
 	}
 	fx = loadFixture(t, "presence")
 	c = mk(t, cfg(serving(t, fx)))
 	list, err := c.Presence(context.Background(), room)
-	if err != nil || len(list) != 1 || list[0].SessionID != "fake-session-1" || list[0].Alias != "alias-0001a" || list[0].Slot != 1 || list[0].UserID != "alias-0001a-1" || !list[0].JoinedAt.Equal(t0) {
+	if err != nil || len(list) != 1 || list[0].SessionID != "fake-session-1" || list[0].Alias.String() != aliasA || list[0].Slot != 1 || list[0].UserID != aliasA+"-1" || !list[0].JoinedAt.Equal(t0) {
 		t.Fatal(list, err)
 	}
 }
@@ -255,17 +268,17 @@ func TestNew(t *testing.T) {
 			t.Fatal(u, err)
 		}
 	}
-	c := mk(t, Config{RoomHost: "x.daily.co", APIKey: p.NewSecret("k"), HTTPClient: &http.Client{}, Now: func() time.Time { return t0 }})
+	c := mk(t, Config{Mode: p.ModeTest, RoomHost: "x.daily.co", APIKey: p.NewSecret("k"), HTTPClient: &http.Client{}, Now: func() time.Time { return t0 }})
 	if c.base != DefaultBaseURL || c.timeout != defaultTimeout || c.retries != defaultRetries || c.sleep == nil {
 		t.Fatal("defaults")
 	}
-	c = mk(t, Config{BaseURL: baseURL, RoomHost: "x.daily.co", APIKey: p.NewSecret("k"), HTTPClient: &http.Client{}, Now: func() time.Time { return t0 }, Timeout: time.Second, Retries: -1})
+	c = mk(t, Config{Mode: p.ModeTest, BaseURL: baseURL, RoomHost: "x.daily.co", APIKey: p.NewSecret("k"), HTTPClient: &http.Client{}, Now: func() time.Time { return t0 }, Timeout: time.Second, Retries: -1})
 	if c.timeout != time.Second || c.retries != 0 {
 		t.Fatal("custom")
 	}
 	// the caller's http.Client is not mutated
 	hc := &http.Client{}
-	mk(t, Config{BaseURL: baseURL, RoomHost: "x.daily.co", APIKey: p.NewSecret("k"), HTTPClient: hc, Now: func() time.Time { return t0 }})
+	mk(t, Config{Mode: p.ModeTest, BaseURL: baseURL, RoomHost: "x.daily.co", APIKey: p.NewSecret("k"), HTTPClient: hc, Now: func() time.Time { return t0 }})
 	if hc.CheckRedirect != nil {
 		t.Fatal("mutated caller client")
 	}
@@ -454,7 +467,7 @@ func fakeClient(t *testing.T, opts ...dailyfake.Option) (*Client, *dailyfake.Fak
 	now := t0
 	var mu sync.Mutex
 	f := dailyfake.New(func() time.Time { mu.Lock(); defer mu.Unlock(); return now }, opts...)
-	c := mk(t, Config{BaseURL: baseURL, RoomHost: "fake.daily.test", APIKey: p.NewSecret(f.APIKey()), HTTPClient: f.Client(),
+	c := mk(t, Config{Mode: p.ModeTest, BaseURL: baseURL, RoomHost: "fake.daily.test", APIKey: p.NewSecret(f.APIKey()), HTTPClient: f.Client(),
 		Now: func() time.Time { mu.Lock(); defer mu.Unlock(); return now }, Retries: -1})
 	return c, f, &now
 }
@@ -520,7 +533,7 @@ func TestEnsureRoomFailureModes(t *testing.T) {
 	ctx := context.Background()
 	// 5xx not applied: readback finds nothing, original unavailable error returned, nothing created
 	c, f, _ := fakeClient(t)
-	f.Inject("POST", "/v1/rooms", dailyfake.Fault{Status: 503})
+	f.Inject("POST", "/v1/rooms", dailyfake.Fault{Status: 503}, dailyfake.Fault{Status: 503})
 	_, err := c.EnsureRoom(ctx, room, profile)
 	wantKind(t, err, p.KindUnknownOutcome) // a 5xx on a mutation may have been applied
 	if f.RoomCount() != 0 {
@@ -695,7 +708,7 @@ func TestIssueEntryTokenRules(t *testing.T) {
 	if _, err := c.EnsureRoom(ctx, room, p.GroupProfile(roomEnd)); err != nil {
 		t.Fatal(err)
 	}
-	req := p.TokenRequest{Room: room, Alias: "alias-0001a", Slot: 1, NotBefore: t0, Expires: t0.Add(time.Minute)}
+	req := p.TokenRequest{Room: room, Alias: al(t, aliasA), Slot: 1, NotBefore: t0, Expires: t0.Add(time.Minute)}
 	cred, err := c.IssueEntryToken(ctx, req)
 	if err != nil {
 		t.Fatal(err)
@@ -758,18 +771,18 @@ func TestTokenRequestBodyAndDefaults(t *testing.T) {
 		return resp(200, `{"token":"tok-1"}`), nil
 	})))
 	// zero NotBefore/Expires: now, and the 60 s default lifetime
-	if _, err := c.IssueEntryToken(context.Background(), p.TokenRequest{Room: room, Alias: "alias-1", Slot: 2}); err != nil {
+	if _, err := c.IssueEntryToken(context.Background(), p.TokenRequest{Room: room, Alias: al(t, aliasA), Slot: 2}); err != nil {
 		t.Fatal(err)
 	}
 	props := sent["properties"]
 	for k, want := range map[string]any{"is_owner": false, "enable_recording": false, "enable_recording_ui": false,
-		"start_cloud_recording": false, "auto_start_transcription": false, "user_id": "alias-1-2", "user_name": "alias-1",
+		"start_cloud_recording": false, "auto_start_transcription": false, "user_id": aliasA + "-2",
 		"room_name": room, "nbf": float64(t0.Unix()), "exp": float64(t0.Unix() + 60)} {
 		if props[k] != want {
 			t.Fatalf("%s=%v", k, props[k])
 		}
 	}
-	for _, k := range []string{"eject_at_token_exp", "eject_after_elapsed"} {
+	for _, k := range []string{"eject_at_token_exp", "eject_after_elapsed", "user_name"} {
 		if _, present := props[k]; present {
 			t.Fatalf("%s must be omitted", k)
 		}
@@ -783,7 +796,7 @@ func joinSlots(t *testing.T, c *Client, f *dailyfake.Fake, n int) []string {
 	t.Helper()
 	var ids []string
 	for slot := 1; slot <= n; slot++ {
-		cred, err := c.IssueEntryToken(context.Background(), p.TokenRequest{Room: room, Alias: "alias-one", Slot: slot, NotBefore: t0, Expires: t0.Add(time.Minute)})
+		cred, err := c.IssueEntryToken(context.Background(), p.TokenRequest{Room: room, Alias: al(t, aliasA), Slot: slot, NotBefore: t0, Expires: t0.Add(time.Minute)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -811,19 +824,19 @@ func TestPresenceAndCap(t *testing.T) {
 		t.Fatal(list, err)
 	}
 	joinSlots(t, c, f, 12) // one person on 12 devices: one provider user id per slot
-	over, err := c.IssueEntryToken(ctx, p.TokenRequest{Room: room, Alias: "alias-two", Slot: 1, NotBefore: t0, Expires: t0.Add(time.Minute)})
+	over, err := c.IssueEntryToken(ctx, p.TokenRequest{Room: room, Alias: al(t, aliasB), Slot: 1, NotBefore: t0, Expires: t0.Add(time.Minute)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.Join(room, over.Reveal()); !errors.Is(err, dailyfake.ErrRoomFull) {
 		t.Fatal("13th connection", err)
 	}
-	dup, _ := c.IssueEntryToken(ctx, p.TokenRequest{Room: room, Alias: "alias-one", Slot: 1, NotBefore: t0, Expires: t0.Add(time.Minute)})
+	dup, _ := c.IssueEntryToken(ctx, p.TokenRequest{Room: room, Alias: al(t, aliasA), Slot: 1, NotBefore: t0, Expires: t0.Add(time.Minute)})
 	if _, err := f.Join(room, dup.Reveal()); !errors.Is(err, dailyfake.ErrDuplicateUser) {
 		t.Fatal("same device slot twice", err)
 	}
 	list, err = c.Presence(ctx, room)
-	if err != nil || len(list) != 12 || list[0].Alias != "alias-one" || list[0].Slot != 1 || list[11].Slot != 12 {
+	if err != nil || len(list) != 12 || list[0].Alias.String() != aliasA || list[0].Slot != 1 || list[11].Slot != 12 {
 		t.Fatal(len(list), err)
 	}
 	f.Inject("GET", "/v1/rooms/", dailyfake.Fault{Status: 401})
@@ -836,7 +849,7 @@ func TestPresenceMismatches(t *testing.T) {
 		return mk(t, cfg(rt(func(*http.Request) (*http.Response, error) { return resp(200, body), nil })))
 	}
 	entry := func(mod func(m map[string]any)) string {
-		m := map[string]any{"id": "s1", "userId": "alias-1", "room": room, "joinTime": "2027-01-15T08:00:00Z"}
+		m := map[string]any{"id": "s1", "userId": aliasA + "-1", "room": room, "joinTime": "2027-01-15T08:00:00Z"}
 		mod(m)
 		b, _ := json.Marshal(m)
 		return string(b)
@@ -856,7 +869,7 @@ func TestPresenceMismatches(t *testing.T) {
 		"empty id":         page("1", entry(func(m map[string]any) { m["id"] = "" })),
 		"bad id":           page("1", entry(func(m map[string]any) { m["id"] = "a b" })),
 		"user not a slot":  page("1", entry(func(m map[string]any) { m["userId"] = "plain" })),
-		"slot too big":     page("1", entry(func(m map[string]any) { m["userId"] = "a-99" })),
+		"slot too big":     page("1", entry(func(m map[string]any) { m["userId"] = aliasA + "-100" })),
 		"no join time":     page("1", entry(func(m map[string]any) { delete(m, "joinTime") })),
 		"join time unix 0": page("1", entry(func(m map[string]any) { m["joinTime"] = "1970-01-01T00:00:00Z" })),
 		"join time 2100":   page("1", entry(func(m map[string]any) { m["joinTime"] = "2100-01-01T00:00:00Z" })),
@@ -920,10 +933,10 @@ func TestSetRoomExpiry(t *testing.T) {
 		t.Fatal("expiry did not move")
 	}
 	*now = t0
-	// write accepted but readback unavailable: unknown outcome
+	// pre-read unavailable: nothing was written, the read error is returned
 	f.Inject("GET", "/v1/rooms/", dailyfake.Fault{Status: 503})
 	_, err = c.SetRoomExpiry(ctx, room, later.Add(time.Hour))
-	wantKind(t, err, p.KindUnknownOutcome)
+	wantKind(t, err, p.KindUnavailable)
 	// write lost
 	f.Inject("POST", "/v1/rooms/", dailyfake.Fault{Drop: true})
 	_, err = c.SetRoomExpiry(ctx, room, later.Add(2*time.Hour))
@@ -947,11 +960,16 @@ func TestSetRoomExpiry(t *testing.T) {
 }
 
 func TestSetRoomExpiryUnsafeReadback(t *testing.T) {
+	posts := 0
 	m := mk(t, cfg(rt(func(r *http.Request) (*http.Response, error) {
 		if r.Method == http.MethodPost {
+			posts++
 			return resp(200, "{}"), nil
 		}
-		return resp(200, `{"name":"`+room+`","privacy":"private","url":"https://fake.daily.test/`+room+`","config":{"exp":1800007200,"max_participants":12,"eject_at_room_exp":true,"enable_recording":"","enable_transcription_storage":true}}`), nil
+		if posts == 0 {
+			return resp(200, roomBody(roomEnd.Unix())), nil
+		}
+		return resp(200, roomBody(1800007200, [2]string{`"enable_recording":""`, `"enable_recording":"","enable_transcription_storage":true`})), nil
 	})))
 	_, err := m.SetRoomExpiry(context.Background(), room, time.Unix(1800007200, 0))
 	wantKind(t, err, p.KindMismatch)
@@ -978,29 +996,29 @@ func TestEjectAndBan(t *testing.T) {
 	if list, _ := c.Presence(ctx, room); len(list) != 1 || list[0].SessionID != ids[1] {
 		t.Fatal("eject did not end exactly that session", list)
 	}
-	if err := c.Eject(ctx, "ghost-room-00000003", ids[0]); !errors.Is(err, p.ErrNotFound) {
+	if err := c.Eject(ctx, ghost, ids[0]); !errors.Is(err, p.ErrNotFound) {
 		t.Fatal(err)
 	}
 	// ban: the user is ejected and a FRESH token cannot rejoin
-	if err := c.Ban(ctx, "bad", "alias-one-2"); !errors.Is(err, p.ErrInvalidRequest) {
+	if err := c.Ban(ctx, "bad", aliasA+"-2"); !errors.Is(err, p.ErrInvalidRequest) {
 		t.Fatal(err)
 	}
 	if err := c.Ban(ctx, room, "not-a-slot"); !errors.Is(err, p.ErrInvalidRequest) {
 		t.Fatal(err)
 	}
-	if err := c.Ban(ctx, room, "alias-one-2"); err != nil {
+	if err := c.Ban(ctx, room, aliasA+"-2"); err != nil {
 		t.Fatal(err)
 	}
 	if list, _ := c.Presence(ctx, room); len(list) != 0 {
 		t.Fatal("ban did not eject", list)
 	}
-	fresh, _ := c.IssueEntryToken(ctx, p.TokenRequest{Room: room, Alias: "alias-one", Slot: 2, NotBefore: t0, Expires: t0.Add(time.Minute)})
+	fresh, _ := c.IssueEntryToken(ctx, p.TokenRequest{Room: room, Alias: al(t, aliasA), Slot: 2, NotBefore: t0, Expires: t0.Add(time.Minute)})
 	if _, err := f.Join(room, fresh.Reveal()); !errors.Is(err, dailyfake.ErrBanned) {
 		t.Fatal(err)
 	}
 	// lost response: unknown outcome, never "applied or not" guessed
 	f.Inject("POST", "/v1/rooms/", dailyfake.Fault{Drop: true})
-	if err := c.Ban(ctx, room, "alias-one-1"); !p.UnknownOutcome(err) {
+	if err := c.Ban(ctx, room, aliasA+"-1"); !p.UnknownOutcome(err) {
 		t.Fatal(err)
 	}
 }
@@ -1013,9 +1031,9 @@ func TestFakeRefusesOwnerRecordingTokens(t *testing.T) {
 		r.Body = io.NopCloser(bytes.NewReader(bytes.Replace(b, []byte(`"is_owner":false`), []byte(`"is_owner":true`), 1)))
 		return f.RoundTrip(r)
 	})
-	c := mk(t, Config{BaseURL: baseURL, RoomHost: "fake.daily.test", APIKey: p.NewSecret(f.APIKey()), HTTPClient: &http.Client{Transport: h},
+	c := mk(t, Config{Mode: p.ModeTest, BaseURL: baseURL, RoomHost: "fake.daily.test", APIKey: p.NewSecret(f.APIKey()), HTTPClient: &http.Client{Transport: h},
 		Now: func() time.Time { return t0 }, Retries: -1})
-	_, err := c.IssueEntryToken(context.Background(), p.TokenRequest{Room: room, Alias: "alias-1", Slot: 1})
+	_, err := c.IssueEntryToken(context.Background(), p.TokenRequest{Room: room, Alias: al(t, aliasA), Slot: 1})
 	wantKind(t, err, p.KindInvalidRequest)
 }
 
@@ -1024,12 +1042,12 @@ func TestFakeRefusesOwnerRecordingTokens(t *testing.T) {
 func TestNoSecretsInErrors(t *testing.T) {
 	const key = "super-secret-api-key"
 	f := dailyfake.New(func() time.Time { return t0 }, dailyfake.WithAPIKey(key))
-	c := mk(t, Config{BaseURL: baseURL, RoomHost: "fake.daily.test", APIKey: p.NewSecret(key), HTTPClient: f.Client(), Now: func() time.Time { return t0 }, Retries: -1})
+	c := mk(t, Config{Mode: p.ModeTest, BaseURL: baseURL, RoomHost: "fake.daily.test", APIKey: p.NewSecret(key), HTTPClient: f.Client(), Now: func() time.Time { return t0 }, Retries: -1})
 	ctx := context.Background()
 	if _, err := c.EnsureRoom(ctx, room, p.GroupProfile(roomEnd)); err != nil {
 		t.Fatal(err)
 	}
-	treq := p.TokenRequest{Room: room, Alias: "alias-one", Slot: 1, NotBefore: t0, Expires: t0.Add(time.Minute)}
+	treq := p.TokenRequest{Room: room, Alias: al(t, aliasA), Slot: 1, NotBefore: t0, Expires: t0.Add(time.Minute)}
 	cred, err := c.IssueEntryToken(ctx, treq)
 	if err != nil {
 		t.Fatal(err)
@@ -1040,12 +1058,12 @@ func TestNoSecretsInErrors(t *testing.T) {
 		for _, call := range []func() error{
 			func() error { _, e := c.EnsureRoom(ctx, room, p.GroupProfile(roomEnd)); return e },
 			func() error { _, e := c.GetRoom(ctx, room); return e },
-			func() error { return c.CloseRoom(ctx, "closed-room-0000000") },
+			func() error { return c.CloseRoom(ctx, ghost) },
 			func() error { _, e := c.IssueEntryToken(ctx, treq); return e },
 			func() error { _, e := c.Presence(ctx, room); return e },
 			func() error { _, e := c.SetRoomExpiry(ctx, room, roomEnd.Add(time.Hour)); return e },
 			func() error { return c.Eject(ctx, room, "session-1") },
-			func() error { return c.Ban(ctx, room, "alias-one-1") },
+			func() error { return c.Ban(ctx, room, aliasA+"-1") },
 		} {
 			// the raw body is served on EVERY error status, so a leak would show
 			f.Inject("", "/v1/", dailyfake.Fault{Status: status, Body: "RAW-BODY " + key + " " + token})
@@ -1135,5 +1153,356 @@ func TestSourceNeverReadsWallClock(t *testing.T) {
 	}
 	if checked < 6 {
 		t.Fatal("sources not found", checked)
+	}
+}
+
+// roomBody renders a room response with overridable fields.
+func roomBody(exp int64, mods ...[2]string) string {
+	b := `{"name":"` + room + `","privacy":"private","url":"https://fake.daily.test/` + room + `","config":{"exp":` + strconv.FormatInt(exp, 10) +
+		`,"max_participants":12,"eject_at_room_exp":true,"enforce_unique_user_ids":true,"enable_recording":""}}`
+	for _, m := range mods {
+		b = strings.Replace(b, m[0], m[1], 1)
+	}
+	return b
+}
+
+func TestSetRoomExpiryFullProfileReadback(t *testing.T) {
+	later := roomEnd.Add(time.Hour)
+	for name, mod := range map[string][2]string{
+		"public":         {`"privacy":"private"`, `"privacy":"public"`},
+		"larger cap":     {`"max_participants":12`, `"max_participants":200`},
+		"eject off":      {`"eject_at_room_exp":true`, `"eject_at_room_exp":false`},
+		"unique off":     {`"enforce_unique_user_ids":true`, `"enforce_unique_user_ids":false`},
+		"recording on":   {`"enable_recording":""`, `"enable_recording":"cloud"`},
+		"recording gone": {`,"enable_recording":""`, ``},
+		"other expiry":   {`"exp":` + strconv.FormatInt(later.Unix(), 10), `"exp":` + strconv.FormatInt(later.Unix()+1, 10)},
+	} {
+		posts := 0
+		c := mk(t, cfg(rt(func(r *http.Request) (*http.Response, error) {
+			if r.Method == http.MethodPost {
+				posts++
+				return resp(200, "{}"), nil
+			}
+			if posts == 0 { // the pre-read: a good, open room
+				return resp(200, roomBody(roomEnd.Unix())), nil
+			}
+			return resp(200, roomBody(later.Unix(), mod)), nil
+		})))
+		_, err := c.SetRoomExpiry(context.Background(), room, later)
+		if p.KindOf(err) != p.KindMismatch || posts != 1 {
+			t.Fatalf("%s: %v posts=%d", name, err, posts)
+		}
+	}
+	// readback unavailable after an accepted write: unknown outcome
+	posts := 0
+	c := mk(t, cfg(rt(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodPost {
+			posts++
+			return resp(200, "{}"), nil
+		}
+		if posts == 0 {
+			return resp(200, roomBody(roomEnd.Unix())), nil
+		}
+		return resp(503, ""), nil
+	})))
+	_, err := c.SetRoomExpiry(context.Background(), room, later)
+	wantKind(t, err, p.KindUnknownOutcome)
+	// success returns the full profile
+	posts = 0
+	ok := mk(t, cfg(rt(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodPost {
+			posts++
+			return resp(200, "{}"), nil
+		}
+		return resp(200, roomBody(map[bool]int64{false: roomEnd.Unix(), true: later.Unix()}[posts > 0])), nil
+	})))
+	got, err := ok.SetRoomExpiry(context.Background(), room, later)
+	if err != nil || !got.Profile.Equal(p.GroupProfile(later)) {
+		t.Fatal(got, err)
+	}
+}
+
+func TestSetRoomExpiryNeverWritesToClosedOrDifferentRooms(t *testing.T) {
+	later := t0.Add(2 * time.Hour)
+	for name, retained := range map[string]bool{"expired rooms disappear": false, "expired rooms persist": true} {
+		var opts []dailyfake.Option
+		if retained {
+			opts = append(opts, dailyfake.WithExpiredRoomsRetained())
+		}
+		c, f, now := fakeClient(t, opts...)
+		ctx := context.Background()
+		if _, err := c.EnsureRoom(ctx, room, p.GroupProfile(roomEnd)); err != nil {
+			t.Fatal(err)
+		}
+		*now = roomEnd.Add(time.Minute) // the epoch is closed
+		// a POST would reopen a retained room: make any write fail the test
+		f.Inject("POST", "/v1/rooms/", dailyfake.Fault{Status: 500, Body: "WRITE-ATTEMPTED"})
+		_, err := c.SetRoomExpiry(ctx, room, now.Add(time.Hour))
+		if p.KindOf(err) != p.KindNotFound || p.StatusOf(err) == 500 {
+			t.Fatalf("%s: %v", name, err)
+		}
+		_ = later
+	}
+	// a room that is not a safe group profile is never written to
+	posts := 0
+	c := mk(t, cfg(rt(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodPost {
+			posts++
+		}
+		return resp(200, roomBody(roomEnd.Unix(), [2]string{`"privacy":"private"`, `"privacy":"public"`})), nil
+	})))
+	_, err := c.SetRoomExpiry(context.Background(), room, roomEnd.Add(time.Hour))
+	wantKind(t, err, p.KindMismatch)
+	if posts != 0 {
+		t.Fatal("wrote to a differing room")
+	}
+}
+
+func TestGroupRoomModeIsEnforcedBeforeAnyRequest(t *testing.T) {
+	requests := 0
+	c := mk(t, cfg(rt(func(*http.Request) (*http.Response, error) { requests++; return resp(200, "{}"), nil })))
+	live := strings.Replace(room, "grpt-", "grpl-", 1)
+	tooShort := room[:len(room)-1]
+	ctx := context.Background()
+	for _, name := range []string{legacy, live, tooShort, "", "bad", strings.ToUpper(room)} {
+		ops := map[string]func() error{
+			"ensure": func() error { _, e := c.EnsureRoom(ctx, name, p.GroupProfile(roomEnd)); return e },
+			"get":    func() error { _, e := c.GetRoom(ctx, name); return e },
+			"close":  func() error { return c.CloseRoom(ctx, name) },
+			"expiry": func() error { _, e := c.SetRoomExpiry(ctx, name, roomEnd); return e },
+			"token": func() error {
+				_, e := c.IssueEntryToken(ctx, p.TokenRequest{Room: name, Alias: al(t, aliasA), Slot: 1})
+				return e
+			},
+			"presence": func() error { _, e := c.Presence(ctx, name); return e },
+			"eject":    func() error { return c.Eject(ctx, name, "s1") },
+			"ban":      func() error { return c.Ban(ctx, name, aliasA+"-1") },
+			"banalias": func() error { _, e := c.BanAlias(ctx, name, al(t, aliasA)); return e },
+		}
+		for op, call := range ops {
+			if err := call(); !errors.Is(err, p.ErrInvalidRequest) || !p.DefinitelyNotApplied(err) {
+				t.Fatalf("%s %q: %v", op, name, err)
+			}
+		}
+	}
+	if requests != 0 {
+		t.Fatalf("%d requests left the client for foreign room names", requests)
+	}
+	// a live client refuses test rooms the same way, and accepts its own
+	l := cfg(rt(func(*http.Request) (*http.Response, error) { requests++; return resp(404, ""), nil }))
+	l.Mode = p.ModeLive
+	lc := mk(t, l)
+	if _, err := lc.GetRoom(ctx, room); !errors.Is(err, p.ErrInvalidRequest) || requests != 0 {
+		t.Fatal(err, requests)
+	}
+	if _, err := lc.GetRoom(ctx, live); !errors.Is(err, p.ErrNotFound) || requests != 1 {
+		t.Fatal(err, requests)
+	}
+	for _, mode := range []p.Mode{"", "other"} {
+		bad := cfg(http.DefaultTransport)
+		bad.Mode = mode
+		if _, err := New(bad); !errors.Is(err, p.ErrInvalidRequest) {
+			t.Fatal(mode, err)
+		}
+	}
+}
+
+func TestEnsureRoomReadbackOutcomes(t *testing.T) {
+	good := roomBody(roomEnd.Unix())
+	for name, tc := range map[string]struct {
+		create, readback int
+		want             p.Kind
+	}{
+		"409 then readback 503":   {409, 503, p.KindUnknownOutcome},
+		"400 then readback 503":   {400, 503, p.KindUnknownOutcome},
+		"409 then readback 429":   {409, 429, p.KindUnknownOutcome},
+		"409 then readback 401":   {409, 401, p.KindUnknownOutcome},
+		"503 then readback 503":   {503, 503, p.KindUnknownOutcome},
+		"409 then readback 404x2": {409, 404, p.KindConflict}, // vanished twice: the create error
+		"400 then readback 404x2": {400, 404, p.KindInvalidRequest},
+		"503 then readback 404x2": {503, 404, p.KindUnknownOutcome},
+	} {
+		creates := 0
+		c := mk(t, cfg(rt(func(r *http.Request) (*http.Response, error) {
+			if r.Method == http.MethodPost {
+				creates++
+				return resp(tc.create, ""), nil
+			}
+			return resp(tc.readback, ""), nil
+		})))
+		_, err := c.EnsureRoom(context.Background(), room, p.GroupProfile(roomEnd))
+		if p.KindOf(err) != tc.want {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if tc.readback == 404 && creates != 2 {
+			t.Fatalf("%s: create must be retried exactly once, got %d", name, creates)
+		}
+		if tc.readback != 404 && creates != 1 {
+			t.Fatalf("%s: creates=%d", name, creates)
+		}
+	}
+	// a room that vanished between conflict and readback is created on the retry
+	n := 0
+	c := mk(t, cfg(rt(func(r *http.Request) (*http.Response, error) {
+		n++
+		switch n {
+		case 1:
+			return resp(409, ""), nil
+		case 2:
+			return resp(404, ""), nil
+		}
+		return resp(200, good), nil
+	})))
+	if got, err := c.EnsureRoom(context.Background(), room, p.GroupProfile(roomEnd)); err != nil || got.Name != room || n != 3 {
+		t.Fatal(got, err, n)
+	}
+}
+
+// TestOutcomeKindTable enumerates (operation x response) -> kind, and checks the
+// DefinitelyNotApplied / UnknownOutcome labelling is consistent for every cell.
+func TestOutcomeKindTable(t *testing.T) {
+	type resp3 struct {
+		name   string
+		status int // 0 = transport error, -1 = 200 with undecodable body
+		hdr    []string
+	}
+	responses := []resp3{
+		{"400", 400, nil}, {"401", 401, nil}, {"403", 403, nil}, {"404", 404, nil}, {"409", 409, nil}, {"422", 422, nil},
+		{"429", 429, []string{"Retry-After", "2"}}, {"408", 408, nil}, {"500", 500, nil}, {"503", 503, nil}, {"302", 302, nil},
+		{"transport", 0, nil}, {"badjson", -1, nil},
+	}
+	unknownish := map[string]bool{"408": true, "500": true, "503": true, "302": true, "transport": true, "badjson": true}
+	definite := map[string]p.Kind{"400": p.KindInvalidRequest, "401": p.KindUnauthorised, "403": p.KindUnauthorised, "404": p.KindNotFound,
+		"409": p.KindConflict, "422": p.KindInvalidRequest, "429": p.KindRateLimited}
+	ctx := context.Background()
+	alias := al(t, aliasA)
+	ops := []struct {
+		name     string
+		mutation bool
+		call     func(c *Client) error
+		// exceptions overriding the generic expectation, keyed by response name
+		special map[string]p.Kind
+		nilOn   map[string]bool
+	}{
+		{"get", false, func(c *Client) error { _, e := c.GetRoom(ctx, room); return e }, nil, nil},
+		{"presence", false, func(c *Client) error { _, e := c.Presence(ctx, room); return e }, nil, nil},
+		{"close", true, func(c *Client) error { return c.CloseRoom(ctx, room) }, nil, map[string]bool{"404": true}},
+		{"token", true, func(c *Client) error {
+			_, e := c.IssueEntryToken(ctx, p.TokenRequest{Room: room, Alias: alias, Slot: 1, NotBefore: t0, Expires: t0.Add(time.Minute)})
+			return e
+		}, nil, nil},
+		{"eject", true, func(c *Client) error { return c.Eject(ctx, room, "s1") }, nil, nil},
+		{"ban", true, func(c *Client) error { return c.Ban(ctx, room, p.UserID(alias, 1)) }, nil, nil},
+		{"banalias", true, func(c *Client) error { _, e := c.BanAlias(ctx, room, alias); return e }, nil, nil},
+		// create: 400/409 and unknown outcomes read back (answered the same way here), and a failed readback is unknown
+		{"ensure", true, func(c *Client) error { _, e := c.EnsureRoom(ctx, room, p.GroupProfile(roomEnd)); return e },
+			map[string]p.Kind{"400": p.KindUnknownOutcome, "409": p.KindUnknownOutcome}, nil},
+		// the pre-read is a read: failures are returned as read failures, nothing was written
+		{"expiry", true, func(c *Client) error { _, e := c.SetRoomExpiry(ctx, room, roomEnd); return e },
+			map[string]p.Kind{"408": p.KindUnavailable, "500": p.KindUnavailable, "503": p.KindUnavailable, "302": p.KindUnavailable,
+				"transport": p.KindUnavailable, "badjson": p.KindUnavailable}, nil},
+	}
+	for _, op := range ops {
+		for _, r := range responses {
+			c := mk(t, cfg(rt(func(*http.Request) (*http.Response, error) {
+				switch r.status {
+				case 0:
+					return nil, errors.New("reset")
+				case -1:
+					return resp(200, "{"), nil
+				}
+				return resp(r.status, "", r.hdr...), nil
+			})))
+			err := op.call(c)
+			if op.nilOn[r.name] {
+				if err != nil {
+					t.Fatalf("%s/%s: %v", op.name, r.name, err)
+				}
+				continue
+			}
+			want, ok := op.special[r.name]
+			switch {
+			case ok:
+			case unknownish[r.name] && op.mutation:
+				want = p.KindUnknownOutcome
+			case unknownish[r.name]:
+				want = p.KindUnavailable
+			default:
+				want = definite[r.name]
+			}
+			if got := p.KindOf(err); got != want {
+				t.Fatalf("%s/%s: kind %q, want %q (%v)", op.name, r.name, got, want, err)
+			}
+			// labelling consistency: a definite refusal is never "unknown", an unknown outcome is never "definitely not applied"
+			if p.DefinitelyNotApplied(err) != (want != p.KindUnknownOutcome && want != p.KindUnavailable && want != p.KindMismatch) ||
+				p.UnknownOutcome(err) != (want == p.KindUnknownOutcome) {
+				t.Fatalf("%s/%s: inconsistent labels for %q", op.name, r.name, want)
+			}
+		}
+	}
+}
+
+func TestBanAlias(t *testing.T) {
+	c, f, _ := fakeClient(t)
+	ctx := context.Background()
+	alias := al(t, aliasA)
+	if _, err := c.EnsureRoom(ctx, room, p.GroupProfile(roomEnd)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.BanAlias(ctx, room, p.Alias{}); !errors.Is(err, p.ErrInvalidRequest) {
+		t.Fatal(err)
+	}
+	// minted before the ban: tokens for several slots
+	var creds []p.Credential
+	for _, slot := range []int{1, 50, 99} {
+		cr, err := c.IssueEntryToken(ctx, p.TokenRequest{Room: room, Alias: alias, Slot: slot, NotBefore: t0, Expires: t0.Add(time.Minute)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		creds = append(creds, cr)
+	}
+	res, err := c.BanAlias(ctx, room, alias)
+	if err != nil || len(res.Unconfirmed) != 0 {
+		t.Fatal(res, err)
+	}
+	for i, cr := range creds {
+		if _, err := f.Join(room, cr.Reveal()); !errors.Is(err, dailyfake.ErrBanned) {
+			t.Fatalf("slot token %d joined after BanAlias: %v", i, err)
+		}
+	}
+	// another alias is untouched
+	other, _ := c.IssueEntryToken(ctx, p.TokenRequest{Room: room, Alias: al(t, aliasB), Slot: 1, NotBefore: t0, Expires: t0.Add(time.Minute)})
+	if _, err := f.Join(room, other.Reveal()); err != nil {
+		t.Fatal(err)
+	}
+	// partial failure: the middle batch (slots 34..66) is lost, the others confirmed
+	f.Inject("POST", "/v1/rooms/", dailyfake.Fault{Status: 200, Apply: true, Body: "{}"}, dailyfake.Fault{Drop: true}, dailyfake.Fault{Status: 200, Apply: true, Body: "{}"})
+	res, err = c.BanAlias(ctx, room, alias)
+	if !p.UnknownOutcome(err) || len(res.Unconfirmed) != 33 || res.Unconfirmed[0] != 34 || res.Unconfirmed[32] != 66 {
+		t.Fatal(res, err)
+	}
+	// a definite refusal in one batch and unknown in another: unknown wins; only definite: the first error
+	f.Inject("POST", "/v1/rooms/", dailyfake.Fault{Status: 422}, dailyfake.Fault{Status: 503}, dailyfake.Fault{Status: 401})
+	res, err = c.BanAlias(ctx, room, alias)
+	if !p.UnknownOutcome(err) || len(res.Unconfirmed) != 99 {
+		t.Fatal(res, err)
+	}
+	f.Inject("POST", "/v1/rooms/", dailyfake.Fault{Status: 422}, dailyfake.Fault{Status: 401}, dailyfake.Fault{})
+	res, err = c.BanAlias(ctx, room, alias)
+	if p.KindOf(err) != p.KindInvalidRequest || !p.DefinitelyNotApplied(err) || len(res.Unconfirmed) != 66 {
+		t.Fatal(res, err)
+	}
+}
+
+func TestBanRejectsNonRoundTrippingUserIDs(t *testing.T) {
+	requests := 0
+	c := mk(t, cfg(rt(func(*http.Request) (*http.Response, error) { requests++; return resp(200, "{}"), nil })))
+	for _, id := range []string{aliasA + "-01", aliasA + "-+1", aliasA + "--1", aliasA + "-0", aliasA + "-100", aliasA} {
+		if err := c.Ban(context.Background(), room, id); !errors.Is(err, p.ErrInvalidRequest) {
+			t.Fatal(id, err)
+		}
+	}
+	if requests != 0 {
+		t.Fatal("request sent")
 	}
 }

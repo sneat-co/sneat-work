@@ -37,8 +37,12 @@ const (
 // never-resolving test domain used by the fake.
 var roomHostPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*\.daily\.(co|test)$`)
 
-// Config configures a Client. HTTPClient, Now and RoomHost are required.
+// Config configures a Client. Mode, HTTPClient, Now and RoomHost are required.
+// A Client of one Mode only ever touches generic group rooms ("grpl-"/"grpt-")
+// of that mode; every method refuses any other room name before any HTTP call,
+// so it cannot reach a legacy mentorship room on the same account.
 type Config struct {
+	Mode       p.Mode // ModeLive or ModeTest
 	BaseURL    string // empty = DefaultBaseURL; otherwise loopback only (tests)
 	RoomHost   string // exact host of room URLs, e.g. mycompany.daily.co
 	APIKey     p.Secret
@@ -51,6 +55,7 @@ type Config struct {
 
 // Client implements provider4meetingus.Transport for Daily.
 type Client struct {
+	mode     p.Mode
 	base     string
 	roomHost string
 	key      p.Secret
@@ -63,6 +68,12 @@ type Client struct {
 
 var _ p.Transport = (*Client)(nil)
 
+// group reports whether name is a generic group room name of this client's mode.
+func (c *Client) group(name string) bool {
+	m, ok := p.ParseGroupRoomName(name)
+	return ok && m == c.mode
+}
+
 func invalidConfig() error { return p.NewError(p.KindInvalidRequest, "new_client", 0) }
 
 // New validates the configuration and builds a Client.
@@ -74,13 +85,13 @@ func New(cfg Config) (*Client, error) {
 	key := cfg.APIKey.Reveal()
 	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
 		(cfg.BaseURL != DefaultBaseURL && (u.Scheme != "http" && u.Scheme != "https" || !isLoopback(u.Hostname()))) ||
-		!roomHostPattern.MatchString(cfg.RoomHost) || cfg.Timeout > maxTimeout ||
+		(cfg.Mode != p.ModeLive && cfg.Mode != p.ModeTest) || !roomHostPattern.MatchString(cfg.RoomHost) || cfg.Timeout > maxTimeout ||
 		key == "" || strings.ContainsAny(key, "\r\n \t") || cfg.HTTPClient == nil || cfg.Now == nil {
 		return nil, invalidConfig()
 	}
 	hc := *cfg.HTTPClient
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	c := &Client{base: strings.TrimRight(cfg.BaseURL, "/"), roomHost: cfg.RoomHost, key: cfg.APIKey, http: &hc, now: cfg.Now,
+	c := &Client{mode: cfg.Mode, base: strings.TrimRight(cfg.BaseURL, "/"), roomHost: cfg.RoomHost, key: cfg.APIKey, http: &hc, now: cfg.Now,
 		timeout: cfg.Timeout, retries: cfg.Retries, sleep: cfg.Sleep}
 	if c.timeout <= 0 {
 		c.timeout = defaultTimeout
@@ -272,7 +283,7 @@ func (c *Client) getRoom(ctx context.Context, op, name string) (p.Room, error) {
 // GetRoom reads a room back as configured at the provider. A room that is not
 // safe (see room) is a KindMismatch.
 func (c *Client) GetRoom(ctx context.Context, name string) (p.Room, error) {
-	if !p.ValidRoomName(name) {
+	if !c.group(name) {
 		return p.Room{}, p.NewError(p.KindInvalidRequest, "get_room", 0)
 	}
 	return c.getRoom(ctx, "get_room", name)
@@ -310,7 +321,7 @@ type createBody struct {
 // creates a second name and never adopts a room that differs.
 func (c *Client) EnsureRoom(ctx context.Context, name string, profile p.RoomProfile) (p.Room, error) {
 	const op = "ensure_room"
-	if !p.ValidRoomName(name) {
+	if !c.group(name) {
 		return p.Room{}, p.NewError(p.KindInvalidRequest, op, 0)
 	}
 	if err := profile.Validate(); err != nil {
@@ -319,46 +330,76 @@ func (c *Client) EnsureRoom(ctx context.Context, name string, profile p.RoomProf
 	if err := p.ValidateExpiryAt(profile.ExpiresAt, c.now()); err != nil {
 		return p.Room{}, err
 	}
-	r, err := doJSON[roomJSON](c, ctx, op, http.MethodPost, "/rooms", createBody{Name: name, Privacy: "private", Properties: createProps{
+	body := createBody{Name: name, Privacy: "private", Properties: createProps{
 		Exp: profile.ExpiresAt.Unix(), Max: profile.MaxConnections, Eject: profile.EjectAtExpiry,
 		Unique: profile.EnforceUniqueUserIDs, Recording: profile.RecordingEnabled, Permissions: participantPermissions(),
-	}}, false)
-	var room p.Room
-	if err == nil {
-		room, err = c.room(r, op, name)
-		if err != nil {
-			return p.Room{}, err
+	}}
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		r, err := doJSON[roomJSON](c, ctx, op, http.MethodPost, "/rooms", body, false)
+		if err == nil {
+			room, err := c.room(r, op, name)
+			if err != nil {
+				return p.Room{}, err
+			}
+			return verifyProfile(room, profile, op)
 		}
-	} else {
 		// Daily may answer a duplicate name with 400 (PROVISIONAL), so 400 also reads back.
 		if k := p.KindOf(err); k != p.KindConflict && k != p.KindUnknownOutcome && p.StatusOf(err) != http.StatusBadRequest {
 			return p.Room{}, err
 		}
-		var gerr error
-		if room, gerr = c.getRoom(ctx, op+".readback", name); gerr != nil {
-			if errors.Is(gerr, p.ErrMismatch) {
-				return p.Room{}, gerr // a room exists and is unsafe or different: not retryable
-			}
-			return p.Room{}, err
+		room, gerr := c.getRoom(ctx, op+".readback", name)
+		switch {
+		case gerr == nil:
+			return verifyProfile(room, profile, op)
+		case errors.Is(gerr, p.ErrMismatch):
+			return p.Room{}, gerr // a room exists and is unsafe or different: not retryable
+		case errors.Is(gerr, p.ErrNotFound):
+			lastErr = err // nothing is there: create once more, then report the create error
+		default:
+			// A conflict or duplicate answer says the room exists or may exist and the
+			// readback failed: never report "not applied".
+			return p.Room{}, p.NewError(p.KindUnknownOutcome, op+".readback", 0)
 		}
 	}
-	if !room.Profile.Equal(profile) {
+	return p.Room{}, lastErr
+}
+
+func verifyProfile(room p.Room, want p.RoomProfile, op string) (p.Room, error) {
+	if !room.Profile.Equal(want) {
 		return p.Room{}, mismatch(op)
 	}
 	return room, nil
 }
 
-// SetRoomExpiry moves the room's expiry and reads the room back. The update
-// body carries only exp (PROVISIONAL). A failed readback after an accepted
-// write is KindUnknownOutcome; an unsafe room, a different expiry or a room
-// that reads as recording is KindMismatch.
+// SetRoomExpiry moves the room's expiry. It reads the room FIRST: an absent
+// room, or one whose expiry is at or before now, is refused with KindNotFound
+// (an expired room cannot be reopened), and a room that is not a safe group
+// profile is a KindMismatch; in those cases nothing is written. The update body
+// carries only exp (PROVISIONAL). After the write the room is read back and its
+// FULL profile must equal the pre-read profile with the new expiry; a failed
+// readback is KindUnknownOutcome and a different profile is KindMismatch. The
+// caller's value is validated against now only (at most MaxRoomLifetime ahead);
+// bounding repeated extensions is the caller's policy.
 func (c *Client) SetRoomExpiry(ctx context.Context, name string, exp time.Time) (p.Room, error) {
 	const op = "set_room_expiry"
-	if !p.ValidRoomName(name) {
+	if !c.group(name) {
 		return p.Room{}, p.NewError(p.KindInvalidRequest, op, 0)
 	}
 	if err := p.ValidateExpiryAt(exp, c.now()); err != nil {
 		return p.Room{}, err
+	}
+	before, err := c.getRoom(ctx, op+".read", name)
+	if err != nil {
+		return p.Room{}, err
+	}
+	if !before.Profile.ExpiresAt.After(c.now()) {
+		return p.Room{}, p.NewError(p.KindNotFound, op+".closed", 0)
+	}
+	want := before.Profile
+	want.ExpiresAt = exp
+	if want.Validate() != nil {
+		return p.Room{}, mismatch(op)
 	}
 	body := struct {
 		Properties struct {
@@ -376,15 +417,12 @@ func (c *Client) SetRoomExpiry(ctx context.Context, name string, exp time.Time) 
 		}
 		return p.Room{}, p.NewError(p.KindUnknownOutcome, op+".readback", 0)
 	}
-	if !room.Profile.ExpiresAt.Equal(exp) || room.Profile.RecordingEnabled {
-		return p.Room{}, mismatch(op)
-	}
-	return room, nil
+	return verifyProfile(room, want, op)
 }
 
 // CloseRoom deletes the room. An already-absent room is success.
 func (c *Client) CloseRoom(ctx context.Context, name string) error {
-	if !p.ValidRoomName(name) {
+	if !c.group(name) {
 		return p.NewError(p.KindInvalidRequest, "close_room", 0)
 	}
 	_, err := doJSON[json.RawMessage](c, ctx, "close_room", http.MethodDelete, "/rooms/"+name, nil, false)
@@ -397,7 +435,6 @@ func (c *Client) CloseRoom(ctx context.Context, name string) error {
 type tokenProps struct {
 	Room        string           `json:"room_name"`
 	UserID      string           `json:"user_id"`
-	UserName    string           `json:"user_name"`
 	NotBefore   int64            `json:"nbf"`
 	Exp         int64            `json:"exp"`
 	IsOwner     bool             `json:"is_owner"`
@@ -409,7 +446,7 @@ type tokenProps struct {
 }
 
 // IssueEntryToken mints a non-owner, no-recording participant token for the
-// device slot user id "{alias}-{slot}" with the alias as display name. The
+// device slot user id "{alias}-{slot}". No display name is ever sent. The
 // request is bounded by the injected clock (see TokenRequest.ValidateAt).
 // It deliberately sends no eject_at_token_exp or eject_after_elapsed
 // (PROVISIONAL: either would override the room timers).
@@ -417,12 +454,15 @@ func (c *Client) IssueEntryToken(ctx context.Context, req p.TokenRequest) (p.Cre
 	const op = "issue_entry_token"
 	now := c.now()
 	req = req.WithDefaults(now)
+	if !c.group(req.Room) {
+		return p.Credential{}, p.NewError(p.KindInvalidRequest, op, 0)
+	}
 	if err := req.ValidateAt(now); err != nil {
 		return p.Credential{}, err
 	}
 	body := struct {
 		Properties tokenProps `json:"properties"`
-	}{tokenProps{Room: req.Room, UserID: req.UserID(), UserName: req.Alias, NotBefore: req.NotBefore.Unix(), Exp: req.Expires.Unix(),
+	}{tokenProps{Room: req.Room, UserID: req.UserID(), NotBefore: req.NotBefore.Unix(), Exp: req.Expires.Unix(),
 		Permissions: participantPermissions()}}
 	resp, err := doJSON[struct {
 		Token string `json:"token"`
@@ -448,7 +488,7 @@ type presenceJSON struct {
 // total_count must equal the page, so a truncated list is never trusted.
 func (c *Client) Presence(ctx context.Context, room string) ([]p.PresentParticipant, error) {
 	const op = "presence"
-	if !p.ValidRoomName(room) {
+	if !c.group(room) {
 		return nil, p.NewError(p.KindInvalidRequest, op, 0)
 	}
 	resp, err := doJSON[struct {
@@ -464,7 +504,7 @@ func (c *Client) Presence(ctx context.Context, room string) ([]p.PresentParticip
 	out := make([]p.PresentParticipant, 0, len(resp.Data))
 	for _, x := range resp.Data {
 		alias, slot, ok := p.SplitUserID(x.UserID)
-		if x.Room != room || !p.ValidAlias(x.ID) || !ok || x.JoinTime.Unix() <= 0 || x.JoinTime.Year() >= 2100 {
+		if x.Room != room || !p.ValidOpaqueID(x.ID) || !ok || x.JoinTime.Unix() <= 0 || x.JoinTime.Year() >= 2100 {
 			return nil, mismatch(op)
 		}
 		out = append(out, p.PresentParticipant{SessionID: x.ID, UserID: x.UserID, Alias: alias, Slot: slot, JoinedAt: x.JoinTime})
@@ -476,11 +516,11 @@ func (c *Client) Presence(ctx context.Context, room string) ([]p.PresentParticip
 // PROVISIONAL). It does not prevent a rejoin.
 func (c *Client) Eject(ctx context.Context, room string, providerSessionIDs ...string) error {
 	const op = "eject"
-	if !p.ValidRoomName(room) || len(providerSessionIDs) == 0 || len(providerSessionIDs) > maxEjectIDs {
+	if !c.group(room) || len(providerSessionIDs) == 0 || len(providerSessionIDs) > maxEjectIDs {
 		return p.NewError(p.KindInvalidRequest, op, 0)
 	}
 	for _, id := range providerSessionIDs {
-		if !p.ValidAlias(id) {
+		if !p.ValidOpaqueID(id) {
 			return p.NewError(p.KindInvalidRequest, op, 0)
 		}
 	}
@@ -489,15 +529,56 @@ func (c *Client) Eject(ctx context.Context, room string, providerSessionIDs ...s
 	return err
 }
 
-// Ban ejects a provider user id and asks Daily to refuse its rejoin
-// (POST /rooms/{name}/eject {"user_ids":[id],"ban":true}, PROVISIONAL, as in
-// the seed). API acknowledgement is not proof that a reconnect is refused.
+// Ban ejects one provider user id (one device slot) and asks Daily to refuse
+// its rejoin (POST /rooms/{name}/eject {"user_ids":[id],"ban":true},
+// PROVISIONAL, as in the seed). API acknowledgement is not proof that a
+// reconnect is refused. The id must be exactly UserID(alias, slot).
 func (c *Client) Ban(ctx context.Context, room, userID string) error {
 	const op = "ban"
-	if _, _, ok := p.SplitUserID(userID); !ok || !p.ValidRoomName(room) {
+	if _, _, ok := p.SplitUserID(userID); !ok || !c.group(room) {
 		return p.NewError(p.KindInvalidRequest, op, 0)
 	}
 	_, err := doJSON[json.RawMessage](c, ctx, op, http.MethodPost, "/rooms/"+room+"/eject",
 		map[string]any{"user_ids": []string{userID}, "ban": true}, false)
 	return err
+}
+
+const banBatch = 33
+
+// BanAlias bans every device slot 1..MaxDeviceSlot of the alias, in batches of
+// banBatch user ids. Every batch is attempted. BanResult.Unconfirmed lists the
+// slots of failed batches; the error is KindUnknownOutcome if any failed batch
+// may have been applied, otherwise the first definite error. Bans are
+// idempotent, so the whole call may be repeated.
+func (c *Client) BanAlias(ctx context.Context, room string, alias p.Alias) (p.BanResult, error) {
+	const op = "ban_alias"
+	if _, err := p.ParseAlias(alias.String()); err != nil || !c.group(room) {
+		return p.BanResult{}, p.NewError(p.KindInvalidRequest, op, 0)
+	}
+	var res p.BanResult
+	var first, unknown error
+	for from := 1; from <= p.MaxDeviceSlot; from += banBatch {
+		to := min(from+banBatch-1, p.MaxDeviceSlot)
+		ids := make([]string, 0, to-from+1)
+		for slot := from; slot <= to; slot++ {
+			ids = append(ids, p.UserID(alias, slot))
+		}
+		_, err := doJSON[json.RawMessage](c, ctx, op, http.MethodPost, "/rooms/"+room+"/eject",
+			map[string]any{"user_ids": ids, "ban": true}, false)
+		if err == nil {
+			continue
+		}
+		for slot := from; slot <= to; slot++ {
+			res.Unconfirmed = append(res.Unconfirmed, slot)
+		}
+		if p.UnknownOutcome(err) {
+			unknown = err
+		} else if first == nil {
+			first = err
+		}
+	}
+	if unknown != nil {
+		return res, unknown
+	}
+	return res, first
 }

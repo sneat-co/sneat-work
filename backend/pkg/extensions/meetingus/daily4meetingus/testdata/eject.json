@@ -3,7 +3,7 @@
   "name": "eject",
   "request": {
     "method": "POST",
-    "path": "/v1/rooms/opaque-room-00000001/eject",
+    "path": "/v1/rooms/grpt-abcdefghijklmnopqrstuvwxyz0123456789ABCD/eject",
     "body": {
       "ids": [
         "fake-session-1"

@@ -6,9 +6,8 @@
     "path": "/v1/meeting-tokens",
     "body": {
       "properties": {
-        "room_name": "opaque-room-00000001",
-        "user_id": "alias-0001a-1",
-        "user_name": "alias-0001a",
+        "room_name": "grpt-abcdefghijklmnopqrstuvwxyz0123456789ABCD",
+        "user_id": "abcdefghijklmnopqrstuvwxyz012345-1",
         "nbf": 1800000000,
         "exp": 1800000060,
         "is_owner": false,

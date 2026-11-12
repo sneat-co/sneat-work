@@ -3,7 +3,7 @@
   "name": "set_room_expiry",
   "request": {
     "method": "POST",
-    "path": "/v1/rooms/opaque-room-00000001",
+    "path": "/v1/rooms/grpt-abcdefghijklmnopqrstuvwxyz0123456789ABCD",
     "body": {
       "properties": {
         "exp": 1800007200
@@ -13,9 +13,9 @@
   "response": {
     "status": 200,
     "body": {
-      "name": "opaque-room-00000001",
+      "name": "grpt-abcdefghijklmnopqrstuvwxyz0123456789ABCD",
       "privacy": "private",
-      "url": "https://fake.daily.test/opaque-room-00000001",
+      "url": "https://fake.daily.test/grpt-abcdefghijklmnopqrstuvwxyz0123456789ABCD",
       "config": {
         "exp": 1800007200,
         "max_participants": 12,

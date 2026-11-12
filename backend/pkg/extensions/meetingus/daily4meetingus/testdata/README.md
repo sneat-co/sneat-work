@@ -37,16 +37,24 @@ Rooms
    expiry and keep every other property, or must the full property set be sent?
    Is there an upper bound on `exp`? (We refuse more than 24 h ahead ourselves.)
 9. Does `exp` with `eject_at_room_exp: true` eject everyone at the instant, does an
-   updated `exp` move that instant, and does an expired room answer 404 on GET and
-   DELETE?
+   updated `exp` move that instant, and does an expired room disappear (404 on GET
+   and DELETE) or PERSIST (fake knob `WithExpiredRoomsRetained`)? If it persists,
+   does a `POST /rooms/:name` with a new `exp` reopen it? The client reads the room
+   before extending and refuses an expired one either way, but the answer decides
+   whether a closed epoch can ever be resurrected by anything else.
 10. Does `DELETE /rooms/:name` answer 200 `{deleted, name}`, and 404 when absent?
 
 Tokens and devices
-11. Meeting token body: are `room_name`, `user_id`, `user_name`, `nbf`, `exp`,
+11. Meeting token body: are `room_name`, `user_id`, `nbf`, `exp`,
     `is_owner`, `enable_recording`, `enable_recording_ui`, `start_cloud_recording`,
     `auto_start_transcription`, `permissions` accepted, and is the reply
-    `{"token": ...}`? What are the `user_id` and `user_name` length/charset limits
-    (we send `{alias}-{slot}`, up to 124 chars of `[A-Za-z0-9_-]`)?
+    `{"token": ...}`? We send NO `user_name` (the app labels tiles from its own
+    roster keyed by alias): is a token without a display name accepted, and what
+    does Daily show for such a participant? What is the `user_id` length/charset
+    limit? We send `{alias}-{slot}` = 32 + 1 + up to 2 = 35 chars of `[A-Za-z0-9_-]`
+    and pin `MaxProviderUserIDLen = 36` (PROVISIONAL guess).
+    Does a token with `hasPresence:false` hide the participant from presence (the
+    client never asks for it; the fake refuses it)?
 12. Is a token valid only in `[nbf, exp)` at join, and is omitting
     `eject_at_token_exp` / `eject_after_elapsed` correct so token expiry does not
     eject a connected participant? Can a token be reused for reconnects until `exp`?
@@ -77,3 +85,15 @@ Errors
 19. Is 429 accompanied by an integer-seconds `Retry-After` header?
 20. Do 401 and 403 both mean a bad key? Which statuses besides 408 and 5xx signal an
     unknown outcome for a mutation?
+
+Hard-wired choices to confirm (not questions of shape)
+21. Room names `grpl-`/`grpt-` + 40 base64url chars (45) are accepted by Daily
+    (the seed's mentorship names are 32 chars). One client per mode only touches
+    names of its own mode.
+22. Does the recording lifecycle (start, stop, in-flight states, failed stop) have an
+    observable provider state separate from `enable_recording` room config? The fake
+    keeps an explicit recording state machine (off, starting, recording, stopping,
+    unknown) that is never reflected in room config, presence or tokens; the port
+    has no recording method yet.
+23. `BanAlias` bans slots 1..99 in three requests of 33 `user_ids` each: is that
+    batch size accepted, and is a ban idempotent?

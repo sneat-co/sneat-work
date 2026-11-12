@@ -3,14 +3,14 @@
   "name": "delete_room",
   "request": {
     "method": "DELETE",
-    "path": "/v1/rooms/opaque-room-00000001",
+    "path": "/v1/rooms/grpt-abcdefghijklmnopqrstuvwxyz0123456789ABCD",
     "body": null
   },
   "response": {
     "status": 200,
     "body": {
       "deleted": true,
-      "name": "opaque-room-00000001"
+      "name": "grpt-abcdefghijklmnopqrstuvwxyz0123456789ABCD"
     }
   }
 }

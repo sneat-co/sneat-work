@@ -2,7 +2,9 @@ package provider4meetingus
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"io"
 	"regexp"
@@ -22,23 +24,60 @@ const (
 	TokenSkew = 5 * time.Second
 	// MaxRoomLifetime bounds how far ahead a room's expiry may be set.
 	MaxRoomLifetime = 24 * time.Hour
-	// MaxDeviceSlot is the highest per-device slot number.
-	MaxDeviceSlot = 32
+	// MaxDeviceSlot is the highest per-device slot number. The product limit of
+	// devices per person is the caller's and is lower.
+	MaxDeviceSlot = 99
+	// AliasLen is the fixed length of an Alias (base64url characters).
+	AliasLen = 32
+	// MaxProviderUserIDLen bounds the provider user id "{alias}-{slot}".
+	// PROVISIONAL: 36 is a conservative guess at Daily's limit (README question).
+	MaxProviderUserIDLen = 36
 )
 
 var (
 	roomNamePattern  = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
-	aliasPattern     = regexp.MustCompile(`^[A-Za-z0-9_-]{1,120}$`)
+	aliasPattern     = regexp.MustCompile(`^[A-Za-z0-9_-]{32}$`)
+	opaqueIDPattern  = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 	groupNamePattern = regexp.MustCompile(`^grp([lt])-[A-Za-z0-9_-]{40}$`)
 )
 
 // ValidRoomName reports whether name is an opaque URL-safe room name.
 func ValidRoomName(name string) bool { return roomNamePattern.MatchString(name) }
 
-// ValidAlias reports whether alias is an acceptable opaque participant alias.
-// The caller's contract is that it is a per-room opaque value, never a real
-// user ID, e-mail or name; only the character set is checked here.
-func ValidAlias(alias string) bool { return aliasPattern.MatchString(alias) }
+// ValidOpaqueID reports whether id is an acceptable provider-issued opaque id
+// (for example a session id): URL-safe characters only.
+func ValidOpaqueID(id string) bool { return opaqueIDPattern.MatchString(id) }
+
+// Alias is the opaque per-room participant alias. It can only be built by
+// NewAlias (an HMAC of the subject) or ParseAlias (shape check for values read
+// back from the provider), so a real name or user id cannot be passed by mistake.
+type Alias struct{ v string }
+
+// NewAlias derives the alias of subject (the caller's per-room participant
+// identity) in a room: base64url(HMAC-SHA256(key, room NUL subject)) cut to AliasLen.
+func NewAlias(key Secret, roomName, subject string) (Alias, error) {
+	k := key.Reveal()
+	if k == "" || roomName == "" || subject == "" {
+		return Alias{}, NewError(KindInvalidRequest, "new_alias", 0)
+	}
+	m := hmac.New(sha256.New, []byte(k))
+	m.Write([]byte(roomName + "\x00" + subject))
+	return Alias{v: base64.RawURLEncoding.EncodeToString(m.Sum(nil))[:AliasLen]}, nil
+}
+
+// ParseAlias validates the shape of an alias read back from the provider.
+func ParseAlias(s string) (Alias, error) {
+	if !aliasPattern.MatchString(s) {
+		return Alias{}, NewError(KindInvalidRequest, "parse_alias", 0)
+	}
+	return Alias{v: s}, nil
+}
+
+// String returns the alias value (it is opaque, not a secret).
+func (a Alias) String() string { return a.v }
+
+// IsZero reports an unset alias.
+func (a Alias) IsZero() bool { return a.v == "" }
 
 // Mode is the generic group room mode carried by the room name prefix.
 type Mode string
@@ -50,7 +89,8 @@ const (
 
 // GroupRoomName builds a generic group room name from a mode and 30 random
 // bytes read from r: "grpl-"/"grpt-" plus 40 base64url characters (45 total).
-// It can never equal a 32-character mentorship name.
+// It can never equal a 32-character mentorship name. Do not wrap it in a retry
+// loop with a non-crypto reader: an entropy failure is reported, not retried.
 func GroupRoomName(mode Mode, r io.Reader) (string, error) {
 	var prefix string
 	switch mode {
@@ -74,13 +114,11 @@ func NewGroupRoomName(mode Mode) (string, error) { return GroupRoomName(mode, ra
 // ParseGroupRoomName recognises a generic group room name and its mode.
 func ParseGroupRoomName(name string) (Mode, bool) {
 	m := groupNamePattern.FindStringSubmatch(name)
-	switch {
-	case m == nil:
+	if m == nil {
 		return "", false
-	case m[1] == "l":
-		return ModeLive, true
 	}
-	return ModeTest, true
+	mode, ok := map[string]Mode{"l": ModeLive, "t": ModeTest}[m[1]] // explicit, no default
+	return mode, ok
 }
 
 // RoomProfile is the explicit configuration of a room. Implementations must
@@ -123,31 +161,33 @@ type Room struct {
 	Profile RoomProfile
 }
 
-// UserID is the provider user id of one device slot: "{alias}-{slot}".
-func UserID(alias string, slot int) string { return alias + "-" + strconv.Itoa(slot) }
+// UserID is the provider user id of one device slot: "{alias}-{slot}"
+// (at most AliasLen+1+2 = 35 characters).
+func UserID(alias Alias, slot int) string { return alias.v + "-" + strconv.Itoa(slot) }
 
-// SplitUserID is the inverse of UserID.
-func SplitUserID(userID string) (alias string, slot int, ok bool) {
+// SplitUserID is the exact inverse of UserID: anything UserID would not produce
+// (leading zeros, a sign, a wrong-length alias, a slot out of range) is not ok.
+func SplitUserID(userID string) (alias Alias, slot int, ok bool) {
 	i := strings.LastIndexByte(userID, '-')
 	if i < 1 {
-		return "", 0, false
+		return Alias{}, 0, false
 	}
-	slot, err := strconv.Atoi(userID[i+1:])
-	if err != nil || slot < 1 || slot > MaxDeviceSlot || !ValidAlias(userID[:i]) {
-		return "", 0, false
+	alias, err := ParseAlias(userID[:i])
+	slot, serr := strconv.Atoi(userID[i+1:])
+	if err != nil || serr != nil || slot < 1 || slot > MaxDeviceSlot || UserID(alias, slot) != userID {
+		return Alias{}, 0, false
 	}
-	return userID[:i], slot, true
+	return alias, slot, true
 }
 
-// TokenRequest asks for a participant entry token. Alias is an opaque per-room
-// participant alias (never a real user ID, e-mail or name; the caller owns that
-// contract); Slot is the device slot, 1..MaxDeviceSlot. The provider user id is
-// UserID(Alias, Slot) and the display name is the alias. Tokens are never owner
-// tokens and carry no recording rights. Zero NotBefore means "now" and zero
+// TokenRequest asks for a participant entry token. Alias is the opaque
+// per-room alias (see NewAlias); Slot is the device slot, 1..MaxDeviceSlot. The
+// provider user id is UserID(Alias, Slot); no display name is ever sent. Tokens
+// are never owner tokens and carry no recording rights. Zero NotBefore means "now" and zero
 // Expires means NotBefore + DefaultTokenLifetime (see WithDefaults).
 type TokenRequest struct {
 	Room      string
-	Alias     string
+	Alias     Alias
 	Slot      int
 	NotBefore time.Time
 	Expires   time.Time
@@ -170,7 +210,8 @@ func (r TokenRequest) UserID() string { return UserID(r.Alias, r.Slot) }
 
 // Validate enforces the port's token rules, including the lifetime cap.
 func (r TokenRequest) Validate() error {
-	if !ValidRoomName(r.Room) || !ValidAlias(r.Alias) || r.Slot < 1 || r.Slot > MaxDeviceSlot ||
+	if !ValidRoomName(r.Room) || !aliasPattern.MatchString(r.Alias.v) || r.Slot < 1 || r.Slot > MaxDeviceSlot ||
+		len(r.UserID()) > MaxProviderUserIDLen ||
 		r.NotBefore.Unix() <= 0 || r.NotBefore.Nanosecond() != 0 || r.Expires.Nanosecond() != 0 ||
 		!r.Expires.After(r.NotBefore) || r.Expires.Sub(r.NotBefore) > MaxTokenLifetime {
 		return NewError(KindInvalidRequest, "validate_token", 0)
@@ -205,9 +246,14 @@ func ValidateExpiryAt(exp, now time.Time) error {
 type PresentParticipant struct {
 	SessionID string
 	UserID    string
-	Alias     string
+	Alias     Alias
 	Slot      int
 	JoinedAt  time.Time
+}
+
+// BanResult reports the outcome of BanAlias.
+type BanResult struct {
+	Unconfirmed []int // device slots whose ban was not confirmed; empty on success
 }
 
 // Transport is the provider-neutral room transport port.
@@ -231,6 +277,12 @@ type Transport interface {
 	Presence(ctx context.Context, room string) ([]PresentParticipant, error)
 	// Eject disconnects the given provider sessions. It does not stop a rejoin.
 	Eject(ctx context.Context, room string, providerSessionIDs ...string) error
-	// Ban ejects a provider user id and denies it rejoining (PROVISIONAL provider behaviour).
+	// Ban ejects one provider user id (one device slot) and denies it rejoining
+	// (PROVISIONAL provider behaviour).
 	Ban(ctx context.Context, room, userID string) error
+	// BanAlias bans every device slot 1..MaxDeviceSlot of the alias, in batches.
+	// On any failure BanResult.Unconfirmed lists the slots whose ban is not
+	// confirmed, and the error is KindUnknownOutcome if any batch may have been
+	// applied, else the first definite error. Retrying is safe (bans are idempotent).
+	BanAlias(ctx context.Context, room string, alias Alias) (BanResult, error)
 }

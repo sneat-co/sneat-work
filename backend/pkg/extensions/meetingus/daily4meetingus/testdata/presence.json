@@ -3,7 +3,7 @@
   "name": "presence",
   "request": {
     "method": "GET",
-    "path": "/v1/rooms/opaque-room-00000001/presence",
+    "path": "/v1/rooms/grpt-abcdefghijklmnopqrstuvwxyz0123456789ABCD/presence",
     "body": null
   },
   "response": {
@@ -13,9 +13,8 @@
       "data": [
         {
           "id": "fake-session-1",
-          "userId": "alias-0001a-1",
-          "userName": "alias-0001a",
-          "room": "opaque-room-00000001",
+          "userId": "abcdefghijklmnopqrstuvwxyz012345-1",
+          "room": "grpt-abcdefghijklmnopqrstuvwxyz0123456789ABCD",
           "joinTime": "2027-01-15T08:00:00.000Z",
           "mtgSessionId": "fake-meeting-1"
         }
