@@ -1,0 +1,93 @@
+package provider4meetingus
+
+import (
+	"errors"
+	"fmt"
+	"time"
+)
+
+// Kind classifies a transport failure.
+type Kind string
+
+const (
+	KindNotFound       Kind = "not_found"
+	KindConflict       Kind = "conflict"
+	KindRateLimited    Kind = "rate_limited"
+	KindUnauthorised   Kind = "unauthorised"
+	KindUnavailable    Kind = "unavailable"     // a READ could not be completed; nothing was changed
+	KindUnknownOutcome Kind = "unknown_outcome" // a MUTATION may or may not have been applied: reconcile by reading back
+	KindInvalidProfile Kind = "invalid_profile"
+	KindInvalidRequest Kind = "invalid_request"
+	KindMismatch       Kind = "profile_mismatch" // existing room does not match the requested profile
+)
+
+// Error is the only error type the port returns. It deliberately carries no
+// provider body, URL, credential or underlying error.
+type Error struct {
+	Kind       Kind
+	Op         string
+	Status     int           // HTTP status when known, else 0
+	RetryAfter time.Duration // set for KindRateLimited when the provider said so
+}
+
+// Sentinels for errors.Is matching by Kind.
+var (
+	ErrNotFound       = &Error{Kind: KindNotFound}
+	ErrConflict       = &Error{Kind: KindConflict}
+	ErrRateLimited    = &Error{Kind: KindRateLimited}
+	ErrUnauthorised   = &Error{Kind: KindUnauthorised}
+	ErrUnavailable    = &Error{Kind: KindUnavailable}
+	ErrUnknownOutcome = &Error{Kind: KindUnknownOutcome}
+	ErrInvalidProfile = &Error{Kind: KindInvalidProfile}
+	ErrInvalidRequest = &Error{Kind: KindInvalidRequest}
+	ErrMismatch       = &Error{Kind: KindMismatch}
+)
+
+// Error implements error with fixed, secret-free text.
+func (e *Error) Error() string {
+	return fmt.Sprintf("meetingus provider: %s (op=%s status=%d)", e.Kind, e.Op, e.Status)
+}
+
+// Is matches any *Error of the same Kind, so errors.Is(err, ErrNotFound) works.
+func (e *Error) Is(target error) bool {
+	t, ok := target.(*Error)
+	return ok && t.Kind == e.Kind
+}
+
+// NewError builds a typed error.
+func NewError(kind Kind, op string, status int) *Error {
+	return &Error{Kind: kind, Op: op, Status: status}
+}
+
+// KindOf returns the Kind of err, or "" when err is not a transport *Error.
+func KindOf(err error) Kind {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Kind
+	}
+	return ""
+}
+
+// StatusOf returns the HTTP status recorded in err, or 0.
+func StatusOf(err error) int {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Status
+	}
+	return 0
+}
+
+// UnknownOutcome reports that a mutation may have been applied. Callers must
+// keep any reservation and reconcile by reading back before retrying.
+func UnknownOutcome(err error) bool { return KindOf(err) == KindUnknownOutcome }
+
+// DefinitelyNotApplied reports that the provider answered with a definite
+// refusal, so the mutation had no effect and may be retried or abandoned.
+// KindMismatch is deliberately not included: a differing room exists.
+func DefinitelyNotApplied(err error) bool {
+	switch KindOf(err) {
+	case KindNotFound, KindConflict, KindRateLimited, KindUnauthorised, KindInvalidProfile, KindInvalidRequest:
+		return true
+	}
+	return false
+}

@@ -1,0 +1,24 @@
+{
+  "provisional": true,
+  "name": "presence",
+  "request": {
+    "method": "GET",
+    "path": "/v1/rooms/grpt-abcdefghijklmnopqrstuvwxyz0123456789ABCD/presence",
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "total_count": 1,
+      "data": [
+        {
+          "id": "fake-session-1",
+          "userId": "abcdefghijklmnopqrstuvwxyz012345-1",
+          "room": "grpt-abcdefghijklmnopqrstuvwxyz0123456789ABCD",
+          "joinTime": "2027-01-15T08:00:00.000Z",
+          "mtgSessionId": "fake-meeting-1"
+        }
+      ]
+    }
+  }
+}
