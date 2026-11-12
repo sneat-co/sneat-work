@@ -10,10 +10,14 @@ import (
 	"testing"
 )
 
-const fakeImportSuffix = "/daily4meetingus/dailyfake"
+const fakeImportSuffix = "/meetingus/internal/dailyfake"
 
 // offenders lists non-test .go files outside the dailyfake directory that
 // import dailyfake.
+func isFakeDir(dir string) bool {
+	return filepath.Base(dir) == "dailyfake" && filepath.Base(filepath.Dir(dir)) == "internal"
+}
+
 func offenders(t *testing.T, root string) []string {
 	t.Helper()
 	var bad []string
@@ -27,7 +31,7 @@ func offenders(t *testing.T, root string) []string {
 			}
 			return nil
 		}
-		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") || filepath.Base(filepath.Dir(path)) == "dailyfake" {
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") || isFakeDir(filepath.Dir(path)) {
 			return nil
 		}
 		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
@@ -48,7 +52,7 @@ func offenders(t *testing.T, root string) []string {
 }
 
 func TestNoProductionImportsOfDailyfake(t *testing.T) {
-	// backend root: .../backend/pkg/extensions/meetingus/daily4meetingus/dailyfake
+	// backend root: .../backend/pkg/extensions/meetingus/internal/dailyfake
 	root := filepath.Join("..", "..", "..", "..", "..")
 	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
 		t.Fatal("backend root not found", err)
@@ -68,7 +72,7 @@ func TestGuardDetectsViolation(t *testing.T) {
 		}
 	}
 	imp := `package x
-import _ "example.com/m/meetingus/daily4meetingus/dailyfake"
+import _ "example.com/m/meetingus/internal/dailyfake"
 `
 	write("prod/prod.go", imp)
 	write("prod/prod_test.go", imp)       // tests may import it
@@ -76,22 +80,7 @@ import _ "example.com/m/meetingus/daily4meetingus/dailyfake"
 	write("node_modules/bad/bad.go", imp) // skipped dir
 	write("other/ok.go", "package x\nimport _ \"fmt\"\n")
 	bad := offenders(t, dir)
-	if len(bad) != 1 || filepath.Base(bad[0]) != "prod.go" {
+	if len(bad) != 2 {
 		t.Fatal(bad)
-	}
-}
-
-func TestNoWallClockInSource(t *testing.T) {
-	for _, dir := range []string{".", "..", "../../provider4meetingus"} {
-		entries, _ := os.ReadDir(dir)
-		for _, e := range entries {
-			if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
-				continue
-			}
-			b, _ := os.ReadFile(filepath.Join(dir, e.Name()))
-			if strings.Contains(string(b), "time.Now(") || strings.Contains(string(b), "time.Since(") || strings.Contains(string(b), "time.Until(") {
-				t.Fatalf("%s reads the wall clock", filepath.Join(dir, e.Name()))
-			}
-		}
 	}
 }

@@ -91,6 +91,9 @@ func TestFixturesServedByFake(t *testing.T) {
 		t.Fatal(err)
 	}
 	replay("presence")
+	replay("set_room_expiry")
+	replay("eject")
+	replay("ban")
 	replay("create_room_duplicate")
 	replay("delete_room")
 }
@@ -104,7 +107,7 @@ func TestRoutingAuthAndValidation(t *testing.T) {
 	}
 	g, _ := newFake()
 	for _, c := range [][3]string{
-		{"GET", "/v2/rooms/x", ""}, {"PATCH", "/v1/rooms", ""}, {"GET", "/v1/nothing", ""},
+		{"GET", "/v2/rooms/x", ""}, {"PATCH", "/v1/rooms", ""}, {"GET", "/v1/nothing", ""}, {"POST", "/v1/rooms/x/y", ""},
 	} {
 		if st, _, _ := call(t, g, c[0], c[1], c[2]); st != 404 {
 			t.Fatal(c, st)
@@ -192,8 +195,8 @@ func TestJoinRulesAndCap(t *testing.T) {
 	if st, _, _ := call(t, f, "GET", "/v1/rooms/"+roomName, ""); st != 404 {
 		t.Fatal(st)
 	}
-	if _, body, _ := call(t, f, "GET", "/v1/presence", ""); body != "{}" {
-		t.Fatal(body)
+	if st, _, _ := call(t, f, "GET", "/v1/rooms/"+roomName+"/presence", ""); st != 404 {
+		t.Fatal(st)
 	}
 }
 
@@ -239,9 +242,14 @@ func TestFaults(t *testing.T) {
 	}
 	// body override; non-matching method rule is skipped
 	f.Inject("POST", "/v1/rooms", Fault{Body: "not json"})
-	f.Inject("GET", "/v1/presence", Fault{Body: "{bad"})
-	if _, b, _ := call(t, f, "GET", "/v1/presence", ""); b != "{bad" {
+	f.Inject("GET", "/v1/rooms/", Fault{Body: "{bad"})
+	if _, b, _ := call(t, f, "GET", "/v1/rooms/"+roomName, ""); b != "{bad" {
 		t.Fatal(b)
+	}
+	// Body is honoured together with a non-applied Status too
+	f.Inject("GET", "/v1/rooms/", Fault{Status: 503, Body: "RAW"})
+	if st, b, _ := call(t, f, "GET", "/v1/rooms/"+roomName, ""); st != 503 || b != "RAW" {
+		t.Fatal(st, b)
 	}
 	if _, b, _ := call(t, f, "POST", "/v1/rooms", createBody(roomName, 1800003600, 3, false)); b != "not json" {
 		t.Fatal(b)
@@ -297,5 +305,105 @@ func TestConcurrentEnsureOneRoom(t *testing.T) {
 	granted.Wait()
 	if joined != 12 || full != 8 {
 		t.Fatal(joined, full)
+	}
+}
+
+func tokenBody(room, user string, extra string) string {
+	return `{"properties":{"room_name":"` + room + `","user_id":"` + user + `","user_name":"alias","nbf":1800000000,"exp":1800000060` + extra + `}}`
+}
+
+func TestTokenRightsRefused(t *testing.T) {
+	f, _ := newFake()
+	for _, extra := range []string{`,"is_owner":true`, `,"enable_recording":"cloud"`, `,"enable_recording":true`, `,"enable_recording_ui":true`,
+		`,"start_cloud_recording":true`, `,"auto_start_transcription":true`, `,"permissions":{"canAdmin":true}`, `,"permissions":{"canAdmin":["transcription"]}`} {
+		if st, b, _ := call(t, f, "POST", "/v1/meeting-tokens", tokenBody(roomName, "alias-1", extra)); st != 400 {
+			t.Fatal(extra, st, b)
+		}
+	}
+	off := `,"is_owner":false,"enable_recording":false,"enable_recording_ui":"","start_cloud_recording":null,"auto_start_transcription":false,"permissions":{"canAdmin":false}`
+	if st, b, _ := call(t, f, "POST", "/v1/meeting-tokens", tokenBody(roomName, "alias-1", off)); st != 200 {
+		t.Fatal(st, b)
+	}
+}
+
+func TestDuplicateUserBehaviours(t *testing.T) {
+	f, _ := newFake(WithDuplicateUserBehaviour(DuplicateDisplaces))
+	call(t, f, "POST", "/v1/rooms", createBody(roomName, 1800003600, 2, true))
+	tok := mint(t, f, roomName, "alias-a-1", t0.Unix(), t0.Unix()+60)
+	first, err := f.Join(roomName, tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := f.Join(roomName, tok) // displaces the first
+	if err != nil || second == first {
+		t.Fatal(second, err)
+	}
+	if err := f.Leave(first); !errors.Is(err, ErrNoSession) {
+		t.Fatal("first session must be gone", err)
+	}
+	_, body, _ := call(t, f, "GET", "/v1/rooms/"+roomName+"/presence", "")
+	if !bytes.Contains([]byte(body), []byte(`"total_count":1`)) {
+		t.Fatal(body)
+	}
+}
+
+func TestEjectBanAndExpiryUpdate(t *testing.T) {
+	f, clk := newFake()
+	call(t, f, "POST", "/v1/rooms", createBody(roomName, 1800003600, 5, true))
+	now := t0.Unix()
+	tok := mint(t, f, roomName, "alias-a-1", now, now+60)
+	other := mint(t, f, roomName, "alias-b-1", now, now+60)
+	s1, _ := f.Join(roomName, tok)
+	s2, _ := f.Join(roomName, other)
+	// eject ends the session only; a rejoin is possible
+	if st, body, _ := call(t, f, "POST", "/v1/rooms/"+roomName+"/eject", `{"ids":["`+s1+`"]}`); st != 200 || !bytes.Contains([]byte(body), []byte(s1)) {
+		t.Fatal(st, body)
+	}
+	if _, err := f.Join(roomName, tok); err != nil {
+		t.Fatal("rejoin after plain eject", err)
+	}
+	// ban ends sessions of that user and refuses any rejoin, even with a fresh token
+	if st, _, _ := call(t, f, "POST", "/v1/rooms/"+roomName+"/eject", `{"user_ids":["alias-a-1"],"ban":true}`); st != 200 {
+		t.Fatal(st)
+	}
+	fresh := mint(t, f, roomName, "alias-a-1", now, now+60)
+	if _, err := f.Join(roomName, fresh); !errors.Is(err, ErrBanned) {
+		t.Fatal(err)
+	}
+	if err := f.Leave(s2); err != nil { // the other user was untouched
+		t.Fatal(err)
+	}
+	// invalid / missing
+	for _, c := range [][2]string{{"/v1/rooms/" + roomName + "/eject", "{"}, {"/v1/rooms/" + roomName + "/eject", "{}"}} {
+		if st, _, _ := call(t, f, "POST", c[0], c[1]); st != 400 {
+			t.Fatal(c, st)
+		}
+	}
+	if st, _, _ := call(t, f, "POST", "/v1/rooms/nope/eject", `{"ids":["x"]}`); st != 404 {
+		t.Fatal(st)
+	}
+	// expiry update moves the eject time
+	if st, _, _ := call(t, f, "POST", "/v1/rooms/"+roomName, `{"properties":{"exp":1800007200}}`); st != 200 {
+		t.Fatal(st)
+	}
+	clk.Add(90 * time.Minute)
+	if f.RoomCount() != 1 {
+		t.Fatal("room ejected at the old expiry")
+	}
+	clk.Add(time.Hour)
+	if f.RoomCount() != 0 {
+		t.Fatal("room not ejected at the new expiry")
+	}
+	for _, c := range [][2]string{{"/v1/rooms/nope", `{"properties":{"exp":1800007200}}`}} {
+		if st, _, _ := call(t, f, "POST", c[0], c[1]); st != 404 {
+			t.Fatal(c, st)
+		}
+	}
+	g, _ := newFake()
+	call(t, g, "POST", "/v1/rooms", createBody(roomName, 1800003600, 5, true))
+	for _, b := range []string{"{", `{"properties":{"exp":5}}`} {
+		if st, _, _ := call(t, g, "POST", "/v1/rooms/"+roomName, b); st != 400 {
+			t.Fatal(b, st)
+		}
 	}
 }

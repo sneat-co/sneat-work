@@ -23,7 +23,7 @@ type fixture struct {
 
 func loadFixture(t *testing.T, name string) fixture {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("..", "testdata", name+".json"))
+	b, err := os.ReadFile(filepath.Join("..", "..", "daily4meetingus", "testdata", name+".json"))
 	if err != nil {
 		t.Fatal(err)
 	}

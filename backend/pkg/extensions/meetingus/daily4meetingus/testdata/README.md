@@ -9,40 +9,71 @@ replace these files; until then they pin only what the client sends and the
 fake serves.
 
 Format: `{provisional, name, request{method,path,body}, response{status,body}}`.
-Paths are under the base URL `https://api.fake.test/v1`.
+Paths are under the base URL (`http://127.0.0.1/v1` in tests; production is `https://api.daily.co/v1`).
+Room URLs use the test room host `fake.daily.test` (production: the account's `*.daily.co`).
 
 ## PROVISIONAL assumptions (each is a question for live verification)
 
+Rooms
 1. Create-room body: are `name`, `privacy`, `properties.{exp, max_participants,
-   eject_at_room_exp, enforce_unique_user_ids, enable_recording}` the accepted
-   names, and is a JSON boolean `false` accepted for `enable_recording` (the
-   documented values are strings such as "cloud")?
-2. Does GET room echo `config.enable_recording` as `""` (or `false`) when it was
-   set to false, or omit it? The client fails closed (absent/null/other = recording
-   on, so EnsureRoom reports a profile mismatch).
-3. Does GET room always include `config.exp`, `config.max_participants` and
-   `config.eject_at_room_exp`, and does it omit `enforce_unique_user_ids` when
-   false (the client reads absent as false)?
-4. Is a duplicate room name answered with 400 or 409 (client reads both back)?
-5. Is `max_participants: 12` enforced as connections (a 13th connection refused),
-   and does one `user_id` joined from two devices count as two connections when
-   `enforce_unique_user_ids` is false?
-6. Does `exp` with `eject_at_room_exp: true` eject everyone at the instant, and
-   does an expired room then answer 404 on GET and DELETE?
-7. Meeting token body: are `room_name`, `user_id`, `nbf`, `exp`, `is_owner`,
-   `enable_recording`, `enable_recording_ui`, `start_cloud_recording`,
-   `auto_start_transcription` and `permissions` accepted, and is the token
-   returned as `{"token": ...}`? Is the `user_id` length/charset limit compatible
-   with 1-128 chars of `[A-Za-z0-9_-]`?
-8. Is a token valid only inside `[nbf, exp)` for join, and is omitting
-   `eject_at_token_exp` / `eject_after_elapsed` correct so token expiry does not
-   eject a connected participant?
-9. Is a token minted for a room that does not (yet) exist accepted, and is a token
-   for another room refused at join?
-10. Does `GET /presence` return `{room: [{id, userId, room, joinTime,
-    mtgSessionId}]}` with ISO-8601 `joinTime`, for all rooms, without paging at
-    our scale? Is `GET /rooms/:name/presence` the better call?
-11. Does `DELETE /rooms/:name` answer 200 `{deleted, name}` and 404 when absent?
-12. Is 429 accompanied by an integer-seconds `Retry-After` header?
-13. Do 401 and 403 both mean a bad key? Are there other statuses (408, 5xx) for
-    unknown outcome beyond those handled?
+   eject_at_room_exp, enforce_unique_user_ids, enable_recording,
+   enable_transcription_storage, permissions}` the accepted names, and is a JSON
+   boolean `false` accepted for `enable_recording` (documented values are strings)?
+2. Does GET room echo `config.enable_recording` as `""` (or `false`) when disabled,
+   or omit it? The client fails closed: absent, null or anything else reads as
+   recording ON, so `EnsureRoom` would report a mismatch.
+3. Does GET room always include `exp`, `max_participants` and `eject_at_room_exp`,
+   and omit `enforce_unique_user_ids` when false (read as false)?
+4. When `permissions` is absent from GET room config, are Daily's defaults
+   presence on, send on, receive base on, and NO admin right for participants?
+   The client accepts absent `permissions` but rejects a present object with any
+   admin right (`canAdmin` true or a non-empty array), or presence/send/receive.base
+   not true. Is `canAdmin` a boolean or an array, and is `canReceive` `{base: bool}`?
+5. Is `enable_transcription_storage` echoed (false/absent) on GET room?
+6. Is a duplicate room name answered with 400 or 409 (client reads both back)?
+7. Is the room URL exactly `https://{account}.daily.co/{name}` (host pinned by
+   configuration, no query)?
+8. Does an update (`POST /rooms/:name` with only `properties.exp`) change just the
+   expiry and keep every other property, or must the full property set be sent?
+   Is there an upper bound on `exp`? (We refuse more than 24 h ahead ourselves.)
+9. Does `exp` with `eject_at_room_exp: true` eject everyone at the instant, does an
+   updated `exp` move that instant, and does an expired room answer 404 on GET and
+   DELETE?
+10. Does `DELETE /rooms/:name` answer 200 `{deleted, name}`, and 404 when absent?
+
+Tokens and devices
+11. Meeting token body: are `room_name`, `user_id`, `user_name`, `nbf`, `exp`,
+    `is_owner`, `enable_recording`, `enable_recording_ui`, `start_cloud_recording`,
+    `auto_start_transcription`, `permissions` accepted, and is the reply
+    `{"token": ...}`? What are the `user_id` and `user_name` length/charset limits
+    (we send `{alias}-{slot}`, up to 124 chars of `[A-Za-z0-9_-]`)?
+12. Is a token valid only in `[nbf, exp)` at join, and is omitting
+    `eject_at_token_exp` / `eject_after_elapsed` correct so token expiry does not
+    eject a connected participant? Can a token be reused for reconnects until `exp`?
+13. Is a token minted for a room that does not exist accepted, and is a token for
+    another room refused at join?
+14. DEVICE IDENTITY (fake knob `WithDuplicateUserBehaviour`, default refused): with
+    `enforce_unique_user_ids: true`, what does a SECOND join with the same
+    `user_id` do: is it refused, or does it displace (eject) the earlier session?
+    Does it count against `max_participants` once or twice? The plan's fallback
+    (unique ids off, count presence against leases) applies if neither works.
+15. Is `max_participants: 12` enforced per connection so a 13th is refused?
+
+Presence, eject, ban
+16. Does `GET /rooms/:name/presence` return `{total_count, data: [{id, userId,
+    userName, room, joinTime (ISO-8601), mtgSessionId}]}`? Does it page (the client
+    refuses a page whose `total_count` differs or that exceeds 24 entries), and does
+    `room` appear in each entry? What does it answer for a room that does not exist
+    (the fake answers 404)?
+17. Eject: does `POST /rooms/:name/eject` with `{"ids": [session ids]}` end exactly
+    those sessions and answer `{"ejectedIds": [...]}`? Does a plain eject allow an
+    immediate SDK auto-reconnect?
+18. Ban: does `POST /rooms/:name/eject` with `{"user_ids": [id], "ban": true}` eject
+    the user and refuse every later join of that `user_id`, including with a freshly
+    minted token and including SDK auto-reconnect with the old token? How long does
+    a ban last, and does it survive a room expiry update?
+
+Errors
+19. Is 429 accompanied by an integer-seconds `Retry-After` header?
+20. Do 401 and 403 both mean a bad key? Which statuses besides 408 and 5xx signal an
+    unknown outcome for a mutation?

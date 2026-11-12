@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -71,7 +73,7 @@ func TestErrors(t *testing.T) {
 	if e.Error() != "meetingus provider: rate_limited (op=op status=429)" {
 		t.Fatal(e.Error())
 	}
-	for _, s := range []*Error{ErrNotFound, ErrConflict, ErrRateLimited, ErrUnauthorised, ErrUnavailable, ErrInvalidProfile, ErrInvalidRequest, ErrMismatch} {
+	for _, s := range []*Error{ErrNotFound, ErrConflict, ErrRateLimited, ErrUnauthorised, ErrUnavailable, ErrInvalidProfile, ErrInvalidRequest, ErrMismatch, ErrUnknownOutcome} {
 		if !errors.Is(NewError(s.Kind, "", 0), s) {
 			t.Fatal(s.Kind)
 		}
@@ -81,7 +83,7 @@ func TestErrors(t *testing.T) {
 func TestProfile(t *testing.T) {
 	exp := time.Unix(1800003600, 0)
 	p := GroupProfile(exp)
-	if err := p.Validate(); err != nil || p.MaxConnections != 12 || !p.Private || !p.EjectAtExpiry || p.RecordingEnabled || p.EnforceUniqueUserIDs {
+	if err := p.Validate(); err != nil || p.MaxConnections != 12 || !p.Private || !p.EjectAtExpiry || p.RecordingEnabled || !p.EnforceUniqueUserIDs {
 		t.Fatal(err, p)
 	}
 	bad := []func(*RoomProfile){
@@ -92,7 +94,7 @@ func TestProfile(t *testing.T) {
 		func(p *RoomProfile) { p.ExpiresAt = time.Unix(1800003600, 5) },
 		func(p *RoomProfile) { p.EjectAtExpiry = false },
 		func(p *RoomProfile) { p.RecordingEnabled = true },
-		func(p *RoomProfile) { p.EnforceUniqueUserIDs = true },
+		func(p *RoomProfile) { p.EnforceUniqueUserIDs = false },
 	}
 	for i, f := range bad {
 		q := GroupProfile(exp)
@@ -111,13 +113,15 @@ func TestProfile(t *testing.T) {
 
 func TestTokenRequest(t *testing.T) {
 	nbf := time.Unix(1800000000, 0)
-	ok := TokenRequest{Room: "opaque-room-00000001", Alias: "alias_1", NotBefore: nbf, Expires: nbf.Add(2 * time.Minute)}
+	ok := TokenRequest{Room: "opaque-room-00000001", Alias: "alias_1", Slot: 1, NotBefore: nbf, Expires: nbf.Add(2 * time.Minute)}
 	if err := ok.Validate(); err != nil {
 		t.Fatal(err)
 	}
 	bad := []func(*TokenRequest){
 		func(r *TokenRequest) { r.Room = "short" },
 		func(r *TokenRequest) { r.Alias = "bad alias" },
+		func(r *TokenRequest) { r.Slot = 0 },
+		func(r *TokenRequest) { r.Slot = MaxDeviceSlot + 1 },
 		func(r *TokenRequest) { r.NotBefore = time.Time{} },
 		func(r *TokenRequest) { r.NotBefore = nbf.Add(1) },
 		func(r *TokenRequest) { r.Expires = nbf.Add(time.Minute + 1) },
@@ -133,5 +137,137 @@ func TestTokenRequest(t *testing.T) {
 	}
 	if !ValidRoomName("opaque-room-00000001") || ValidRoomName("../x") || !ValidAlias("a") || ValidAlias("") {
 		t.Fatal("names")
+	}
+}
+
+func TestTokenWindowAndDefaults(t *testing.T) {
+	now := time.Unix(1800000000, 123)
+	r := TokenRequest{Room: "opaque-room-00000001", Alias: "alias", Slot: 2}.WithDefaults(now)
+	if r.NotBefore.Unix() != 1800000000 || r.NotBefore.Nanosecond() != 0 || r.Expires.Sub(r.NotBefore) != DefaultTokenLifetime {
+		t.Fatal(r)
+	}
+	if r.WithDefaults(now.Add(time.Hour)) != r { // explicit values are kept
+		t.Fatal("overwritten")
+	}
+	if r.UserID() != "alias-2" {
+		t.Fatal(r.UserID())
+	}
+	if err := r.ValidateAt(now); err != nil {
+		t.Fatal(err)
+	}
+	mod := func(f func(*TokenRequest)) TokenRequest { x := r; f(&x); return x }
+	bad := []TokenRequest{
+		{}, // fails Validate
+		mod(func(x *TokenRequest) {
+			x.NotBefore = r.NotBefore.Add(6 * time.Second)
+			x.Expires = x.NotBefore.Add(time.Minute)
+		}),
+		mod(func(x *TokenRequest) {
+			x.NotBefore = r.NotBefore.Add(-3 * time.Minute)
+			x.Expires = x.NotBefore.Add(time.Minute)
+		}),
+		mod(func(x *TokenRequest) {
+			x.NotBefore = r.NotBefore.Add(-90 * time.Second)
+			x.Expires = x.NotBefore.Add(time.Minute)
+		}), // already expired
+	}
+	for i, b := range bad {
+		if err := b.ValidateAt(now); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("case %d: %v", i, err)
+		}
+	}
+	// edge: exactly cap+skew ahead is fine
+	edge := mod(func(x *TokenRequest) {
+		x.NotBefore = r.NotBefore.Add(5 * time.Second)
+		x.Expires = x.NotBefore.Add(119 * time.Second)
+	})
+	if err := edge.ValidateAt(now); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestExpiryBound(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	if err := ValidateExpiryAt(now.Add(MaxRoomLifetime), now); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []time.Time{now, now.Add(MaxRoomLifetime + time.Second), now.Add(time.Hour + 1)} {
+		if err := ValidateExpiryAt(e, now); !errors.Is(err, ErrInvalidProfile) {
+			t.Fatal(e, err)
+		}
+	}
+}
+
+func TestUserIDs(t *testing.T) {
+	a, s, ok := SplitUserID(UserID("alias-x", 3))
+	if !ok || a != "alias-x" || s != 3 {
+		t.Fatal(a, s, ok)
+	}
+	for _, bad := range []string{"", "-1", "alias", "alias-0", "alias-33", "alias-x", "bad id-1"} {
+		if _, _, ok := SplitUserID(bad); ok {
+			t.Fatal(bad)
+		}
+	}
+}
+
+func TestGroupRoomNames(t *testing.T) {
+	mentor := regexp.MustCompile(`^[A-Za-z0-9_-]{32}$`)
+	fixed := bytes.NewReader(bytes.Repeat([]byte{0xfb}, 60))
+	l, err := GroupRoomName(ModeLive, fixed)
+	if err != nil || !strings.HasPrefix(l, "grpl-") || len(l) != 45 || l != "grpl-"+strings.Repeat("-", 0)+l[5:] {
+		t.Fatal(l, err)
+	}
+	tn, err := GroupRoomName(ModeTest, fixed)
+	if err != nil || !strings.HasPrefix(tn, "grpt-") || len(tn) != 45 {
+		t.Fatal(tn, err)
+	}
+	for i := 0; i < 200; i++ {
+		mode := ModeLive
+		if i%2 == 1 {
+			mode = ModeTest
+		}
+		n, err := NewGroupRoomName(mode)
+		if err != nil || !ValidRoomName(n) || mentor.MatchString(n) || len(n) != 45 {
+			t.Fatal(n, err)
+		}
+		if m, ok := ParseGroupRoomName(n); !ok || m != mode {
+			t.Fatal(n, m, ok)
+		}
+	}
+	// a 32-char mentorship name is never a group name, and vice versa
+	if _, ok := ParseGroupRoomName(strings.Repeat("a", 32)); ok {
+		t.Fatal("mentor name parsed as group")
+	}
+	if _, ok := ParseGroupRoomName("grpx-" + strings.Repeat("a", 40)); ok {
+		t.Fatal("bad prefix")
+	}
+	if _, ok := ParseGroupRoomName("grpl-" + strings.Repeat("a", 39)); ok {
+		t.Fatal("short")
+	}
+	if _, err := GroupRoomName("other", fixed); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatal(err)
+	}
+	if _, err := GroupRoomName(ModeLive, io.LimitReader(fixed, 3)); !errors.Is(err, ErrUnavailable) {
+		t.Fatal(err)
+	}
+}
+
+func TestOutcomeHelpers(t *testing.T) {
+	if KindOf(errors.New("x")) != "" || StatusOf(errors.New("x")) != 0 {
+		t.Fatal("foreign")
+	}
+	e := fmt.Errorf("w: %w", NewError(KindUnknownOutcome, "op", 503))
+	if KindOf(e) != KindUnknownOutcome || StatusOf(e) != 503 || !UnknownOutcome(e) || DefinitelyNotApplied(e) {
+		t.Fatal("unknown")
+	}
+	for _, k := range []Kind{KindNotFound, KindConflict, KindRateLimited, KindUnauthorised, KindInvalidProfile, KindInvalidRequest} {
+		if !DefinitelyNotApplied(NewError(k, "", 0)) || UnknownOutcome(NewError(k, "", 0)) {
+			t.Fatal(k)
+		}
+	}
+	for _, k := range []Kind{KindMismatch, KindUnavailable} {
+		if DefinitelyNotApplied(NewError(k, "", 0)) {
+			t.Fatal(k)
+		}
 	}
 }

@@ -1,6 +1,7 @@
 // Package dailyfake is an in-process fake of the Daily REST endpoints used by
-// daily4meetingus (rooms, meeting tokens, presence). It is TEST-ONLY: a guard
-// test fails if any non-test package outside this one imports it. Everything
+// daily4meetingus (rooms, meeting tokens, presence, eject/ban, expiry update). It
+// lives under meetingus/internal so the compiler stops other modules importing
+// it; a guard test also fails if any non-test package imports it. Everything
 // is driven by an injected clock, and no network is ever used.
 //
 // Shapes are PROVISIONAL (see ../testdata/README.md).
@@ -13,7 +14,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,6 +30,7 @@ var (
 	ErrRoomNotFound     = errors.New("dailyfake: room not found or expired")
 	ErrRoomFull         = errors.New("dailyfake: room is full")
 	ErrDuplicateUser    = errors.New("dailyfake: duplicate user id")
+	ErrBanned           = errors.New("dailyfake: user id is banned from the room")
 	ErrNoSession        = errors.New("dailyfake: unknown session")
 	errResponseLost     = errors.New("dailyfake: response lost")
 )
@@ -60,17 +62,20 @@ type room struct {
 	eject     bool
 	unique    bool
 	recording json.RawMessage
+	transcr   json.RawMessage
+	perms     json.RawMessage
+	banned    map[string]bool
 	sessions  []*session
 }
 
 type session struct {
-	id, user, room, meeting string
-	joined                  time.Time
+	id, user, name, room, meeting string
+	joined                        time.Time
 }
 
 type claims struct {
-	room, user string
-	nbf, exp   int64
+	room, user, name string
+	nbf, exp         int64
 }
 
 // Fake is the fake Daily service and an http.RoundTripper.
@@ -80,6 +85,7 @@ type Fake struct {
 	apiKey    string
 	domain    string
 	dupStatus int
+	dupUser   DuplicateBehaviour
 	rooms     map[string]*room
 	tokens    map[string]claims
 	faults    []faultRule
@@ -96,6 +102,19 @@ func WithAPIKey(k string) Option { return func(f *Fake) { f.apiKey = k } }
 // WithDuplicateStatus sets the status for a duplicate room name (default 400,
 // which real Daily is PROVISIONALLY believed to use; 409 is the alternative).
 func WithDuplicateStatus(s int) Option { return func(f *Fake) { f.dupStatus = s } }
+
+// DuplicateBehaviour is what a second join with an already-connected provider
+// user id does while enforce_unique_user_ids is on. Real Daily behaviour is
+// PROVISIONAL (README question), so both are modelled.
+type DuplicateBehaviour int
+
+const (
+	DuplicateRefused   DuplicateBehaviour = iota // the second join is refused (default)
+	DuplicateDisplaces                           // the earlier session is ejected, the new one joins
+)
+
+// WithDuplicateUserBehaviour sets the unique-user-id behaviour.
+func WithDuplicateUserBehaviour(b DuplicateBehaviour) Option { return func(f *Fake) { f.dupUser = b } }
 
 // New builds a Fake driven by now.
 func New(now func() time.Time, opts ...Option) *Fake {
@@ -152,16 +171,26 @@ func (f *Fake) Join(roomName, token string) (string, error) {
 	if !ok {
 		return "", ErrRoomNotFound
 	}
-	for _, s := range r.sessions {
-		if r.unique && s.user == c.user {
-			return "", ErrDuplicateUser
+	if r.banned[c.user] {
+		return "", ErrBanned
+	}
+	if r.unique {
+		for i, s := range r.sessions {
+			if s.user != c.user {
+				continue
+			}
+			if f.dupUser == DuplicateRefused {
+				return "", ErrDuplicateUser
+			}
+			r.sessions = append(r.sessions[:i], r.sessions[i+1:]...)
+			break
 		}
 	}
 	if len(r.sessions) >= r.max {
 		return "", ErrRoomFull
 	}
 	f.sesSeq++
-	s := &session{id: "fake-session-" + strconv.Itoa(f.sesSeq), user: c.user, room: roomName,
+	s := &session{id: "fake-session-" + strconv.Itoa(f.sesSeq), user: c.user, name: c.name, room: roomName,
 		meeting: "fake-meeting-1", joined: f.now()}
 	r.sessions = append(r.sessions, s)
 	return s.id, nil
@@ -237,9 +266,9 @@ func (f *Fake) RoundTrip(req *http.Request) (*http.Response, error) {
 		if fault != nil && fault.Status != 0 {
 			status, out = apiError(fault.Status, "injected after apply")
 		}
-		if fault != nil && fault.Body != "" {
-			out = []byte(fault.Body)
-		}
+	}
+	if fault != nil && fault.Body != "" {
+		out = []byte(fault.Body)
 	}
 	f.mu.Unlock()
 	if fault != nil && fault.RetryAfter > 0 {
@@ -257,17 +286,23 @@ func (f *Fake) handle(method, path, auth string, in []byte) (int, []byte) {
 	}
 	f.purge()
 	rest, ok := strings.CutPrefix(path, "/v1/")
+	parts := strings.Split(rest, "/")
 	switch {
-	case ok && method == http.MethodPost && rest == "rooms":
+	case !ok:
+	case method == http.MethodPost && rest == "rooms":
 		return f.createRoom(in)
-	case ok && method == http.MethodGet && strings.HasPrefix(rest, "rooms/"):
-		return f.getRoom(strings.TrimPrefix(rest, "rooms/"))
-	case ok && method == http.MethodDelete && strings.HasPrefix(rest, "rooms/"):
-		return f.deleteRoom(strings.TrimPrefix(rest, "rooms/"))
-	case ok && method == http.MethodPost && rest == "meeting-tokens":
+	case method == http.MethodGet && len(parts) == 2 && parts[0] == "rooms":
+		return f.getRoom(parts[1])
+	case method == http.MethodPost && len(parts) == 2 && parts[0] == "rooms":
+		return f.updateRoom(parts[1], in)
+	case method == http.MethodDelete && len(parts) == 2 && parts[0] == "rooms":
+		return f.deleteRoom(parts[1])
+	case method == http.MethodGet && len(parts) == 3 && parts[0] == "rooms" && parts[2] == "presence":
+		return f.presence(parts[1])
+	case method == http.MethodPost && len(parts) == 3 && parts[0] == "rooms" && parts[2] == "eject":
+		return f.eject(parts[1], in)
+	case method == http.MethodPost && rest == "meeting-tokens":
 		return f.mintToken(in)
-	case ok && method == http.MethodGet && rest == "presence":
-		return f.presence()
 	}
 	return apiError(http.StatusNotFound, "no such route")
 }
@@ -278,6 +313,8 @@ type roomConfigJSON struct {
 	Eject     bool            `json:"eject_at_room_exp"`
 	Unique    bool            `json:"enforce_unique_user_ids"`
 	Recording json.RawMessage `json:"enable_recording,omitempty"`
+	Transcr   json.RawMessage `json:"enable_transcription_storage,omitempty"`
+	Perms     json.RawMessage `json:"permissions,omitempty"`
 }
 
 type roomJSON struct {
@@ -288,7 +325,7 @@ type roomJSON struct {
 }
 
 func (f *Fake) roomJSON(r *room) roomJSON {
-	cfg := roomConfigJSON{Exp: r.exp, Max: r.max, Eject: r.eject, Unique: r.unique, Recording: r.recording}
+	cfg := roomConfigJSON{Exp: r.exp, Max: r.max, Eject: r.eject, Unique: r.unique, Recording: r.recording, Transcr: r.transcr, Perms: r.perms}
 	return roomJSON{Name: r.name, Privacy: r.privacy, URL: "https://" + f.domain + "/" + r.name, Config: cfg}
 }
 
@@ -302,6 +339,8 @@ func (f *Fake) createRoom(in []byte) (int, []byte) {
 			Eject     bool            `json:"eject_at_room_exp"`
 			Unique    bool            `json:"enforce_unique_user_ids"`
 			Recording json.RawMessage `json:"enable_recording"`
+			Transcr   json.RawMessage `json:"enable_transcription_storage"`
+			Perms     json.RawMessage `json:"permissions"`
 		} `json:"properties"`
 	}
 	if json.Unmarshal(in, &req) != nil || req.Name == "" || req.Properties.Exp <= f.now().Unix() {
@@ -322,7 +361,8 @@ func (f *Fake) createRoom(in []byte) (int, []byte) {
 		rec = json.RawMessage(`""`)
 	}
 	r := &room{name: req.Name, privacy: req.Privacy, exp: req.Properties.Exp, max: req.Properties.Max,
-		eject: req.Properties.Eject, unique: req.Properties.Unique, recording: rec}
+		eject: req.Properties.Eject, unique: req.Properties.Unique, recording: rec,
+		transcr: req.Properties.Transcr, perms: req.Properties.Perms, banned: map[string]bool{}}
 	f.rooms[r.name] = r
 	return reply(http.StatusOK, f.roomJSON(r))
 }
@@ -343,43 +383,113 @@ func (f *Fake) deleteRoom(name string) (int, []byte) {
 	return reply(http.StatusOK, map[string]any{"deleted": true, "name": name})
 }
 
+// on reports whether a JSON right/flag is switched on (anything but absent/false/""/null/[]).
+func on(raw json.RawMessage) bool {
+	switch string(bytes.TrimSpace(raw)) {
+	case "", "null", "false", `""`, "[]":
+		return false
+	}
+	return true
+}
+
 func (f *Fake) mintToken(in []byte) (int, []byte) {
 	var req struct {
 		Properties struct {
-			Room  string `json:"room_name"`
-			User  string `json:"user_id"`
-			Nbf   int64  `json:"nbf"`
-			Exp   int64  `json:"exp"`
-			Owner bool   `json:"is_owner"`
+			Room        string          `json:"room_name"`
+			User        string          `json:"user_id"`
+			Name        string          `json:"user_name"`
+			Nbf         int64           `json:"nbf"`
+			Exp         int64           `json:"exp"`
+			Owner       json.RawMessage `json:"is_owner"`
+			Recording   json.RawMessage `json:"enable_recording"`
+			RecordingUI json.RawMessage `json:"enable_recording_ui"`
+			StartCloud  json.RawMessage `json:"start_cloud_recording"`
+			Transcribe  json.RawMessage `json:"auto_start_transcription"`
+			Permissions struct {
+				Admin json.RawMessage `json:"canAdmin"`
+			} `json:"permissions"`
 		} `json:"properties"`
 	}
-	if json.Unmarshal(in, &req) != nil || req.Properties.Room == "" || req.Properties.Exp == 0 {
+	pr := &req.Properties
+	if json.Unmarshal(in, &req) != nil || pr.Room == "" || pr.Exp == 0 {
 		return apiError(http.StatusBadRequest, "invalid token request")
+	}
+	for _, right := range []json.RawMessage{pr.Owner, pr.Recording, pr.RecordingUI, pr.StartCloud, pr.Transcribe, pr.Permissions.Admin} {
+		if on(right) {
+			return apiError(http.StatusBadRequest, "owner, recording and admin rights are refused")
+		}
 	}
 	f.tokSeq++
 	tok := "fake-token-" + strconv.Itoa(f.tokSeq)
-	f.tokens[tok] = claims{room: req.Properties.Room, user: req.Properties.User, nbf: req.Properties.Nbf, exp: req.Properties.Exp}
+	f.tokens[tok] = claims{room: pr.Room, user: pr.User, name: pr.Name, nbf: pr.Nbf, exp: pr.Exp}
 	return reply(http.StatusOK, map[string]string{"token": tok})
 }
 
-func (f *Fake) presence() (int, []byte) {
-	type entry struct {
-		ID      string `json:"id"`
-		UserID  string `json:"userId"`
-		Room    string `json:"room"`
-		Join    string `json:"joinTime"`
-		Meeting string `json:"mtgSessionId"`
+func (f *Fake) updateRoom(name string, in []byte) (int, []byte) {
+	r, ok := f.rooms[name]
+	if !ok {
+		return apiError(http.StatusNotFound, "room not found")
 	}
-	out := map[string][]entry{}
-	names := make([]string, 0, len(f.rooms))
-	for n := range f.rooms {
-		names = append(names, n)
+	var req struct {
+		Properties struct {
+			Exp int64 `json:"exp"`
+		} `json:"properties"`
 	}
-	sort.Strings(names)
-	for _, n := range names {
-		for _, s := range f.rooms[n].sessions {
-			out[n] = append(out[n], entry{s.id, s.user, n, s.joined.UTC().Format("2006-01-02T15:04:05.000Z"), s.meeting})
+	if json.Unmarshal(in, &req) != nil || req.Properties.Exp <= f.now().Unix() {
+		return apiError(http.StatusBadRequest, "invalid room update")
+	}
+	r.exp = req.Properties.Exp
+	return reply(http.StatusOK, f.roomJSON(r))
+}
+
+// eject handles {"ids":[session ids]} and {"user_ids":[...],"ban":bool}.
+func (f *Fake) eject(name string, in []byte) (int, []byte) {
+	r, ok := f.rooms[name]
+	if !ok {
+		return apiError(http.StatusNotFound, "room not found")
+	}
+	var req struct {
+		IDs     []string `json:"ids"`
+		UserIDs []string `json:"user_ids"`
+		Ban     bool     `json:"ban"`
+	}
+	if json.Unmarshal(in, &req) != nil || len(req.IDs)+len(req.UserIDs) == 0 {
+		return apiError(http.StatusBadRequest, "invalid eject request")
+	}
+	ejected := []string{}
+	kept := r.sessions[:0]
+	for _, s := range r.sessions {
+		if slices.Contains(req.IDs, s.id) || slices.Contains(req.UserIDs, s.user) {
+			ejected = append(ejected, s.id)
+			continue
+		}
+		kept = append(kept, s)
+	}
+	r.sessions = kept
+	if req.Ban {
+		for _, u := range req.UserIDs {
+			r.banned[u] = true
 		}
 	}
-	return reply(http.StatusOK, out)
+	return reply(http.StatusOK, map[string]any{"ejectedIds": ejected})
+}
+
+func (f *Fake) presence(name string) (int, []byte) {
+	r, ok := f.rooms[name]
+	if !ok {
+		return apiError(http.StatusNotFound, "room not found")
+	}
+	type entry struct {
+		ID       string `json:"id"`
+		UserID   string `json:"userId"`
+		UserName string `json:"userName"`
+		Room     string `json:"room"`
+		Join     string `json:"joinTime"`
+		Meeting  string `json:"mtgSessionId"`
+	}
+	data := make([]entry, 0, len(r.sessions))
+	for _, s := range r.sessions {
+		data = append(data, entry{s.id, s.user, s.name, name, s.joined.UTC().Format("2006-01-02T15:04:05.000Z"), s.meeting})
+	}
+	return reply(http.StatusOK, map[string]any{"total_count": len(data), "data": data})
 }

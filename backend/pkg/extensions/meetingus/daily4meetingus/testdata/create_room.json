@@ -1,10 +1,52 @@
 {
   "provisional": true,
   "name": "create_room",
-  "request": {"method": "POST", "path": "/v1/rooms", "body": {
-    "name": "opaque-room-00000001", "privacy": "private",
-    "properties": {"exp": 1800003600, "max_participants": 12, "eject_at_room_exp": true, "enforce_unique_user_ids": false, "enable_recording": false}}},
-  "response": {"status": 200, "body": {
-    "name": "opaque-room-00000001", "privacy": "private", "url": "https://fake.daily.test/opaque-room-00000001",
-    "config": {"exp": 1800003600, "max_participants": 12, "eject_at_room_exp": true, "enforce_unique_user_ids": false, "enable_recording": ""}}}
+  "request": {
+    "method": "POST",
+    "path": "/v1/rooms",
+    "body": {
+      "name": "opaque-room-00000001",
+      "privacy": "private",
+      "properties": {
+        "exp": 1800003600,
+        "max_participants": 12,
+        "eject_at_room_exp": true,
+        "enforce_unique_user_ids": true,
+        "enable_recording": false,
+        "enable_transcription_storage": false,
+        "permissions": {
+          "hasPresence": true,
+          "canSend": true,
+          "canReceive": {
+            "base": true
+          },
+          "canAdmin": false
+        }
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "name": "opaque-room-00000001",
+      "privacy": "private",
+      "url": "https://fake.daily.test/opaque-room-00000001",
+      "config": {
+        "exp": 1800003600,
+        "max_participants": 12,
+        "eject_at_room_exp": true,
+        "enforce_unique_user_ids": true,
+        "enable_recording": "",
+        "enable_transcription_storage": false,
+        "permissions": {
+          "hasPresence": true,
+          "canSend": true,
+          "canReceive": {
+            "base": true
+          },
+          "canAdmin": false
+        }
+      }
+    }
+  }
 }

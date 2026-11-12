@@ -1,0 +1,21 @@
+{
+  "provisional": true,
+  "name": "eject",
+  "request": {
+    "method": "POST",
+    "path": "/v1/rooms/opaque-room-00000001/eject",
+    "body": {
+      "ids": [
+        "fake-session-1"
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "ejectedIds": [
+        "fake-session-1"
+      ]
+    }
+  }
+}
