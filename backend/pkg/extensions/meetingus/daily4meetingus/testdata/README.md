@@ -1,0 +1,99 @@
+# Provider fixtures (PROVISIONAL)
+
+No Daily account existed when these were written. Every fixture is marked
+`"provisional": true`: it was built from the frozen `daily4commitius` seed code
+and its tests plus Daily's public documentation as remembered, NOT captured
+from the live API. Secrets are stripped (the key is never in a fixture; the token
+is the fake's `fake-token-1`). Real captures from the live verification task
+replace these files; until then they pin only what the client sends and the
+fake serves.
+
+Format: `{provisional, name, request{method,path,body}, response{status,body}}`.
+Paths are under the base URL (`http://127.0.0.1/v1` in tests; production is `https://api.daily.co/v1`).
+Room URLs use the test room host `fake.daily.test` (production: the account's `*.daily.co`).
+
+## PROVISIONAL assumptions (each is a question for live verification)
+
+Rooms
+1. Create-room body: are `name`, `privacy`, `properties.{exp, max_participants,
+   eject_at_room_exp, enforce_unique_user_ids, enable_recording,
+   enable_transcription_storage, permissions}` the accepted names, and is a JSON
+   boolean `false` accepted for `enable_recording` (documented values are strings)?
+2. Does GET room echo `config.enable_recording` as `""` (or `false`) when disabled,
+   or omit it? The client fails closed: absent, null or anything else reads as
+   recording ON, so `EnsureRoom` would report a mismatch.
+3. Does GET room always include `exp`, `max_participants` and `eject_at_room_exp`,
+   and omit `enforce_unique_user_ids` when false (read as false)?
+4. When `permissions` is absent from GET room config, are Daily's defaults
+   presence on, send on, receive base on, and NO admin right for participants?
+   The client accepts absent `permissions` but rejects a present object with any
+   admin right (`canAdmin` true or a non-empty array), or presence/send/receive.base
+   not true. Is `canAdmin` a boolean or an array, and is `canReceive` `{base: bool}`?
+5. Is `enable_transcription_storage` echoed (false/absent) on GET room?
+6. Is a duplicate room name answered with 400 or 409 (client reads both back)?
+7. Is the room URL exactly `https://{account}.daily.co/{name}` (host pinned by
+   configuration, no query)?
+8. Does an update (`POST /rooms/:name` with only `properties.exp`) change just the
+   expiry and keep every other property, or must the full property set be sent?
+   Is there an upper bound on `exp`? (We refuse more than 24 h ahead ourselves.)
+9. Does `exp` with `eject_at_room_exp: true` eject everyone at the instant, does an
+   updated `exp` move that instant, and does an expired room disappear (404 on GET
+   and DELETE) or PERSIST (fake knob `WithExpiredRoomsRetained`)? If it persists,
+   does a `POST /rooms/:name` with a new `exp` reopen it? The client reads the room
+   before extending and refuses an expired one either way, but the answer decides
+   whether a closed epoch can ever be resurrected by anything else.
+10. Does `DELETE /rooms/:name` answer 200 `{deleted, name}`, and 404 when absent?
+
+Tokens and devices
+11. Meeting token body: are `room_name`, `user_id`, `nbf`, `exp`,
+    `is_owner`, `enable_recording`, `enable_recording_ui`, `start_cloud_recording`,
+    `auto_start_transcription`, `permissions` accepted, and is the reply
+    `{"token": ...}`? We send NO `user_name` (the app labels tiles from its own
+    roster keyed by alias): is a token without a display name accepted, and what
+    does Daily show for such a participant? What is the `user_id` length/charset
+    limit? We send `{alias}-{slot}` = 32 + 1 + up to 2 = 35 chars of `[A-Za-z0-9_-]`
+    and pin `MaxProviderUserIDLen = 36` (PROVISIONAL guess).
+    Does a token with `hasPresence:false` hide the participant from presence (the
+    client never asks for it; the fake refuses it)?
+12. Is a token valid only in `[nbf, exp)` at join, and is omitting
+    `eject_at_token_exp` / `eject_after_elapsed` correct so token expiry does not
+    eject a connected participant? Can a token be reused for reconnects until `exp`?
+13. Is a token minted for a room that does not exist accepted, and is a token for
+    another room refused at join?
+14. DEVICE IDENTITY (fake knob `WithDuplicateUserBehaviour`, default refused): with
+    `enforce_unique_user_ids: true`, what does a SECOND join with the same
+    `user_id` do: is it refused, or does it displace (eject) the earlier session?
+    Does it count against `max_participants` once or twice? The plan's fallback
+    (unique ids off, count presence against leases) applies if neither works.
+15. Is `max_participants: 12` enforced per connection so a 13th is refused?
+
+Presence, eject, ban
+16. Does `GET /rooms/:name/presence` return `{total_count, data: [{id, userId,
+    userName, room, joinTime (ISO-8601), mtgSessionId}]}`? Does it page (the client
+    refuses a page whose `total_count` differs or that exceeds 24 entries), and does
+    `room` appear in each entry? What does it answer for a room that does not exist
+    (the fake answers 404)?
+17. Eject: does `POST /rooms/:name/eject` with `{"ids": [session ids]}` end exactly
+    those sessions and answer `{"ejectedIds": [...]}`? Does a plain eject allow an
+    immediate SDK auto-reconnect?
+18. Ban: does `POST /rooms/:name/eject` with `{"user_ids": [id], "ban": true}` eject
+    the user and refuse every later join of that `user_id`, including with a freshly
+    minted token and including SDK auto-reconnect with the old token? How long does
+    a ban last, and does it survive a room expiry update?
+
+Errors
+19. Is 429 accompanied by an integer-seconds `Retry-After` header?
+20. Do 401 and 403 both mean a bad key? Which statuses besides 408 and 5xx signal an
+    unknown outcome for a mutation?
+
+Hard-wired choices to confirm (not questions of shape)
+21. Room names `grpl-`/`grpt-` + 40 base64url chars (45) are accepted by Daily
+    (the seed's mentorship names are 32 chars). One client per mode only touches
+    names of its own mode.
+22. Does the recording lifecycle (start, stop, in-flight states, failed stop) have an
+    observable provider state separate from `enable_recording` room config? The fake
+    keeps an explicit recording state machine (off, starting, recording, stopping,
+    unknown) that is never reflected in room config, presence or tokens; the port
+    has no recording method yet.
+23. `BanAlias` bans slots 1..99 in three requests of 33 `user_ids` each: is that
+    batch size accepted, and is a ban idempotent?
