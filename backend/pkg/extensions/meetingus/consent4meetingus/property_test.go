@@ -47,7 +47,7 @@ func TestProperties(t *testing.T) {
 	hashes := []string{"h1", "h2", "h3"}
 	users := []c.UserID{"a", "b", "c", "d", "e"}
 	r := rand.New(rand.NewSource(20261112))
-	consentedSomewhere := 0
+	consentedSomewhere, blockedChecks := 0, 0
 	for iter := 0; iter < 3000; iter++ {
 		per := map[c.UserID][]c.Event{}
 		for _, u := range users {
@@ -106,6 +106,28 @@ func TestProperties(t *testing.T) {
 			}
 		}
 
+		// 4. Appending a series "yes" never turns a call-level
+		// refusal/withdrawal for occ into consent for occ.
+		for _, u := range users {
+			if !callLevelBlock(per[u], occ) {
+				continue
+			}
+			blockedChecks++
+			for _, h := range hashes {
+				cmd := c.Command{ID: "series-yes-final", Type: c.CmdAnswer, User: u, Scope: c.Scope{Kind: c.ScopeSeries}, Answer: c.AnswerYes, Disclosure: disc(h), At: at(60), Cause: userCause(u)}
+				evs := append([]c.Event{}, per[u]...)
+				evs = append(evs, ev(len(evs)+1, c.EventAsked, c.Scope{Kind: c.ScopeSeries, Occurrence: occ}, "", disc(h), 55))
+				evs[len(evs)-1].User, evs[len(evs)-1].CommandID = u, "ask-final"
+				out, err := c.Apply(evs, cmd)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if d := c.Effective(append(evs, out...), occ, disc(h), now); d.Consented {
+					t.Fatalf("series yes revived call-level block: %+v", d)
+				}
+			}
+		}
+
 		// 3. A changed disclosure hash invalidates all earlier consents.
 		changed := disc("changed-hash")
 		for _, u := range users {
@@ -117,7 +139,28 @@ func TestProperties(t *testing.T) {
 			t.Fatal("recording allowed under changed disclosure")
 		}
 	}
+	if blockedChecks == 0 {
+		t.Fatal("no call-level block generated; property 4 is vacuous")
+	}
 	if consentedSomewhere == 0 {
 		t.Fatal("generator never produced an allowed recording; property tests are vacuous")
 	}
+}
+
+// callLevelBlock reports whether the latest call-level event for occ in the
+// stream is a refusal or withdrawal for that call and no later call yes exists.
+func callLevelBlock(evs []c.Event, occ c.OccurrenceID) bool {
+	blocked := false
+	for _, e := range evs {
+		if e.Scope.Kind != c.ScopeCall || e.Scope.Occurrence != occ {
+			continue
+		}
+		switch {
+		case e.Type == c.EventWithdrawn, e.Type == c.EventAnswered && e.Answer == c.AnswerNo:
+			blocked = true
+		case e.Type == c.EventAnswered && e.Answer == c.AnswerYes:
+			blocked = false
+		}
+	}
+	return blocked
 }

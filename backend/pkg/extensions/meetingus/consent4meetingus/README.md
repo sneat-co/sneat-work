@@ -21,7 +21,7 @@ decisions of 2026-11-12 (FD).
 | Answer scopes: series ("all calls of this group"), one named call, or none. A series prompt offers all calls / only that call (yes) / no; a single-call prompt offers yes/no. | REQ:consent-and-control; AC:consent-scopes | `Scope`, `checkAnswer` (`ErrScopeNotOffered`) |
 | Choosing a specific call names it and creates no series consent; answering for another occurrence than the one asked is refused. | REQ "does not create series consent" | `ErrOccurrenceMismatch` |
 | No answer = no. | REQ | `ReasonNoAnswer` |
-| A "no" for a specific call overrides an earlier series "yes" for that call. | REQ "later explicit call refusal/withdrawal overrides earlier series permission" | `Effective` (latest applicable event wins) |
+| A "no" for a specific call overrides an earlier series "yes" for that call. | REQ "later explicit call refusal/withdrawal overrides earlier series permission" | `Effective` (call-level refusal/withdrawal always wins over series consent) |
 | Withdrawal is always allowed (no ask or prior consent needed), immediate, recorded; recording cannot restart until everyone has agreed again. | REQ; AC:consent-race | `Apply` (`CmdWithdraw`), `ReasonWithdrawn`; a withdrawn user blocks `MayRecord` until a later answer |
 | Consent is tied to a disclosure (who can watch, missed-member setting and who set it, both grant routes, 30-day deletion); version + hash; a consent under an older hash does not count once the disclosure changes, and a later revert to the old hash does not revive it. | REQ "audience disclosures not covered by consent require fresh consent"; plan C5 | `Disclosure`, `HashDisclosure`, `EventSuperseded`, `ReasonStaleDisclosure` |
 | One-to-one is a distinct kind with its own disclosure variant (no missed-member sharing, no setting actor, no grant routes). | FD "Except one-to-one calls"; REQ "One-to-one omits all group-sharing routes" | `KindOneToOne`, `DisclosureFields.Validate` |
@@ -50,10 +50,12 @@ with different content is `ErrCommandIDReused`. `Submit` = load + `Apply` +
 
 ## Decisions on ambiguities
 
-1. **Latest applicable event wins.** A series answer/withdrawal applies to
-   every occurrence, a call answer/withdrawal only to its own call. So a call
-   "no" then a later series "yes" gives consent (the person re-agreed to all
-   calls); the reverse gives refusal.
+1. **A call-level refusal or withdrawal always overrides series consent for
+   that call, regardless of order** (coordinator ruling 2026-11-12; founder:
+   "a call refusal overrides series consent", when in doubt no recording). A
+   later series "yes" never revives it; only a later explicit "yes" for the
+   same call does. Otherwise the most recent applicable event wins (a series
+   answer/withdrawal applies to every occurrence, a call one only to its call).
 2. **Series withdrawal revokes every earlier grant** of that user (series and
    single-call yeses). A call withdrawal revokes only that call (including
    series permission for it); the series "yes" still holds for other calls.

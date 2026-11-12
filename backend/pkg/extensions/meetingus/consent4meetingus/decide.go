@@ -18,23 +18,31 @@ func (f fold) consented() bool {
 }
 
 // Effective derives one user's consent for one occurrence from their events
-// (ordered by Seq) as of instant at; events after at are ignored. The most
-// recent event applicable to the occurrence wins: a series answer or
-// withdrawal applies to every occurrence, a call answer or withdrawal only
-// to the call it names. A "yes" only counts under the current disclosure
-// (same hash and kind) and only if no superseded event has invalidated it.
+// (ordered by Seq) as of instant at; events after at are ignored.
+//
+// A series answer or withdrawal applies to every occurrence, a call answer or
+// withdrawal only to the call it names. A refusal or withdrawal for this very
+// call ALWAYS overrides series consent for it, whatever the order: a later
+// series "yes" never revives it; only a later explicit "yes" for the same
+// call does. Otherwise the most recent applicable event wins. A "yes" only
+// counts under the current disclosure (same hash and kind) and only if no
+// superseded event has invalidated it.
 func Effective(events []Event, occurrence OccurrenceID, current Disclosure, at time.Time) Decision {
 	cur := fold{reason: ReasonNoAnswer}
+	var blocked *fold // call-level refusal/withdrawal for this occurrence
 	for _, e := range events {
 		if e.At.After(at) {
 			continue
 		}
 		switch e.Type {
 		case EventAnswered:
-			cur = answered(cur, e, occurrence)
+			cur, blocked = answered(cur, blocked, e, occurrence)
 		case EventWithdrawn:
-			if e.Scope.Kind == ScopeSeries || e.Scope.Occurrence == occurrence {
-				cur = fold{reason: ReasonWithdrawn, seq: e.Seq}
+			f := fold{reason: ReasonWithdrawn, seq: e.Seq}
+			if e.Scope.Kind == ScopeSeries {
+				cur = f
+			} else if e.Scope.Occurrence == occurrence {
+				cur, blocked = f, &f
 			}
 		case EventSuperseded:
 			if cur.consented() && (cur.hash != e.Disclosure.Hash || cur.kind != e.Disclosure.Kind) {
@@ -42,32 +50,36 @@ func Effective(events []Event, occurrence OccurrenceID, current Disclosure, at t
 			}
 		}
 	}
+	if blocked != nil {
+		return Decision{Reason: blocked.reason, Seq: blocked.seq}
+	}
 	if cur.consented() && (cur.stale || current.Hash == "" || cur.hash != current.Hash || cur.kind != current.Kind) {
 		return Decision{Reason: ReasonStaleDisclosure, Seq: cur.seq}
 	}
 	return Decision{Consented: cur.consented(), Reason: cur.reason, Seq: cur.seq}
 }
 
-func answered(cur fold, e Event, occurrence OccurrenceID) fold {
+func answered(cur fold, blocked *fold, e Event, occurrence OccurrenceID) (fold, *fold) {
 	yes := e.Answer == AnswerYes
 	switch e.Scope.Kind {
 	case ScopeSeries:
 		if yes {
-			return fold{reason: ReasonConsentedSeries, hash: e.Disclosure.Hash, kind: e.Disclosure.Kind, seq: e.Seq}
+			return fold{reason: ReasonConsentedSeries, hash: e.Disclosure.Hash, kind: e.Disclosure.Kind, seq: e.Seq}, blocked
 		}
-		return fold{reason: ReasonRefusedSeries, seq: e.Seq}
+		return fold{reason: ReasonRefusedSeries, seq: e.Seq}, blocked
 	case ScopeNone:
-		return fold{reason: ReasonRefusedSeries, seq: e.Seq}
+		return fold{reason: ReasonRefusedSeries, seq: e.Seq}, blocked
 	case ScopeCall:
 		if e.Scope.Occurrence != occurrence {
-			return cur
+			return cur, blocked
 		}
 		if yes {
-			return fold{reason: ReasonConsentedCall, hash: e.Disclosure.Hash, kind: e.Disclosure.Kind, seq: e.Seq}
+			return fold{reason: ReasonConsentedCall, hash: e.Disclosure.Hash, kind: e.Disclosure.Kind, seq: e.Seq}, nil
 		}
-		return fold{reason: ReasonRefusedCall, seq: e.Seq}
+		f := fold{reason: ReasonRefusedCall, seq: e.Seq}
+		return f, &f
 	}
-	return cur
+	return cur, blocked
 }
 
 // MayRecord reports whether recording is allowed: every user of population
