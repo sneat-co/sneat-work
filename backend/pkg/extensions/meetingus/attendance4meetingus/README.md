@@ -43,11 +43,15 @@ are exported.
 
 * Shared evidence type: `Interval` is `meetingtime4meetingus.Interval` (provider `Start`,
   `End`, optional received times). Only provider times matter here.
-* **Early end follows D-155 option (a)**, like the agenda (ruling, pending founder
-  confirmation): connected-at-end is computed at the instant the agenda reports as
-  `ApprovedAt`; `Unanimous` means everyone connected at that instant approved. The
-  cross-package vectors in `meetingtime4meetingus/testdata/early-end-cross.json` prove the
-  two packages agree on the same inputs.
+* **Early end follows D-155 option (a) with Grace**, like the agenda (ruling 2026-11-13,
+  pending founder confirmation): `EarlyEnd.At` is the instant the agenda reports as
+  `ApprovedAt` (not the later `EffectiveAt`). `ConnectedAtEnd` are the voters at `At`:
+  connected at `At` or gone for less than `EarlyEnd.Grace` (default 30 s), so a one-second
+  blip drops nobody; `Unanimous` means every voter approved. When `EarlyEnd.AgendaVoters` is
+  supplied and differs from the voters derived from this complete evidence, the fact is
+  flagged `early_end_mismatch` for review (never silent). The cross-package vectors in
+  `meetingtime4meetingus/testdata/early-end-cross.json` (including delayed, blip and very
+  late evidence) prove the two packages agree on the same inputs and flag the rest.
 * **Others connected at a join** counts only connections open strictly before the join
   instant (`OthersConnected`); first joins at exactly the same instant are listed in
   `Simultaneous` and, for joins after the window start, flag `simultaneous_join` for

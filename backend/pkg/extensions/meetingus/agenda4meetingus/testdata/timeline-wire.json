@@ -1,8 +1,9 @@
 {
  "serverNow": "2026-11-12T19:01:40.000Z",
+ "effectiveNow": "2026-11-12T19:00:50.000Z",
  "phase": "structured",
  "provisional": false,
- "timelineVersion": 4,
+ "timelineVersion": 6,
  "needsReview": false,
  "reviewReasons": [],
  "paused": true,
@@ -33,6 +34,7 @@
    "truncated": false,
    "skipReason": "",
    "provisional": false,
+   "provisionalUntil": null,
    "final": true
   },
   {
@@ -49,6 +51,7 @@
    "truncated": false,
    "skipReason": "",
    "provisional": false,
+   "provisionalUntil": null,
    "final": true
   },
   {
@@ -65,6 +68,7 @@
    "truncated": false,
    "skipReason": "",
    "provisional": false,
+   "provisionalUntil": null,
    "final": false
   },
   {
@@ -81,6 +85,7 @@
    "truncated": false,
    "skipReason": "",
    "provisional": false,
+   "provisionalUntil": null,
    "final": false
   }
  ],
@@ -95,5 +100,19 @@
  "rejected": [],
  "notYetEffective": [
   2
- ]
+ ],
+ "waitingFor": [],
+ "waitingUntil": null,
+ "waitingReason": "",
+ "expected": [
+  {
+   "id": "A",
+   "state": "connected"
+  },
+  {
+   "id": "B",
+   "state": "connected"
+  }
+ ],
+ "observers": []
 }

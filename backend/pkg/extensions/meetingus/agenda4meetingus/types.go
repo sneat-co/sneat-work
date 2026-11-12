@@ -32,16 +32,15 @@ func (e Error) Error() string { return string(e) }
 
 // Input-level errors: Compute returns them and no agenda.
 const (
-	ErrInvalidWindow            Error = "invalid_window"
-	ErrInvalidExtension         Error = "invalid_extension"
-	ErrInvalidGrace             Error = "invalid_grace"
-	ErrInvalidPlan              Error = "invalid_plan"
-	ErrDuplicateSlotID          Error = "duplicate_slot_id"
-	ErrDuplicateTurnOwner       Error = "duplicate_turn_owner"
-	ErrEmptyParticipantID       Error = "empty_participant_id"
-	ErrLateTurnDurationRequired Error = "late_turn_duration_required"
-	ErrInvalidSeq               Error = "invalid_seq"
-	ErrDuplicateSeq             Error = "duplicate_seq"
+	ErrInvalidWindow      Error = "invalid_window"
+	ErrInvalidExtension   Error = "invalid_extension"
+	ErrInvalidGrace       Error = "invalid_grace"
+	ErrInvalidPlan        Error = "invalid_plan"
+	ErrDuplicateSlotID    Error = "duplicate_slot_id"
+	ErrDuplicateTurnOwner Error = "duplicate_turn_owner"
+	ErrEmptyParticipantID Error = "empty_participant_id"
+	ErrInvalidSeq         Error = "invalid_seq"
+	ErrDuplicateSeq       Error = "duplicate_seq"
 )
 
 // Adjustment-level errors: reported in Result.Rejected.
@@ -65,6 +64,9 @@ const (
 	ErrEndEarlyLapsed        Error = "end_early_lapsed"
 	ErrAlreadyApproved       Error = "already_approved"
 )
+
+// DefaultMaxPause is the longest a pause may hold the clock when Plan.MaxPause is zero.
+const DefaultMaxPause = 5 * time.Minute
 
 // ExtensionDuration is the "+60 s once per turn" amount.
 const ExtensionDuration = 60 * time.Second
@@ -102,10 +104,13 @@ type PlanSlot struct {
 // KindClosing slot is allowed.
 type Plan struct {
 	Slots []PlanSlot
-	// LateTurnDuration is the duration of the turn appended for a late joiner
-	// who has no turn slot in the plan. Required (> 0) when the connection
-	// evidence names a participant who owns no plan turn.
+	// LateTurnDuration is the duration of the turn appended for a late joiner:
+	// an expected member (Input.Expected) who has no turn slot in the plan.
+	// Zero means late joiners get no turn (valid): they are listed in Unscheduled.
 	LateTurnDuration time.Duration
+	// MaxPause is how long a pause may hold the slot clock before it resumes by
+	// itself (a present master who never resumes). Zero means DefaultMaxPause.
+	MaxPause time.Duration
 	// MinTurn is the shortest turn worth starting: a pending turn starts only if
 	// at least MinTurn remains before the closing starts. Zero means any
 	// positive remainder.
@@ -154,6 +159,10 @@ type Input struct {
 	// tiny positive value such as time.Nanosecond for "no grace".
 	Grace time.Duration
 	Plan  Plan
+	// Expected lists additional expected members who own no plan turn (the plan's
+	// turn owners are expected members too). Only expected members get speaking
+	// turns; evidence for anyone else is reported in Result.Observers.
+	Expected []string
 	// Connections is the raw connection evidence per participant ID. Evidence
 	// received after Now is ignored. No (usable) evidence at all means nobody is
 	// connected and the result is flagged for review.
@@ -216,8 +225,10 @@ type SlotResult struct {
 	// SkipReason is "absent", "master" or "no_time".
 	SkipReason string
 	// Provisional: the boundary that decided this slot is less than Grace old,
-	// so later-received evidence may still change it.
+	// so later-received evidence may still change it. Never set on projections.
 	Provisional bool
+	// ProvisionalUntil is when a provisional slot becomes final (zero when not provisional).
+	ProvisionalUntil time.Time
 	// Final: the decision was taken at or before Now and is older than Grace; no
 	// later evidence can change this slot's identity or start. False for projections.
 	Final bool
@@ -250,8 +261,50 @@ type EarlyEndRecord struct {
 	Voters    []string
 	Approvals []string
 	Outcome   EarlyEndOutcome
-	// ApprovedAt is set when Outcome is approved.
-	ApprovedAt time.Time
+	// ApprovedAt is the instant the vote passed (set while the pass is still
+	// provisional and when approved). EffectiveAt = ApprovedAt + Grace is when
+	// an approved early end takes effect (never backdated); set only when approved.
+	ApprovedAt  time.Time
+	EffectiveAt time.Time
+}
+
+// WaitReason says why the room has no speaker.
+type WaitReason string
+
+// Wait reasons.
+const (
+	// WaitGrace: the turn owner is not connected at the boundary and Grace has not yet passed.
+	WaitGrace WaitReason = "grace"
+	// WaitAbsent: every remaining turn-owner is absent.
+	WaitAbsent WaitReason = "absent"
+	// WaitNoFit: someone is connected but less than MinTurn remains before the closing.
+	WaitNoFit WaitReason = "no_fit"
+)
+
+// Waiting describes a PhaseWaiting room: who it waits for and until when.
+type Waiting struct {
+	For    []string
+	Until  time.Time
+	Reason WaitReason
+}
+
+// ExpectedState is an expected member's state at Now.
+type ExpectedState string
+
+// Expected member states.
+const (
+	// StateAbsent: no connection evidence for them has been received yet.
+	StateAbsent ExpectedState = "absent"
+	// StateConnected: connected at Now.
+	StateConnected ExpectedState = "connected"
+	// StateLeft: has connected before but is not connected at Now.
+	StateLeft ExpectedState = "left"
+)
+
+// ExpectedMember is one expected member and their state.
+type ExpectedMember struct {
+	ID    string
+	State ExpectedState
 }
 
 // Rejection is an adjustment that was not applied.
@@ -273,7 +326,8 @@ type Result struct {
 	CurrentIndex int
 	// Speaker is the owner of the current slot ("" when none).
 	Speaker string
-	// SlotElapsed / SlotRemaining are for the current slot (planned + extension), on the pausable slot clock.
+	// SlotElapsed / SlotRemaining are for the current slot (planned + extension), on the pausable slot
+	// clock; SlotRemaining never exceeds the time left before the anchored closing.
 	SlotElapsed   time.Duration
 	SlotRemaining time.Duration
 	// MeetingElapsed / MeetingRemaining are wall-clock within [Start, End); pausing does not change them.
@@ -282,6 +336,15 @@ type Result struct {
 	Paused           bool
 	// PausedAt is the instant the slot clock last stopped (zero when not paused).
 	PausedAt time.Time
+	// EffectiveNow is the instant a client evaluates the timeline at: PausedAt while
+	// paused (projections are frozen there), otherwise Now.
+	EffectiveNow time.Time
+	// Waiting is set only in PhaseWaiting.
+	Waiting *Waiting
+	// Expected lists the plan's turn owners then Input.Expected, with their state.
+	Expected []ExpectedMember
+	// Observers are participants with evidence who are not expected members; they never get a turn.
+	Observers []string
 	// Master is the current meeting master ("" for none).
 	Master  string
 	Pending []PendingTurn
@@ -302,9 +365,10 @@ type Result struct {
 	NotYetEffective []int
 	// Provisional: some already-taken decision is less than Grace old.
 	Provisional bool
-	// Version is monotonic: the highest effective adjustment Seq plus the number of
-	// final (older than Grace) slot decisions. Two readers with the same Version
-	// and Now-independent inputs see the same final decisions.
+	// Version is monotonic (never decreases as Now or the evidence grows): the number
+	// of adjustments effective at Now, plus the number of connection evidence items
+	// received by Now, plus the number of final slot decisions. Any change of the
+	// slot list is caused by one of them.
 	Version int64
 	// NeedsReview and ReviewReasons flag evidence problems ("no_connection_evidence", "invalid_interval").
 	NeedsReview   bool

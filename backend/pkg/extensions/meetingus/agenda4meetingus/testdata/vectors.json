@@ -448,7 +448,10 @@
        "endSec": null
       }
      ]
-    }
+    },
+    "expected": [
+     "D"
+    ]
    },
    "checkpoints": [
     {
@@ -603,7 +606,10 @@
        "startRecvSec": 500
       }
      ]
-    }
+    },
+    "expected": [
+     "D"
+    ]
    },
    "checkpoints": [
     {
@@ -735,7 +741,10 @@
        "endSec": null
       }
      ]
-    }
+    },
+    "expected": [
+     "D"
+    ]
    },
    "checkpoints": [
     {
@@ -830,7 +839,11 @@
        "startRecvSec": 200
       }
      ]
-    }
+    },
+    "expected": [
+     "D",
+     "E"
+    ]
    },
    "checkpoints": [
     {
@@ -874,8 +887,8 @@
    ]
   },
   {
-   "name": "planned-owner-with-late-evidence-is-a-late-joiner",
-   "covers": "R3 B1: a join with provider time <= S but received after S+Grace makes the member a late joiner (no error)",
+   "name": "plan-owner-with-late-evidence-speaks-in-order",
+   "covers": "R3 B1 (revised): a plan owner whose join is received late is no late joiner: their turn is evaluated at their own boundary (825), when the evidence is long known",
    "input": {
     "startSec": 0,
     "endSec": 1200,
@@ -904,22 +917,26 @@
       "needsReview": false,
       "pendingIds": [
        "tC",
-       "late-D"
+       "tD"
       ],
       "slotsPartial": [
-       {
-        "id": "late-D",
-        "status": "pending",
-        "startSec": 825,
-        "endSec": 1080,
-        "late": true,
-        "plannedMs": 255000
-       },
        {
         "id": "tB",
         "status": "current",
         "startSec": 315,
         "endSec": 570
+       },
+       {
+        "id": "tC",
+        "status": "pending",
+        "startSec": 570,
+        "endSec": 825
+       },
+       {
+        "id": "tD",
+        "status": "pending",
+        "startSec": 825,
+        "endSec": 1080
        }
       ]
      }
@@ -928,7 +945,7 @@
   },
   {
    "name": "zero-connections-waiting-then-closing",
-   "covers": "F16a zero connections: facilitator alone; opening starts on time, waiting (no speaker), closing anchored to the scheduled end",
+   "covers": "R3 ruling 2026-11-13: the room never waits for an expected member who has not connected: each absent owner is skipped after Grace; the waiting phase starts when every remaining owner is absent and nothing blocks the closing anchored to the scheduled end",
    "input": {
     "startSec": 0,
     "endSec": 1200,
@@ -943,17 +960,30 @@
       "phase": "waiting",
       "currentSlot": "",
       "speaker": "",
-      "pendingIds": [],
       "needsReview": true,
       "reviewReasons": [
        "no_connection_evidence"
       ],
-      "slots": [
+      "waitingFor": [
+       "B"
+      ],
+      "waitingReason": "grace",
+      "waitingUntilSec": 120,
+      "provisional": true,
+      "slotsPartial": [
        {
         "id": "open",
         "status": "done",
         "startSec": 0,
         "endSec": 60
+       },
+       {
+        "id": "tA",
+        "status": "skipped",
+        "startSec": 90,
+        "endSec": 90,
+        "attempt": 1,
+        "skipReason": "absent"
        },
        {
         "id": "close",
@@ -965,18 +995,73 @@
      }
     },
     {
+     "nowSec": 300,
+     "expect": {
+      "phase": "waiting",
+      "waitingFor": [
+       "A",
+       "B",
+       "C",
+       "D"
+      ],
+      "waitingReason": "absent",
+      "waitingUntilSec": 1080,
+      "provisional": false,
+      "expected": [
+       {
+        "id": "A",
+        "state": "absent"
+       },
+       {
+        "id": "B",
+        "state": "absent"
+       },
+       {
+        "id": "C",
+        "state": "absent"
+       },
+       {
+        "id": "D",
+        "state": "absent"
+       }
+      ],
+      "slotsPartial": [
+       {
+        "id": "tD",
+        "status": "skipped",
+        "startSec": 180,
+        "endSec": 180,
+        "attempt": 1,
+        "skipReason": "absent"
+       }
+      ]
+     }
+    },
+    {
      "nowSec": 1100,
      "expect": {
       "phase": "structured",
       "currentSlot": "close#1",
-      "slotElapsedMs": 20000
+      "slotElapsedMs": 20000,
+      "waitingFor": [],
+      "waitingUntilSec": null,
+      "slotsPartial": [
+       {
+        "id": "tA",
+        "status": "dropped",
+        "startSec": 1080,
+        "endSec": 1080,
+        "attempt": 2,
+        "skipReason": "no_time"
+       }
+      ]
      }
     }
    ]
   },
   {
    "name": "zero-connections-then-arrival-gets-turn",
-   "covers": "M3: a planned owner who connects during the waiting phase gets their turn if the minimum turn fits",
+   "covers": "M3: an owner who was skipped as absent and connects during the waiting phase gets the re-queued turn if the minimum turn fits",
    "input": {
     "startSec": 0,
     "endSec": 1200,
@@ -1004,24 +1089,26 @@
      "nowSec": 400,
      "expect": {
       "phase": "structured",
-      "currentSlot": "late-A#1",
+      "currentSlot": "tA#2",
       "speaker": "A",
       "slotElapsedMs": 100000,
       "slotRemainingMs": 155000,
       "needsReview": false,
-      "slots": [
+      "slotsPartial": [
        {
-        "id": "open",
-        "status": "done",
-        "startSec": 0,
-        "endSec": 60
+        "id": "tA",
+        "status": "skipped",
+        "startSec": 90,
+        "endSec": 90,
+        "attempt": 1,
+        "skipReason": "absent"
        },
        {
-        "id": "late-A",
+        "id": "tA",
         "status": "current",
         "startSec": 300,
         "endSec": 555,
-        "late": true
+        "attempt": 2
        },
        {
         "id": "close",
@@ -1036,7 +1123,13 @@
      "nowSec": 700,
      "expect": {
       "phase": "waiting",
-      "currentSlot": ""
+      "currentSlot": "",
+      "waitingFor": [
+       "B",
+       "C",
+       "D"
+      ],
+      "waitingReason": "absent"
      }
     }
    ]
@@ -1103,7 +1196,12 @@
      "expect": {
       "phase": "waiting",
       "currentSlot": "",
-      "slots": [
+      "waitingFor": [
+       "B"
+      ],
+      "waitingReason": "absent",
+      "waitingUntilSec": 1080,
+      "slotsPartial": [
        {
         "id": "open",
         "status": "done",
@@ -1115,6 +1213,14 @@
         "status": "done",
         "startSec": 60,
         "endSec": 360
+       },
+       {
+        "id": "tB",
+        "status": "skipped",
+        "startSec": 390,
+        "endSec": 390,
+        "attempt": 1,
+        "skipReason": "absent"
        },
        {
         "id": "close",
@@ -1198,7 +1304,10 @@
        "endSec": 100
       }
      ]
-    }
+    },
+    "expected": [
+     "D"
+    ]
    },
    "checkpoints": [
     {
@@ -1378,7 +1487,10 @@
        "endSec": null
       }
      ]
-    }
+    },
+    "expected": [
+     "D"
+    ]
    },
    "checkpoints": [
     {
@@ -1388,7 +1500,7 @@
       "currentSlot": "tB#2",
       "speaker": "B",
       "slotElapsedMs": 210000,
-      "slotRemainingMs": 90000,
+      "slotRemainingMs": 80000,
       "slotsPartial": [
        {
         "id": "tB",
@@ -1479,7 +1591,10 @@
       }
      ]
     },
-    "minTurnSec": 60
+    "minTurnSec": 60,
+    "expected": [
+     "D"
+    ]
    },
    "checkpoints": [
     {
@@ -1488,7 +1603,7 @@
       "currentSlot": "tB#2",
       "speaker": "B",
       "slotElapsedMs": 100000,
-      "slotRemainingMs": 200000,
+      "slotRemainingMs": 80000,
       "slotsPartial": [
        {
         "id": "tB",
@@ -1579,7 +1694,10 @@
       }
      ]
     },
-    "minTurnSec": 60
+    "minTurnSec": 60,
+    "expected": [
+     "D"
+    ]
    },
    "checkpoints": [
     {
@@ -1671,7 +1789,10 @@
       }
      ]
     },
-    "minTurnSec": 60
+    "minTurnSec": 60,
+    "expected": [
+     "D"
+    ]
    },
    "checkpoints": [
     {
@@ -1748,7 +1869,10 @@
         "id": "tB",
         "status": "current",
         "startSec": 315,
-        "endSec": 570
+        "endSec": 570,
+        "provisional": true,
+        "final": false,
+        "provisionalUntilSec": 345
        }
       ]
      }
@@ -1809,7 +1933,25 @@
      "expect": {
       "currentSlot": "tC#1",
       "speaker": "C",
-      "provisional": false
+      "provisional": false,
+      "slotsPartial": [
+       {
+        "id": "tC",
+        "status": "current",
+        "startSec": 345,
+        "endSec": 600,
+        "provisional": false,
+        "final": true,
+        "provisionalUntilSec": null
+       },
+       {
+        "id": "tD",
+        "status": "pending",
+        "startSec": 600,
+        "endSec": 855,
+        "final": false
+       }
+      ]
      }
     }
    ]
@@ -1888,6 +2030,75 @@
         "attempt": 1
        }
       ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "observer-never-gets-a-turn",
+   "covers": "R3 minor: evidence for anyone outside the plan's roster never creates a turn and never fails the agenda: the mentor is an observer",
+   "input": {
+    "startSec": 0,
+    "endSec": 1200,
+    "extensionSec": 600,
+    "planRef": "P1",
+    "allConnected": [
+     "A",
+     "B",
+     "C",
+     "D"
+    ],
+    "allConnectedFromSec": -60,
+    "connections": {
+     "mentor": [
+      {
+       "startSec": -60,
+       "endSec": null
+      }
+     ]
+    },
+    "expected": []
+   },
+   "checkpoints": [
+    {
+     "nowSec": 100,
+     "expect": {
+      "observers": [
+       "mentor"
+      ],
+      "pendingIds": [
+       "tB",
+       "tC",
+       "tD"
+      ],
+      "expected": [
+       {
+        "id": "A",
+        "state": "connected"
+       },
+       {
+        "id": "B",
+        "state": "connected"
+       },
+       {
+        "id": "C",
+        "state": "connected"
+       },
+       {
+        "id": "D",
+        "state": "connected"
+       }
+      ]
+     }
+    },
+    {
+     "nowSec": 1100,
+     "expect": {
+      "currentSlot": "close#1",
+      "observers": [
+       "mentor"
+      ],
+      "unscheduled": []
      }
     }
    ]
@@ -2131,7 +2342,7 @@
      "expect": {
       "currentSlot": "tA#2",
       "slotElapsedMs": 55000,
-      "slotRemainingMs": 200000,
+      "slotRemainingMs": 180000,
       "rejected": [
        {
         "index": 3,
@@ -2699,6 +2910,80 @@
    ]
   },
   {
+   "name": "pause-auto-resumes-after-max-pause",
+   "covers": "R3 ruling 2026-11-13: a pause held by a present master resumes by itself after MaxPause (default 5 min): pause at 100, resume at 400, the 215 s that remained run 400-615",
+   "input": {
+    "startSec": 0,
+    "endSec": 1200,
+    "extensionSec": 0,
+    "planRef": "P1",
+    "allConnected": [
+     "A",
+     "B",
+     "C",
+     "D"
+    ],
+    "allConnectedFromSec": -60,
+    "adjustments": [
+     {
+      "kind": "master_set",
+      "atSec": 10,
+      "by": "B"
+     },
+     {
+      "kind": "pause",
+      "atSec": 100,
+      "by": "B"
+     }
+    ]
+   },
+   "checkpoints": [
+    {
+     "nowSec": 350,
+     "expect": {
+      "paused": true,
+      "pausedAtSec": 100,
+      "effectiveNowSec": 100,
+      "serverNowSec": 350,
+      "speaker": "A",
+      "slotElapsedMs": 40000,
+      "slotRemainingMs": 215000
+     }
+    },
+    {
+     "nowSec": 410,
+     "expect": {
+      "paused": false,
+      "effectiveNowSec": 410,
+      "speaker": "A",
+      "slotElapsedMs": 50000,
+      "slotRemainingMs": 205000,
+      "slotsPartial": [
+       {
+        "id": "tA",
+        "status": "current",
+        "startSec": 60,
+        "endSec": 615
+       },
+       {
+        "id": "tB",
+        "status": "pending",
+        "startSec": 615,
+        "endSec": 870
+       }
+      ]
+     }
+    },
+    {
+     "nowSec": 700,
+     "expect": {
+      "currentSlot": "tB#1",
+      "master": "B"
+     }
+    }
+   ]
+  },
+  {
    "name": "pause-never-resumed-closing-still-runs-at-the-anchor",
    "input": {
     "startSec": 0,
@@ -2723,7 +3008,8 @@
       "atSec": 100,
       "by": "B"
      }
-    ]
+    ],
+    "maxPauseSec": 100000
    },
    "checkpoints": [
     {
@@ -2966,12 +3252,26 @@
    },
    "checkpoints": [
     {
+     "nowSec": 275,
+     "expect": {
+      "phase": "structured",
+      "provisional": true,
+      "earlyEnds": [
+       {
+        "outcome": "pending",
+        "approvedAtSec": 260,
+        "effectiveAtSec": null
+       }
+      ]
+     }
+    },
+    {
      "nowSec": 300,
      "expect": {
       "phase": "informal",
       "informal": true,
       "structuredEndedBy": "early_end",
-      "structuredEndSec": 260,
+      "structuredEndSec": 290,
       "currentSlot": "",
       "speaker": "",
       "meetingRemainingMs": 900000,
@@ -2979,6 +3279,7 @@
        {
         "outcome": "approved",
         "approvedAtSec": 260,
+        "effectiveAtSec": 290,
         "approvals": [
          "A",
          "B",
@@ -2998,7 +3299,7 @@
        },
        {
         "index": 4,
-        "err": "structured_ended"
+        "err": "already_approved"
        }
       ],
       "slots": [
@@ -3010,7 +3311,7 @@
         "id": "tA",
         "status": "done",
         "startSec": 60,
-        "endSec": 260,
+        "endSec": 290,
         "truncated": true
        },
        {
@@ -3021,6 +3322,10 @@
        },
        {
         "id": "tC",
+        "status": "cut"
+       },
+       {
+        "id": "tD",
         "status": "cut"
        },
        {
@@ -3041,6 +3346,7 @@
   },
   {
    "name": "early-end-sole-connected-member",
+   "covers": "R3 ruling 2026-11-13: an approved early end takes effect at approval + Grace, never backdated",
    "input": {
     "startSec": 0,
     "endSec": 1200,
@@ -3088,15 +3394,29 @@
    },
    "checkpoints": [
     {
+     "nowSec": 110,
+     "expect": {
+      "phase": "structured",
+      "provisional": true,
+      "earlyEnds": [
+       {
+        "outcome": "pending",
+        "approvedAtSec": 100
+       }
+      ]
+     }
+    },
+    {
      "nowSec": 150,
      "expect": {
       "phase": "informal",
       "structuredEndedBy": "early_end",
-      "structuredEndSec": 100,
+      "structuredEndSec": 130,
       "earlyEnds": [
        {
         "outcome": "approved",
         "approvedAtSec": 100,
+        "effectiveAtSec": 130,
         "voters": [
          "A"
         ],
@@ -3111,7 +3431,7 @@
   },
   {
    "name": "early-end-changing-voter-set-newcomer-must-approve",
-   "covers": "D-155 (a), R3 changing voter population: C disconnects at 245 (drops out), E connects at 246 and must approve too",
+   "covers": "D-155 (a), ruling 2026-11-13: C disconnects at 245 and is dropped only after Grace (275), E connects at 246 and must approve too; the pass is at 275 and effective at 305",
    "input": {
     "startSec": 0,
     "endSec": 1200,
@@ -3159,6 +3479,9 @@
       "atSec": 255,
       "by": "E"
      }
+    ],
+    "expected": [
+     "E"
     ]
    },
    "checkpoints": [
@@ -3175,6 +3498,7 @@
         "voters": [
          "A",
          "B",
+         "C",
          "E"
         ]
        }
@@ -3182,13 +3506,27 @@
      }
     },
     {
-     "nowSec": 300,
+     "nowSec": 290,
+     "expect": {
+      "phase": "structured",
+      "earlyEnds": [
+       {
+        "outcome": "pending",
+        "approvedAtSec": 275
+       }
+      ]
+     }
+    },
+    {
+     "nowSec": 310,
      "expect": {
       "phase": "informal",
+      "structuredEndSec": 305,
       "earlyEnds": [
        {
         "outcome": "approved",
-        "approvedAtSec": 255,
+        "approvedAtSec": 275,
+        "effectiveAtSec": 305,
         "approvals": [
          "A",
          "B",
@@ -3208,6 +3546,7 @@
   },
   {
    "name": "early-end-voter-disconnects-and-stops-blocking",
+   "covers": "a voter who disconnects stops blocking only after Grace: C left at 245, dropped at 275, effective 305",
    "input": {
     "startSec": 0,
     "endSec": 1200,
@@ -3248,13 +3587,35 @@
    },
    "checkpoints": [
     {
-     "nowSec": 300,
+     "nowSec": 260,
+     "expect": {
+      "phase": "structured",
+      "earlyEnds": [
+       {
+        "outcome": "pending",
+        "approvals": [
+         "A",
+         "B"
+        ],
+        "voters": [
+         "A",
+         "B",
+         "C"
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "nowSec": 310,
      "expect": {
       "phase": "informal",
+      "structuredEndSec": 305,
       "earlyEnds": [
        {
         "outcome": "approved",
-        "approvedAtSec": 250,
+        "approvedAtSec": 275,
+        "effectiveAtSec": 305,
         "approvals": [
          "A",
          "B"
@@ -3311,7 +3672,7 @@
      "B": [
       {
        "startSec": -60,
-       "endSec": 270
+       "endSec": 250
       }
      ]
     },
@@ -3340,14 +3701,27 @@
      }
     },
     {
-     "nowSec": 300,
+     "nowSec": 290,
+     "expect": {
+      "phase": "structured",
+      "earlyEnds": [
+       {
+        "outcome": "pending",
+        "approvedAtSec": 280
+       }
+      ]
+     }
+    },
+    {
+     "nowSec": 320,
      "expect": {
       "phase": "informal",
-      "structuredEndSec": 270,
+      "structuredEndSec": 310,
       "earlyEnds": [
        {
         "outcome": "approved",
-        "approvedAtSec": 270,
+        "approvedAtSec": 280,
+        "effectiveAtSec": 310,
         "voters": [
          "A"
         ],
@@ -3484,12 +3858,25 @@
     {
      "nowSec": 150,
      "expect": {
+      "phase": "structured",
+      "earlyEnds": [
+       {
+        "outcome": "pending",
+        "approvedAtSec": 130
+       }
+      ]
+     }
+    },
+    {
+     "nowSec": 170,
+     "expect": {
       "phase": "informal",
-      "structuredEndSec": 130,
+      "structuredEndSec": 160,
       "earlyEnds": [
        {
         "outcome": "approved",
         "approvedAtSec": 130,
+        "effectiveAtSec": 160,
         "voters": [
          "A",
          "B",
@@ -3519,7 +3906,7 @@
        },
        {
         "index": 7,
-        "err": "structured_ended"
+        "err": "end_early_in_progress"
        }
       ]
      }
@@ -3785,7 +4172,11 @@
        "endSec": null
       }
      ]
-    }
+    },
+    "expected": [
+     "E",
+     "F"
+    ]
    },
    "checkpoints": [
     {
@@ -4030,7 +4421,7 @@
       "currentSlot": "tD#1",
       "speaker": "D",
       "slotElapsedMs": 70000,
-      "slotRemainingMs": 185000,
+      "slotRemainingMs": 180000,
       "slotsPartial": [
        {
         "id": "tD",

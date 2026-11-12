@@ -51,6 +51,9 @@ const (
 	ReasonSimultaneousJoin ReviewReason = "simultaneous_join"
 	// ReasonNoEvidence: a roster member has no evidence row at all.
 	ReasonNoEvidence ReviewReason = "no_evidence"
+	// ReasonEarlyEndMismatch: the voters the agenda decided on differ from the voters derived from
+	// this (complete) evidence, so the early end may have been decided on late or missing evidence.
+	ReasonEarlyEndMismatch ReviewReason = "early_end_mismatch"
 	// ReasonEarlyEndPopulationUnverified: some participant's evidence is incomplete, so the
 	// set "connected at the early end" may be wrong.
 	ReasonEarlyEndPopulationUnverified ReviewReason = "early_end_population_unverified"
@@ -80,8 +83,16 @@ type Participant struct {
 
 // EarlyEnd is an approved (or claimed) early end of the structured session.
 type EarlyEnd struct {
+	// At is the instant the vote passed (the agenda's ApprovedAt), not the later instant it took effect.
 	At        time.Time `json:"at"`
 	Approvers []string  `json:"approvers"`
+	// Grace is the same Grace the agenda used (zero means DefaultGrace): a participant who left less
+	// than Grace before At still counts as a voter (D-155 option (a); a blip drops nobody).
+	Grace time.Duration `json:"grace,omitempty"`
+	// AgendaVoters, when set (non-nil), are the voters the agenda decided on from the evidence it had
+	// at the time; a difference with the voters derived from this complete evidence flags
+	// ReasonEarlyEndMismatch for review, never silently.
+	AgendaVoters []string `json:"agendaVoters,omitempty"`
 }
 
 // Input is everything Compute needs.
@@ -143,7 +154,7 @@ type Facts struct {
 type EarlyEndFact struct {
 	At        time.Time `json:"at"`
 	Approvers []string  `json:"approvers"`
-	// ConnectedAtEnd are the participants connected at At, sorted.
+	// ConnectedAtEnd are the voters at At, sorted: connected at At or gone for less than Grace.
 	ConnectedAtEnd []string `json:"connectedAtEnd"`
 	// MissingApprovals are connected participants who did not approve, sorted.
 	MissingApprovals []string `json:"missingApprovals"`
@@ -320,7 +331,7 @@ func uniq(ids []string) []string {
 func reasons(set map[ReviewReason]bool) []ReviewReason {
 	order := []ReviewReason{ReasonEventsIncomplete, ReasonAnalyticsMissing, ReasonOpenEndedConnection,
 		ReasonOpenEndedWaiting, ReasonInvalidInterval, ReasonWaitingInWindow, ReasonSimultaneousJoin, ReasonNoEvidence,
-		ReasonEarlyEndPopulationUnverified}
+		ReasonEarlyEndPopulationUnverified, ReasonEarlyEndMismatch}
 	out := []ReviewReason{}
 	for _, r := range order {
 		if set[r] {
@@ -378,17 +389,6 @@ func Compute(in Input) (Result, error) {
 	for _, g := range groups {
 		rawMerged[g.id] = mergeSpans(g.conn)
 	}
-	connectedAt := func(t time.Time, exclude string) []string {
-		ids := []string{}
-		for _, g := range groups {
-			if g.id != exclude && contains(rawMerged[g.id], t) {
-				ids = append(ids, g.id)
-			}
-		}
-		sort.Strings(ids)
-		return ids
-	}
-
 	// connectedBefore splits the other participants into those whose connection was open strictly
 	// before t and those whose connection started at exactly t.
 	connectedBefore := func(t time.Time, exclude string) (before, same []string) {
@@ -492,7 +492,20 @@ func Compute(in Input) (Result, error) {
 
 	if e := in.EarlyEnd; e != nil {
 		ef := &EarlyEndFact{At: e.At, Approvers: uniq(e.Approvers)}
-		ef.ConnectedAtEnd = connectedAt(e.At, "")
+		grace := e.Grace
+		if grace == 0 {
+			grace = meetingtime4meetingus.DefaultGrace
+		}
+		ef.ConnectedAtEnd = []string{}
+		for _, g := range groups {
+			for _, sp := range rawMerged[g.id] {
+				if !e.At.Before(sp.start) && (sp.open || e.At.Before(sp.end.Add(grace))) {
+					ef.ConnectedAtEnd = append(ef.ConnectedAtEnd, g.id)
+					break
+				}
+			}
+		}
+		sort.Strings(ef.ConnectedAtEnd)
 		approved := map[string]bool{}
 		for _, a := range ef.Approvers {
 			approved[a] = true
@@ -515,6 +528,15 @@ func Compute(in Input) (Result, error) {
 		rs := map[ReviewReason]bool{}
 		if !allComplete {
 			rs[ReasonEarlyEndPopulationUnverified] = true
+		}
+		if e.AgendaVoters != nil {
+			agenda := uniq(e.AgendaVoters)
+			if len(agenda) != len(ef.ConnectedAtEnd) {
+				rs[ReasonEarlyEndMismatch] = true
+			}
+			for i := 0; i < len(agenda) && !rs[ReasonEarlyEndMismatch]; i++ {
+				rs[ReasonEarlyEndMismatch] = agenda[i] != ef.ConnectedAtEnd[i]
+			}
 		}
 		ef.ReviewReasons = reasons(rs)
 		ef.NeedsReview = len(ef.ReviewReasons) > 0

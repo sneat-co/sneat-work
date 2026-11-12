@@ -10,84 +10,97 @@ Pure, standard-library-only agenda scheduler for the reusable group video room
 database (no wall-clock call anywhere; a test greps the source), never panics,
 never modifies its input, gives the same output for the same input whatever the
 order of the adjustments and of the evidence, and normalises every instant to UTC.
-The product supplies the plan (opening, turns, closing and their durations,
-minimum turn); no product rule such as a turn-length formula lives here.
+The product supplies the plan (opening, turns, closing and their durations, minimum
+turn, maximum pause); no product rule such as a turn-length formula lives here.
 
 * `error` is returned only for an invalid input (window, plan, evidence keys, `Seq`).
 * An illegal adjustment is NOT an error: it is listed in `Result.Rejected` with a
   typed `Error` code and is not applied; the rest still applies.
 * `Result.Timeline()` is the JSON wire shape for a thin client (below).
 
-Rulings marked **ruling 2026-11-12, pending founder confirmation** are product
+Rulings marked **ruling 2026-11-12/13, pending founder confirmation** are product
 choices recorded so they can be reversed cheaply; they are not spec text.
 
-## Evidence, grace and "decisions never rewritten" (R3 B1)
+## Who gets a turn (roster)
 
-The package takes raw connection evidence, `Input.Connections[participantID]`, a
-list of `meetingtime4meetingus.Interval`: provider join/leave times plus
-`StartReceivedAt` / `EndReceivedAt` (nil means "received at the provider time").
+The plan's turn owners are the expected members; `Input.Expected` adds expected members
+who own no plan turn (they are "late joiners" if they connect). **Only expected members
+get speaking turns.** Evidence for anyone else (a mentor, an unknown ID) never creates a
+turn and never fails the agenda: they are listed in `Result.Observers` (they may still
+vote and act, e.g. become master). `Plan.LateTurnDuration` is the late joiner's turn; zero
+means late joiners get no turn (valid) and are listed in `Unscheduled`. `Result.Expected`
+lists every expected member with a state: `absent` (no evidence received yet), `connected`
+or `left`.
 
-* A decision at a boundary B (a slot start, a waiting rescan, an adjustment) uses
-  only evidence with `ReceivedAt <= min(B + Grace, Now)`. Evidence received later
-  can never rewrite it, so computing at any `Now >= B + Grace` gives the same answer
-  for B whatever arrives afterwards. This is property-tested (truncate the evidence
-  to what was known at an instant k and compare every slot decided at or before
-  k - Grace). Evidence received after `Now` is ignored.
-* `Grace` defaults to 30 s (`DefaultGrace`); use a tiny positive value for "no grace".
-* Connected at B = a connection with provider join <= B, received by B+Grace, and no
-  leave that is both received by B+Grace and provider-timed <= B.
-* **Present at start** = connected at S by that rule (the plan's turn owners in the
-  plan's order). Everyone else who joins is a **late joiner**, appended in order of
-  first join (provider time, then ID) when the evidence is first seen at a boundary.
-  A member whose join has provider time <= S but is received after S+Grace is a late
-  joiner (no error). A late joiner who owns a plan turn gets that turn's planned
-  duration; others get `Plan.LateTurnDuration` (required when such a participant exists).
+## Causality, Grace and "decisions never rewritten"
+
+Evidence is raw: `Input.Connections[participantID]`, a list of
+`meetingtime4meetingus.Interval` (provider join/leave times plus `StartReceivedAt` /
+`EndReceivedAt`; nil means "received at the provider time").
+
+**Invariant:** the simulation state at an instant t depends only on adjustments with
+`At <= t` and evidence with `ReceivedAt <= t`. Evidence takes effect at
+`max(provider time, received time)`; every wake-up point (rescan, Grace check, master
+vacancy, vote check) is derived from that instant, never from the provider time of
+evidence that has not been received yet; all wake-ups that coincide at one instant are
+processed (none is lost). So a reader at any time sees a past that a later reader, with
+more evidence, never contradicts once it is **final**.
+
 * **A decision takes effect when it becomes final (B + Grace) and is never backdated**
-  (ruling 2026-11-12, pending founder confirmation). At a turn boundary B: if the
-  evidence received so far shows the owner connected, the timeline shows the turn from B,
+  (ruling 2026-11-12, pending founder confirmation). At a turn boundary B: if the evidence
+  received so far shows the owner connected, the timeline shows the turn from B,
   `provisional` until B+Grace; if the final decision at B+Grace is that they were not
-  connected at B (delayed leave evidence), the turn is replaced at B+Grace (the skipped
-  record is zero length at B+Grace, the next turn starts then, the lost seconds come out
-  of the remaining time, `MinTurn` and the anchored closing still apply). If the evidence
-  at B shows the owner absent, the slot is `waiting` (no speaker) until B+Grace; if the
-  owner's connection evidence is received within Grace the turn starts at the instant it
-  was received, otherwise the skip applies at B+Grace. A timeline never shows a slot start
-  earlier than it could first have been published. The projection of future slots assumes
-  the current speaker's start is confirmed.
-* `SlotResult.Final`: decided at or before Now and older than Grace; a final slot's
-  identity and start never change in any reader's longer evidence prefix (property-tested
-  over received-time prefixes). `Provisional`: decided but younger than Grace.
-  `Result.Version` (`timelineVersion` on the wire) is monotonic: the highest effective
-  adjustment `Seq` plus the number of final slot decisions.
-* Nil/empty evidence (or only future evidence) means nobody is connected, never
-  "everyone connected"; the result has `NeedsReview` with reason
-  `no_connection_evidence`. Reversed intervals are dropped and flagged `invalid_interval`.
+  connected at B (delayed leave evidence), the turn is replaced at B+Grace: the skipped
+  record is zero length at B+Grace, the next turn starts then and the lost seconds come
+  out of the remaining time (`MinTurn` and the anchored closing still apply). If the
+  evidence at B shows the owner absent, the slot is `waiting` (no speaker) until B+Grace;
+  if the owner's connection evidence is received within Grace the turn starts at the
+  instant it was received, otherwise the skip applies at B+Grace. A timeline never shows a
+  slot start earlier than it could first have been published.
+* `SlotResult.Final`: created at or before Now and older than Grace; its identity and start
+  never change for any later reader (property-tested over received-time prefixes, with
+  pauses, coinciding wake-ups, skew and duplicates). `Provisional` (with
+  `ProvisionalUntil`): created but younger than Grace. **Projected slots (not yet started)
+  are never final or provisional.** The projection assumes the current speaker's start is
+  confirmed.
+* `Grace` defaults to 30 s (`DefaultGrace`); use a tiny positive value for "no grace".
+* `Result.Version` / `timelineVersion`: the number of adjustments effective at Now plus the
+  number of connection evidence items received by Now plus the number of final slot
+  decisions. It never decreases as Now grows or as the evidence prefix grows (property-tested
+  including pause/resume) and changes whenever the slot list changes (a late joiner appended,
+  an adjustment, a boundary becoming final).
+* Nil/empty evidence (or only future evidence) means nobody is connected, never "everyone
+  connected"; the result has `NeedsReview` with reason `no_connection_evidence`. Reversed
+  intervals are dropped and flagged `invalid_interval`.
 
 ## Model
 
-* Window `[Start, End)`. The closing slot is **anchored**: it starts at
-  `End - closing duration` (call it C), or earlier only when every turn is done and
-  nobody is pending (every plan owner has had a slot). Turns still running at C are
-  truncated; turns still pending at C are dropped with reason `no_time`
+* Window `[Start, End)`. All plan slots are queued in plan order at the start; nobody is
+  "present at start". The closing slot is **anchored**: it starts at `End - closing
+  duration` (call it C), or earlier only when nothing is left in the queue. Turns still
+  running at C are truncated; turns still pending at C are dropped with reason `no_time`
   (ruling 2026-11-12, pending founder confirmation). Without a closing slot C is `End`.
-  The pause is lifted when the closing starts (ruling, pending: the closing always runs).
-* **Waiting phase** (`PhaseWaiting`, no speaker): no turn is runnable because every
-  remaining owner is absent or less than `Plan.MinTurn` remains before C. Rescans
-  happen at every instant the evidence could make someone connected. A remaining owner
-  who connects gets their turn if at least `MinTurn` fits before C (ruling, pending).
-* Skip-once: a first-attempt turn whose owner is not connected at its slot start (same
-  Grace) is `skipped` (zero length, reason `absent`) and re-queued at the end of the
-  speaking order (attempt 2). An attempt-2 turn is never dropped for absence at the
-  instant it is re-queued: it waits (above). "A member who is not connected when their
-  turn comes is skipped and moved to the end once" (`REQ:speaking-order`).
-* The agenda is computed on read; only adjustments are stored ("Only adjustments ...
-  are written"). Slot times not yet over are projections assuming no further
-  adjustment and the evidence known at `Now`.
+  The closing lifts a pause (ruling, pending: the closing always runs).
+* **The room never waits for an expected member who has not connected** (ruling 2026-11-13,
+  pending founder confirmation): at their slot an owner who is not connected is skipped after
+  Grace and moved to the end once (attempt 2, the skip is a zero-length `skipped` record,
+  reason `absent`); an attempt-2 turn never blocks: it runs as soon as its owner is connected
+  and at least `Plan.MinTurn` remains before C (otherwise it is dropped `no_time` at C). Every
+  re-queue is a new attempt, so `(slot id, attempt)` is unique.
+* **Waiting phase** (`PhaseWaiting`, no speaker) exists only while a first-attempt boundary is
+  inside its Grace (`waitingReason: grace`) or when every remaining turn-owner is absent
+  (`absent`) or none fits before C (`no_fit`); during it nothing blocks the closing anchored to
+  the scheduled end. The result says who it waits for (`Waiting.For`) and until when
+  (`Waiting.Until`: B+Grace, or C).
+* **Skip-once**: a first-attempt turn whose owner is not connected at its slot start (same
+  Grace) is skipped and re-queued at the end of the speaking order. "A member who is not
+  connected when their turn comes is skipped and moved to the end once" (`REQ:speaking-order`).
+* The agenda is computed on read; only adjustments are stored. Slot times not yet over are
+  projections assuming no further adjustment and the evidence known at `Now`.
 * Phases: `not_started`, `structured`, `waiting`, `informal` (plan finished or early end,
   before `End`), `extension` (`[End, End+Extension)`), `closed`.
-* Adjustments apply in `(At, Seq)` order; `Seq` (>= 1) is required and unique, so equal
-  timestamps are never ambiguous. Adjustments with `At > Now` are in `NotYetEffective`.
-  Rejections are returned in input-index order with their `Seq`.
+* Adjustments apply in `(At, Seq)` order; `Seq` (>= 1) is required and unique. Adjustments
+  with `At > Now` are in `NotYetEffective`. Rejections are returned in input-index order.
 
 ## Adjustment kinds and rules
 
@@ -107,69 +120,95 @@ master changes), `adjustment_after_end` (`At >= End`), `unknown_participant`,
 
 ## Rulings and ambiguity decisions
 
-1. **Early-end voters, D-155 option (a)** (decisions.md D-155: "The population is the
-   members connected at each evaluation; a member who connects during the vote must also
-   agree, one who disconnects drops out; the request lapses after 60 seconds; one request
-   at a time"; recommended default, status R). Implemented: at the request, at every
-   approval and at every instant the evidence changes who is connected within the 60 s
-   window, the request passes if everyone connected has approved (the requester counts as
-   approving); a voter who disconnects stops blocking; a newcomer must approve. It passes
-   at that instant (`ApprovedAt`). An approval at exactly `request+60 s` is valid. If
-   nobody is connected the request cannot pass. After a lapse a new request is allowed.
-   *Ruling 2026-11-12, pending founder confirmation* (D-155 needs product-owner approval).
-   `attendance4meetingus` applies the same rule to the same evidence (cross-package
-   vectors in `meetingtime4meetingus/testdata/early-end-cross.json`).
-2. **Master skip stays re-queue-once**: the first skip moves the turn to the end
-   (reason `master`), a second master skip drops it. *Ruling, pending founder
-   confirmation* (the spec does not say whether a master skip is permanent).
-3. **+60 s (M1)**: exactly 60 s ("up to 60 more seconds once per turn"). A re-queued
-   turn gets its base duration again; the extension does not carry over and cannot be
-   given a second time (`already_extended`).
-4. **Master absence (M2)**: a master whose last connection has been gone longer than
-   Grace (leave at L, still gone at L+Grace, view at L+2 Grace) loses the seat at L+Grace;
-   a pause held by that master resumes at that instant; anyone connected may then take
-   the seat. *Ruling, pending founder confirmation.* A reconnect within Grace keeps it.
-5. **Skip while paused**: the pause stays with the meeting, not the speaker: the next
-   speaker starts paused (clock at zero); `PausedAt` is re-anchored to that instant.
-6. **Closing, waiting and `no_time` (M3)**: see Model. *Rulings, pending founder
-   confirmation*: anchor, minimum turn, the waiting phase, `no_time`, the pause lifted
-   for the closing.
-7. **Late joiner placement**: after the last pending turn. At the boundary where the
-   closing starts, joiners already known are dropped `no_time`; joiners seen after the
-   closing started are listed in `Unscheduled`. Order among joiners discovered together
-   is by first join; a joiner discovered later is appended after earlier ones even if
-   their first join was earlier (decisions are not rewritten).
-8. **Elapsed/remaining**: slot values use the pausable slot clock (planned + extension
-   minus elapsed); meeting values are wall-clock within `[Start, End)`; a pause does not
-   change them. "Countdown/elapsed switching is presentation only".
-9. **Reload determinism**: "a client that reloads mid-turn shows the same speaker and
-   remaining seconds within 1 second": the output depends only on the inputs.
+1. **Early-end voters, D-155 option (a), with Grace** (decisions.md D-155: "The population
+   is the members connected at each evaluation; a member who connects during the vote must
+   also agree, one who disconnects drops out; the request lapses after 60 seconds; one
+   request at a time"; recommended default, status R). *Ruling 2026-11-13, pending founder
+   confirmation*, applying the same Grace rule as every other boundary:
+   * at a check instant t a member counts as connected per the evidence received by t;
+   * a disconnect drops a voter only after they have been gone for Grace (`leave + Grace <= t`),
+     so a one-second blip changes nothing;
+   * a newcomer whose join is received within the window must approve; the requester counts
+     as approving;
+   * the vote passes provisionally at t (`ApprovedAt`) when every voter at t has approved; it
+     takes effect at `EffectiveAt = t + Grace` (the structured agenda ends then, never
+     backdated) if, with the evidence received by then, everyone connected at t had approved;
+     otherwise the request goes on until it lapses (60 s after the request; an approval at
+     exactly the lapse instant is valid; a provisional pass keeps it open). If the structured
+     agenda ends first the request is moot (`lapsed`). After a lapse a new request is allowed.
+     If nobody is connected the request cannot pass.
+   `attendance4meetingus` applies the same rule to the same evidence and flags
+   `early_end_mismatch` when its complete evidence disagrees with the agenda's voters
+   (cross-package vectors in `meetingtime4meetingus/testdata/early-end-cross.json`).
+2. **Master skip stays re-queue-once** (ruling 2026-11-13, pending founder confirmation): the
+   first skip moves the turn to the end (reason `master`), a second master skip drops it.
+3. **+60 s**: exactly 60 s once per turn. A re-queued turn gets its base duration again;
+   the extension does not carry over.
+4. **Absent master** (ruling 2026-11-13, pending founder confirmation): a master whose last
+   connection has been gone longer than Grace loses the seat at leave+Grace (or at the
+   receipt of the leave if later); a pause they held resumes at that instant; anyone
+   connected may then take the seat. A reconnect within Grace keeps it.
+5. **Maximum pause** (ruling 2026-11-13, pending founder confirmation): a pause held by a
+   PRESENT master resumes by itself after `Plan.MaxPause` (default `DefaultMaxPause`, 5 min);
+   the closing always lifts a pause.
+6. **Skip while paused**: the pause stays with the meeting, not the speaker: the next
+   speaker starts paused (clock at zero).
+7. **Late joiners** (expected members without a plan turn, `Plan.LateTurnDuration > 0`) are
+   appended after the last pending turn, in order of first join (provider time, then ID), when
+   the evidence is first seen at a boundary; a joiner discovered later is appended after
+   earlier ones. At the boundary where the closing starts, joiners already known are dropped
+   `no_time`; joiners seen later are listed in `Unscheduled`.
+8. **Elapsed/remaining**: slot values use the pausable slot clock; `slotRemaining` never
+   exceeds the time left before the anchored closing; meeting values are wall-clock within
+   `[Start, End)`.
+9. **Reload determinism**: the output depends only on the inputs.
 10. **Order freeze**: persistence, not computation; the caller freezes the plan.
 
 Not decided here: the product's shuffle seed and turn-length formula (plan input);
 attendance outcomes (`attendance4meetingus` returns facts only).
 
-## Timeline wire shape (M4)
+## Timeline wire shape
 
-`Result.Timeline()` returns the `Timeline` struct: instants are RFC 3339 UTC strings
-with milliseconds (`2026-11-12T19:01:00.000Z`), `null` when absent; durations are integer
-milliseconds with an `Ms` suffix (`plannedMs`, `slotElapsedMs`, ...); `serverNow`;
-`paused` and `pausedAt`; `provisional`; stable ordering (slots in start order, rejections
-and `notYetEffective` by input index). While paused every projected slot time is frozen
-(projected as if resumed at `pausedAt`) and shifts once, on resume, so a thin client can
-run `currentStep(timeline, now)` without drift. `testdata/timeline-wire.json` pins the
-exact bytes (regenerate with `UPDATE_GOLDEN=1 go test -run TestWireFormatGolden`).
+`Result.Timeline()` returns the `Timeline` struct: instants are RFC 3339 UTC strings with
+milliseconds (`2026-11-12T19:01:00.000Z`), `null` when absent; durations are integer
+milliseconds with an `Ms` suffix; every collection is `[]`, never null. Fields a thin client
+needs:
+
+* `serverNow`, and `effectiveNow`: **while paused a client evaluates at `effectiveNow`**
+  (= `pausedAt`): every projected slot time is frozen there (projected as if resumed at
+  `pausedAt`) and shifts once, on resume; otherwise `effectiveNow = serverNow`.
+* `timelineVersion` (counter above); `provisional`; per slot `final`, `provisional`,
+  `provisionalUntil`.
+* `waitingFor` (participant IDs), `waitingUntil`, `waitingReason` (`grace`, `absent`,
+  `no_fit`) for "Waiting for {name}..."; `expected` (`{id, state}`) and `observers`.
+* `slotRemainingMs` is consistent with truncated ends (capped at the closing anchor).
+* early ends: `approvedAt` (provisional pass), `effectiveAt`.
+
+`testdata/timeline-wire.json` pins the exact bytes (implementation-generated: regenerate with
+`UPDATE_GOLDEN=1 go test -run TestWireFormatGolden` after a deliberate wire change).
 
 ## Golden vectors
 
-`testdata/vectors.json` is generated from a reviewed script and checked against the
-DTO. Input instants are seconds from the epoch `2026-11-12T19:00:00Z`: `startSec`,
-`endSec`, `extensionSec`, `graceSec`, `minTurnSec`, plan (`planRef` or `plan` with
-`lateTurnDurationSec`), evidence (`allConnected` + `allConnectedFromSec`, or
-`connections` with `startSec`, `endSec|null`, `startRecvSec`, `endRecvSec`; an
-omitted received time equals the provider time), `adjustments` (`seq` defaults to
-index+1), `tzOffsetHours`. Each checkpoint evaluates the same input at `nowSec`;
-`expect` is subset-compared with the DTO rendered so that every instant key `k`
-(`start`, `end`, `pausedAt`, `structuredEnd`, `lapsesAt`, `approvedAt`, ...) becomes
-`kSec` (seconds from the epoch, null stays null). Extra derived keys: `currentSlot`
-(`id#attempt`), `pendingIds`, and `slotsPartial` (slots matched by id and attempt).
+`testdata/vectors.json` is produced by the committed generator `testdata/gen_vectors.py`
+(`go generate`, or `go test -run TestVectorsAreReproducible -update`; the test fails when the
+file is stale). Inputs AND expected values in the generator are hand-computed from the rules
+above, never produced by the implementation, so a TypeScript mirror can reuse the file. Input
+instants are seconds from the epoch `2026-11-12T19:00:00Z`: `startSec`, `endSec`,
+`extensionSec`, `graceSec`, `minTurnSec`, `maxPauseSec`, `expected`, plan (`planRef` or
+`plan` with `lateTurnDurationSec`), evidence (`allConnected` + `allConnectedFromSec`, or
+`connections` with `startSec`, `endSec|null`, `startRecvSec`, `endRecvSec`; an omitted
+received time equals the provider time), `adjustments` (`seq` defaults to index+1),
+`tzOffsetHours`. Each checkpoint evaluates the same input at `nowSec`; `expect` is
+subset-compared with the DTO rendered so that every instant key `k` becomes `kSec` (seconds
+from the epoch, null stays null). Extra derived keys: `currentSlot` (`id#attempt`),
+`pendingIds`, and `slotsPartial` (slots matched by id and attempt).
+
+## Property tests
+
+`finality_test.go` uses an adversarial generator (30 s grid with many equal timestamps,
+received times equal to / 30 s before / up to 720 s after provider time, leaves received
+before joins, duplicate sessions, observers, random adjustments including pause/resume and
+early ends) with fixed seeds: a final slot never changes for a later reader; every final
+slot was shown as current at its start (no backdating); `timelineVersion` never decreases
+over time or over longer evidence prefixes; projections are never final; a member connected
+all along gets a turn.

@@ -31,6 +31,8 @@ type rec struct {
 	SlotResult
 	ran     bool
 	decided time.Time
+	// projected marks a record created while projecting past Now: never final or provisional.
+	projected bool
 	// finalAt is the instant the decision becomes final (never rewritten by later evidence).
 	finalAt time.Time
 }
@@ -42,18 +44,6 @@ type conn struct {
 	endRecv          time.Time
 }
 
-type wakeKind int
-
-const (
-	wNone wakeKind = iota
-	wMaster
-	wVote
-	wConfirm
-	wSlot
-	wMark
-	wEnd
-)
-
 type sim struct {
 	in  Input
 	now time.Time
@@ -62,7 +52,8 @@ type sim struct {
 	c   time.Time // closing anchor (scheduled end minus the closing duration)
 
 	conns map[string][]conn
-	ids   []string
+	ids   []string // expected members (plan owners, then Input.Expected) then observers
+	nExp  int      // number of expected members at the front of ids
 	idSet map[string]bool
 	marks []time.Time
 
@@ -78,7 +69,7 @@ type sim struct {
 	pausedAt       time.Time
 	started, ended bool
 	closingStarted bool
-	proj           bool      // projecting past Now: pending confirmations are assumed to hold
+	proj           bool      // projecting past Now
 	bt             time.Time // boundary of the current consideration episode (zero = none)
 	endedBy        string
 	structuredEnd  time.Time
@@ -88,11 +79,15 @@ type sim struct {
 	masterSince time.Time
 	earlyEnds   []*EarlyEndRecord
 	open        *EarlyEndRecord
+	pauseSince  time.Time
+	maxPause    time.Duration
+	expected    map[string]bool
+	receipts    int64
 }
 
-// connectedView reports whether id was connected at provider instant x as far as
-// the evidence received by v (capped at Now) shows.
-func (s *sim) connectedView(id string, x, v time.Time) bool {
+// connectedView reports whether id was connected at provider instant x as far as the evidence
+// received by v (capped at Now) shows. A leave counts once it is older than hold at x.
+func (s *sim) connectedView(id string, x, v time.Time, hold time.Duration) bool {
 	if v.After(s.now) {
 		v = s.now
 	}
@@ -100,7 +95,7 @@ func (s *sim) connectedView(id string, x, v time.Time) bool {
 		if c.startRecv.After(v) || c.start.After(x) {
 			continue
 		}
-		if c.end != nil && !c.endRecv.After(v) && !c.end.After(x) {
+		if c.end != nil && !c.endRecv.After(v) && !c.end.Add(hold).After(x) {
 			continue
 		}
 		return true
@@ -110,7 +105,7 @@ func (s *sim) connectedView(id string, x, v time.Time) bool {
 
 // connected is connectedView at the publication view: the evidence received by x itself.
 // A decision never uses evidence that was not yet received at the instant it takes effect.
-func (s *sim) connected(id string, x time.Time) bool { return s.connectedView(id, x, x) }
+func (s *sim) connected(id string, x time.Time) bool { return s.connectedView(id, x, x, 0) }
 
 // connectedDuring reports whether id had a connection overlapping [a, b] in the view v.
 func (s *sim) connectedDuring(id string, a, b, v time.Time) bool {
@@ -140,30 +135,22 @@ func (s *sim) firstJoin(id string, b time.Time) (time.Time, bool) {
 	return best, found
 }
 
-func (s *sim) connectedSet(t time.Time) []string {
+// voters is the early-end voter set at check instant t with the evidence received by v: members
+// connected at t, plus members who left less than Grace before t (a blip drops nobody).
+func (s *sim) voters(t, v time.Time) []string {
 	out := []string{}
 	for _, id := range s.ids {
-		if s.connected(id, t) {
+		if s.connectedView(id, t, v, s.g) {
 			out = append(out, id)
 		}
 	}
 	return out
 }
 
-func (s *sim) nextMark(after time.Time) (time.Time, bool) {
-	i := sort.Search(len(s.marks), func(i int) bool { return s.marks[i].After(after) })
-	if i == len(s.marks) {
-		return time.Time{}, false
-	}
-	return s.marks[i], true
-}
-
-// vacancy returns the instant the current master loses the seat: the first
-// instant a leave of the master (known by then) is older than Grace with no
-// reconnection.
-func (s *sim) vacancy() (time.Time, bool) {
-	var best time.Time
-	found := false
+// vacancies returns the instants the current master loses the seat: a leave (known by then)
+// older than Grace with no reconnection.
+func (s *sim) vacancies() []time.Time {
+	var out []time.Time
 	for _, c := range s.conns[s.master] {
 		if c.end == nil || c.end.Before(s.masterSince) {
 			continue
@@ -172,15 +159,12 @@ func (s *sim) vacancy() (time.Time, bool) {
 		if c.endRecv.After(v) {
 			v = c.endRecv
 		}
-		if v.Before(s.t) || (found && !v.Before(best)) {
-			continue
-		}
 		if s.connectedDuring(s.master, *c.end, v, v) {
 			continue
 		}
-		best, found = v, true
+		out = append(out, v)
 	}
-	return best, found
+	return out
 }
 
 func (s *sim) insertPoint() int {
@@ -205,22 +189,20 @@ func (s *sim) insert(sl *slot) {
 
 func (s *sim) newRec(sl *slot, start time.Time) *rec {
 	r := &rec{SlotResult: SlotResult{ID: sl.id, Kind: sl.kind, OwnerID: sl.owner, Attempt: sl.attempt, Late: sl.late,
-		Planned: sl.planned, Extended: sl.extended, Start: start, End: start}, decided: s.t, finalAt: s.t}
+		Planned: sl.planned, Extended: sl.extended, Start: start, End: start}, decided: s.t, finalAt: s.t, projected: s.proj}
 	s.recs = append(s.recs, r)
 	return r
 }
 
-// requeue applies skip-once: the first skip of a turn moves it to the end of
-// the speaking order; the +60 s does not carry over. A second master skip drops
-// it; an absent turn is never dropped for absence, it is re-queued again.
+// requeue applies skip-once: the first skip of a turn moves it to the end of the speaking order
+// (each re-queue is a new attempt, so (slot, attempt) is unique); the +60 s does not carry over.
+// A second master skip drops it; an absent turn is never dropped for absence, it is re-queued.
 func (s *sim) requeue(sl *slot, r *rec, reason string) {
 	r.SkipReason = reason
 	if !s.closingStarted && (sl.attempt == 1 || reason == "absent") {
 		r.Status = StatusSkipped
 		again := *sl
-		if again.attempt == 1 {
-			again.attempt = 2
-		}
+		again.attempt++
 		again.extended, again.confirmAt = false, time.Time{}
 		s.insert(&again)
 		return
@@ -233,15 +215,18 @@ func (s *sim) fits() bool {
 	return left > 0 && left >= s.in.Plan.MinTurn
 }
 
-// discover appends a turn for every participant who has joined (as far as the
-// view at t knows) and has no slot yet, in order of first join.
+// discover appends a turn for every expected member without a plan turn who has joined (as far as
+// the view at t knows), in order of first join. Without a LateTurnDuration they get no turn.
 func (s *sim) discover(t time.Time) {
+	if s.in.Plan.LateTurnDuration <= 0 {
+		return
+	}
 	type cand struct {
 		id string
 		at time.Time
 	}
 	var found []cand
-	for _, id := range s.ids {
+	for _, id := range s.ids[:s.nExp] {
 		if s.scheduled[id] {
 			continue
 		}
@@ -257,21 +242,8 @@ func (s *sim) discover(t time.Time) {
 	})
 	for _, f := range found {
 		s.scheduled[f.id] = true
-		d, ok := s.planned[f.id]
-		if !ok {
-			d = s.in.Plan.LateTurnDuration
-		}
-		s.insert(&slot{id: "late-" + f.id, kind: KindTurn, owner: f.id, planned: d, attempt: 1, late: true})
+		s.insert(&slot{id: "late-" + f.id, kind: KindTurn, owner: f.id, planned: s.in.Plan.LateTurnDuration, attempt: 1, late: true})
 	}
-}
-
-func (s *sim) awaiting() bool {
-	for id := range s.planned {
-		if !s.scheduled[id] {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *sim) begin() {
@@ -286,10 +258,8 @@ func (s *sim) begin() {
 		case KindClosing:
 			s.closing = sl
 		case KindTurn:
-			if s.connectedView(p.OwnerID, s.t, s.t.Add(s.g)) {
-				s.scheduled[p.OwnerID] = true
-				s.queue = append(s.queue, sl)
-			}
+			s.scheduled[p.OwnerID] = true
+			s.queue = append(s.queue, sl)
 		default:
 			s.queue = append(s.queue, sl)
 		}
@@ -348,7 +318,7 @@ func (s *sim) startNext() {
 			continue
 		}
 		if idx < 0 {
-			if !s.awaiting() && len(s.queue) == 0 {
+			if len(s.queue) == 0 {
 				s.startClosing()
 			}
 			return // waiting: no current slot
@@ -389,6 +359,10 @@ func (s *sim) startClosing() {
 }
 
 func (s *sim) finish(by string) {
+	if s.open != nil { // the structured agenda ended first: the request is moot
+		s.open.Outcome, s.open.ApprovedAt = EarlyEndLapsed, time.Time{}
+		s.open = nil
+	}
 	s.ended, s.endedBy, s.structuredEnd, s.paused = true, by, s.t, false
 	if s.cur != nil {
 		s.curRec.End, s.curRec.Truncated = s.t, true
@@ -405,52 +379,103 @@ func (s *sim) finish(by string) {
 	s.queue = nil
 }
 
-func (s *sim) nextWake(to time.Time) (time.Time, wakeKind) {
+// nextWake returns the next instant strictly after s.t, up to "to", at which something may change.
+// Every candidate is strictly later than s.t, so the loop always advances, and step handles all of
+// them at the instant (two coinciding wake-ups are never merged into one).
+func (s *sim) nextWake(to time.Time) (time.Time, bool) {
 	var best time.Time
-	kind := wNone
-	consider := func(w time.Time, k wakeKind) {
-		if !w.Before(s.t) && !w.After(to) && (kind == wNone || w.Before(best)) {
-			best, kind = w, k
+	found := false
+	consider := func(w time.Time) {
+		if w.After(s.t) && !w.After(to) && (!found || w.Before(best)) {
+			best, found = w, true
 		}
 	}
 	if s.master != "" {
-		if v, ok := s.vacancy(); ok {
-			consider(v, wMaster)
+		for _, v := range s.vacancies() {
+			consider(v)
 		}
 	}
+	if s.paused {
+		consider(s.pauseSince.Add(s.maxPause))
+	}
 	if s.open != nil {
-		if m, ok := s.nextMark(s.t); ok && !m.After(s.open.LapsesAt) {
-			consider(m, wVote)
-		}
-		if s.open.LapsesAt.After(s.t) {
-			consider(s.open.LapsesAt, wVote)
+		consider(s.open.LapsesAt)
+		if !s.open.ApprovedAt.IsZero() {
+			consider(s.open.ApprovedAt.Add(s.g))
 		}
 	}
 	if s.cur != nil && !s.cur.confirmAt.IsZero() {
-		consider(s.cur.confirmAt, wConfirm)
+		consider(s.cur.confirmAt)
 	}
 	if s.cur != nil && !s.paused {
-		end := s.t.Add(s.rem)
-		if s.cur.kind != KindClosing && end.After(s.c) {
-			end = s.c
+		consider(s.t.Add(s.rem))
+	}
+	if !s.closingStarted {
+		consider(s.c)
+	}
+	if s.cur == nil && !s.bt.IsZero() {
+		consider(s.bt.Add(s.g))
+	}
+	if i := sort.Search(len(s.marks), func(i int) bool { return s.marks[i].After(s.t) }); i < len(s.marks) {
+		consider(s.marks[i])
+	}
+	consider(s.in.End)
+	return best, found
+}
+
+// moveTo moves the clock to w, running the slot clock unless paused.
+func (s *sim) moveTo(w time.Time) {
+	if s.cur != nil && !s.paused {
+		s.rem -= w.Sub(s.t)
+	}
+	s.t = w
+}
+
+// step processes everything due at s.t, in a fixed order. It is idempotent.
+func (s *sim) step() {
+	if s.ended {
+		return
+	}
+	for _, v := range s.vacancies() {
+		if s.master != "" && !v.After(s.t) {
+			s.master, s.paused = "", false
 		}
-		consider(end, wSlot)
 	}
-	if !s.closingStarted && !s.ended {
-		consider(s.c, wSlot)
+	if s.paused && !s.pauseSince.Add(s.maxPause).After(s.t) {
+		s.paused = false
 	}
-	if s.cur == nil && !s.ended && !s.closingStarted {
-		if m, ok := s.nextMark(s.t); ok {
-			consider(m, wMark)
+	s.stepVote()
+	if s.ended {
+		return
+	}
+	if s.cur != nil && !s.cur.confirmAt.IsZero() && !s.t.Before(s.cur.confirmAt) {
+		sl, r := s.cur, s.curRec
+		sl.confirmAt = time.Time{}
+		if !s.proj && !s.connectedView(sl.owner, r.Start, s.t, 0) {
+			// The evidence that arrived within Grace shows the owner was not connected at the
+			// boundary: the turn is replaced now (never backdated) and the next one starts now.
+			r.Start, r.End, r.ran, r.finalAt = s.t, s.t, false, s.t
+			s.cur, s.curRec = nil, nil
+			s.requeue(sl, r, "absent")
+			s.bt = time.Time{}
 		}
-		if d := s.bt.Add(s.g); !s.bt.IsZero() && d.After(s.t) {
-			consider(d, wMark)
+	}
+	if s.cur != nil {
+		switch {
+		case s.cur.kind != KindClosing && !s.closingStarted && !s.t.Before(s.c):
+			s.curRec.End, s.curRec.Truncated = s.t, s.rem > 0
+			s.cur, s.curRec = nil, nil
+		case !s.paused && s.rem <= 0:
+			s.curRec.End, s.curRec.Truncated = s.t, false
+			s.cur, s.curRec = nil, nil
 		}
 	}
-	if !s.ended {
-		consider(s.in.End, wEnd)
+	if s.cur == nil {
+		s.startNext()
 	}
-	return best, kind
+	if !s.ended && !s.t.Before(s.in.End) {
+		s.finish("scheduled_end")
+	}
 }
 
 func (s *sim) advance(to time.Time) {
@@ -460,76 +485,73 @@ func (s *sim) advance(to time.Time) {
 	if !s.started {
 		return
 	}
+	s.step()
 	for {
-		w, k := s.nextWake(to)
-		if k == wNone {
+		w, ok := s.nextWake(to)
+		if !ok {
 			break
 		}
-		if s.cur != nil && !s.paused {
-			s.rem -= w.Sub(s.t)
-		}
-		s.t = w
-		switch k {
-		case wMaster:
-			s.master, s.paused = "", false
-		case wVote:
-			if s.open != nil && !w.After(s.open.LapsesAt) {
-				s.tryPass(w)
-			}
-		case wConfirm:
-			sl, r := s.cur, s.curRec
-			sl.confirmAt = time.Time{}
-			if !s.proj && !s.connectedView(sl.owner, r.Start, w) {
-				// the evidence that arrived within Grace shows the owner was not connected: the
-				// turn ends now (never backdated) and the next turn starts now.
-				r.Start, r.End, r.ran, r.finalAt = w, w, false, w
-				s.cur, s.curRec = nil, nil
-				s.requeue(sl, r, "absent")
-				s.startNext()
-			}
-		case wSlot:
-			if s.cur != nil {
-				s.curRec.End, s.curRec.Truncated = w, s.rem > 0
-				s.cur, s.curRec = nil, nil
-			}
-			s.startNext()
-		case wMark:
-			s.startNext()
-		default: // wEnd
-			s.finish("scheduled_end")
-		}
+		s.moveTo(w)
+		s.step()
 	}
 	if s.t.Before(to) {
-		if s.cur != nil && !s.paused {
-			s.rem -= to.Sub(s.t)
-		}
-		s.t = to
-	}
-	s.lapse(to)
-}
-
-func (s *sim) lapse(at time.Time) {
-	if s.open != nil && at.After(s.open.LapsesAt) {
-		s.open.Outcome = EarlyEndLapsed
-		s.open = nil
+		s.moveTo(to)
+		s.step()
 	}
 }
 
-// tryPass applies D-155 (a): the request passes when everyone connected at t has approved.
+// tryPass applies D-155 (a) at check instant t: the request passes (provisionally, effective at
+// t+Grace) when everyone connected at t has approved. Voters are by the evidence received by t.
 func (s *sim) tryPass(t time.Time) {
-	set := s.connectedSet(t)
-	s.open.Voters = set
-	if len(set) == 0 {
+	if !s.open.ApprovedAt.IsZero() {
 		return
+	}
+	set := s.voters(t, t)
+	s.open.Voters = set
+	if s.allApproved(set) {
+		s.open.ApprovedAt = t
+	}
+}
+
+func (s *sim) allApproved(set []string) bool {
+	if len(set) == 0 {
+		return false
 	}
 	for _, id := range set {
 		if !contains(s.open.Approvals, id) {
-			return
+			return false
 		}
 	}
-	s.open.Outcome, s.open.ApprovedAt = EarlyEndApproved, t
-	s.open = nil
-	s.finish("early_end")
+	return true
+}
+
+// stepVote evaluates the open end-early request at s.t: a provisional pass becomes effective at
+// ApprovedAt+Grace if, with the evidence received by then, everyone who was connected at ApprovedAt
+// has approved; otherwise the request goes on until it lapses.
+func (s *sim) stepVote() {
+	o := s.open
+	if o == nil {
+		return
+	}
+	if !o.ApprovedAt.IsZero() {
+		if s.t.Before(o.ApprovedAt.Add(s.g)) {
+			return
+		}
+		set := s.voters(o.ApprovedAt, s.t)
+		if s.allApproved(set) {
+			o.Voters, o.Outcome, o.EffectiveAt = set, EarlyEndApproved, s.t
+			s.open = nil
+			s.finish("early_end")
+			return
+		}
+		o.ApprovedAt = time.Time{}
+	}
+	if s.t.After(o.LapsesAt) {
+		o.Outcome = EarlyEndLapsed
+		s.open = nil
+		return
+	}
+	s.tryPass(s.t)
 }
 
 func contains(list []string, id string) bool {
@@ -571,6 +593,7 @@ func (s *sim) skipCurrent() {
 	r.End, r.ran = s.t, false
 	s.cur, s.curRec = nil, nil
 	s.requeue(sl, r, "master")
+	s.bt = time.Time{}
 	s.startNext()
 }
 
@@ -649,7 +672,7 @@ func (s *sim) apply(a Adjustment) Error {
 		if s.cur == nil {
 			return ErrNoCurrentSlot
 		}
-		s.paused, s.pausedAt = true, a.At
+		s.paused, s.pausedAt, s.pauseSince = true, a.At, a.At
 	case AdjResume:
 		if !s.paused {
 			return ErrNotPaused
@@ -718,18 +741,20 @@ func validate(in *Input) error {
 			owners[sl.OwnerID] = true
 		}
 	}
-	if closings > 1 || in.Plan.MinTurn < 0 || in.Plan.LateTurnDuration < 0 {
+	if closings > 1 || in.Plan.MinTurn < 0 || in.Plan.LateTurnDuration < 0 || in.Plan.MaxPause < 0 {
 		return ErrInvalidPlan
 	}
-	for id := range in.Connections {
+	for _, id := range in.Expected {
 		if id == "" {
 			return ErrEmptyParticipantID
 		}
 		if ids["late-"+id] {
 			return ErrDuplicateSlotID
 		}
-		if !owners[id] && in.Plan.LateTurnDuration <= 0 {
-			return ErrLateTurnDurationRequired
+	}
+	for id := range in.Connections {
+		if id == "" {
+			return ErrEmptyParticipantID
 		}
 	}
 	seqs := map[int]bool{}
@@ -751,7 +776,10 @@ func Compute(in Input) (Result, error) {
 		return Result{}, err
 	}
 	s := &sim{in: in, now: in.Now.UTC(), g: in.Grace, idSet: map[string]bool{}, scheduled: map[string]bool{},
-		planned: map[string]time.Duration{}, conns: map[string][]conn{}}
+		planned: map[string]time.Duration{}, conns: map[string][]conn{}, expected: map[string]bool{}, maxPause: in.Plan.MaxPause}
+	if s.maxPause == 0 {
+		s.maxPause = DefaultMaxPause
+	}
 	s.in.Start, s.in.End = in.Start.UTC(), in.End.UTC()
 	if s.g == 0 {
 		s.g = DefaultGrace
@@ -763,17 +791,29 @@ func Compute(in Input) (Result, error) {
 		}
 	}
 	var extra []string
-	for id := range in.Connections {
-		if _, ok := s.planned[id]; !ok {
+	for _, id := range in.Expected {
+		if _, ok := s.planned[id]; !ok && !contains(extra, id) {
 			extra = append(extra, id)
 		}
 	}
 	sort.Strings(extra)
 	s.ids = append(s.ids, extra...)
+	s.nExp = len(s.ids)
+	for _, id := range s.ids {
+		s.expected[id] = true
+	}
+	var obs []string
+	for id := range in.Connections {
+		if !s.expected[id] {
+			obs = append(obs, id)
+		}
+	}
+	sort.Strings(obs)
+	s.ids = append(s.ids, obs...)
 	for _, id := range s.ids {
 		s.idSet[id] = true
 	}
-	res := Result{Now: s.now, CurrentIndex: -1, Pending: []PendingTurn{}, Slots: []SlotResult{}, EarlyEnds: []EarlyEndRecord{},
+	res := Result{Now: s.now, CurrentIndex: -1, Observers: []string{}, Expected: []ExpectedMember{}, Pending: []PendingTurn{}, Slots: []SlotResult{}, EarlyEnds: []EarlyEndRecord{},
 		Unscheduled: []string{}, Rejected: []Rejection{}, NotYetEffective: []int{}, ReviewReasons: []string{}}
 	s.normalise(&res)
 	closeDur := time.Duration(0)
@@ -798,9 +838,7 @@ func Compute(in Input) (Result, error) {
 			continue
 		}
 		evs = append(evs, event{at: a.At.UTC(), idx: i})
-		if int64(a.Seq) > res.Version {
-			res.Version = int64(a.Seq)
-		}
+		res.Version++
 	}
 	sort.SliceStable(evs, func(i, j int) bool {
 		if !evs[i].at.Equal(evs[j].at) {
@@ -818,8 +856,12 @@ func Compute(in Input) (Result, error) {
 			res.Rejected = append(res.Rejected, Rejection{Index: e.idx, Seq: a.Seq, Kind: a.Kind, Err: err})
 		}
 	}
+	if s.now.Before(s.in.Start) {
+		s.proj = true // nothing has happened yet: every slot is a projection
+	}
 	s.begin()
 	s.advance(s.now)
+	res.Version += s.receipts
 	sort.Slice(res.Rejected, func(i, j int) bool { return res.Rejected[i].Index < res.Rejected[j].Index })
 
 	// Snapshot at Now, before projecting the rest of the meeting.
@@ -841,17 +883,25 @@ func Compute(in Input) (Result, error) {
 		curRec = nil
 	}
 	if curRec != nil {
-		res.SlotElapsed, res.SlotRemaining, res.Speaker = s.cur.duration()-s.rem, s.rem, curRec.OwnerID
+		rem := s.rem
+		if s.cur.kind != KindClosing && s.c.Sub(s.now) < rem {
+			rem = s.c.Sub(s.now)
+		}
+		res.SlotElapsed, res.SlotRemaining, res.Speaker = s.cur.duration()-s.rem, rem, curRec.OwnerID
+	}
+	res.EffectiveNow = s.now
+	if phase == PhaseWaiting {
+		res.Waiting = s.waiting()
 	}
 	if phase == PhaseStructured || phase == PhaseWaiting {
 		res.Paused = s.paused
 		if s.paused {
-			res.PausedAt = s.pausedAt
+			res.PausedAt, res.EffectiveNow = s.pausedAt, s.pausedAt
 		}
 	}
 	res.Phase, res.Informal = phase, phase == PhaseInformal || phase == PhaseExtension
 	res.Master = s.master
-	voters := s.connectedSet(s.now)
+	voters := s.voters(s.now, s.now)
 	for _, e := range s.earlyEnds { // snapshot at Now: the projection below must not lapse a request
 		c := *e
 		if c.Outcome == EarlyEndPending {
@@ -859,7 +909,7 @@ func Compute(in Input) (Result, error) {
 		}
 		res.EarlyEnds = append(res.EarlyEnds, c)
 	}
-
+	res.Provisional = s.open != nil && !s.open.ApprovedAt.IsZero()
 	waitingProvisional := phase == PhaseWaiting && !s.bt.IsZero() && s.bt.Add(s.g).After(s.now)
 	s.proj = true
 	// Projection: assume no further adjustment (a paused slot resumes at PausedAt, so times stay frozen).
@@ -877,20 +927,24 @@ func Compute(in Input) (Result, error) {
 	for i, r := range s.recs {
 		if r.ran {
 			switch {
+			case r.projected:
+				r.Status = StatusPending
 			case curRec != nil && i == curIdx:
 				r.Status = StatusCurrent
-			case curRec != nil && i < curIdx, curRec == nil && !s.now.Before(r.Start):
-				r.Status = StatusDone
 			default:
-				r.Status = StatusPending
+				r.Status = StatusDone
 			}
 		}
-		r.Provisional = !r.decided.After(s.now) && r.finalAt.After(s.now)
-		r.Final = !r.decided.After(s.now) && !r.finalAt.After(s.now)
-		if r.Final {
-			res.Version++
+		if !r.projected {
+			r.Provisional = r.finalAt.After(s.now)
+			r.Final = !r.Provisional
+			if r.Provisional {
+				r.ProvisionalUntil = r.finalAt
+			} else {
+				res.Version++
+			}
+			res.Provisional = res.Provisional || r.Provisional
 		}
-		res.Provisional = res.Provisional || r.Provisional
 		if i == curIdx && curRec != nil {
 			res.CurrentIndex = i
 		}
@@ -916,7 +970,7 @@ func Compute(in Input) (Result, error) {
 		at time.Time
 	}
 	var un []cand
-	for _, id := range s.ids {
+	for _, id := range s.ids[:s.nExp] {
 		if !s.scheduled[id] {
 			if at, ok := s.firstJoin(id, s.now); ok {
 				un = append(un, cand{id, at})
@@ -931,6 +985,20 @@ func Compute(in Input) (Result, error) {
 	})
 	for _, u := range un {
 		res.Unscheduled = append(res.Unscheduled, u.id)
+	}
+	for i, id := range s.ids {
+		if i >= s.nExp {
+			res.Observers = append(res.Observers, id)
+			continue
+		}
+		st := StateAbsent
+		switch {
+		case s.connected(id, s.now):
+			st = StateConnected
+		case len(s.conns[id]) > 0:
+			st = StateLeft
+		}
+		res.Expected = append(res.Expected, ExpectedMember{ID: id, State: st})
 	}
 	return res, nil
 }
@@ -970,9 +1038,15 @@ func (s *sim) normalise(res *Result) {
 			}
 			usable = true
 			s.conns[id] = append(s.conns[id], c)
-			marks[c.start], marks[c.startRecv], marks[c.start.Add(s.g)] = true, true, true
+			// Wake marks are the instants this evidence takes effect: never a provider instant earlier
+			// than the evidence was received.
+			s.receipts++
+			eff := later(c.start, c.startRecv)
+			marks[eff], marks[eff.Add(s.g)] = true, true
 			if c.end != nil {
-				marks[*c.end], marks[c.endRecv], marks[c.end.Add(s.g)] = true, true, true
+				s.receipts++
+				eff = later(*c.end, c.endRecv)
+				marks[eff], marks[eff.Add(s.g)], marks[later(c.end.Add(s.g), c.endRecv)] = true, true, true
 			}
 		}
 	}
@@ -988,4 +1062,31 @@ func (s *sim) normalise(res *Result) {
 		res.NeedsReview = true
 		res.ReviewReasons = append(res.ReviewReasons, "invalid_interval")
 	}
+}
+
+func later(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+// waiting says who the room is waiting for (PhaseWaiting only).
+func (s *sim) waiting() *Waiting {
+	w := &Waiting{Until: s.c, Reason: WaitAbsent, For: []string{}}
+	var connected []string
+	for _, sl := range s.queue { // only turns can be unrunnable; a blocked first attempt returns at once
+		if sl.attempt == 1 && !s.connected(sl.owner, s.now) {
+			return &Waiting{For: []string{sl.owner}, Until: s.bt.Add(s.g), Reason: WaitGrace}
+		}
+		if s.connected(sl.owner, s.now) {
+			connected = append(connected, sl.owner)
+		} else if !contains(w.For, sl.owner) {
+			w.For = append(w.For, sl.owner)
+		}
+	}
+	if len(connected) > 0 {
+		w.Reason, w.For = WaitNoFit, connected
+	}
+	return w
 }

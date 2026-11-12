@@ -10,10 +10,12 @@ const wireTime = "2006-01-02T15:04:05.000Z"
 // RFC 3339 UTC strings (null when absent), durations are integer milliseconds
 // with an "Ms" suffix, ordering is stable (slots in start order, rejections
 // and not-yet-effective adjustments by input index). The client can run its own
-// currentStep(timeline, now): while PausedAt is set every slot time is frozen
-// (projected as if resumed at PausedAt) and shifts once, on resume.
+// currentStep(timeline, now): while paused, evaluate at EffectiveNow (= PausedAt):
+// every slot time is frozen there (projected as if resumed at PausedAt) and shifts
+// once, on resume. SlotRemainingMs already accounts for the anchored closing.
 type Timeline struct {
 	ServerNow          string             `json:"serverNow"`
+	EffectiveNow       string             `json:"effectiveNow"`
 	Phase              Phase              `json:"phase"`
 	Provisional        bool               `json:"provisional"`
 	TimelineVersion    int64              `json:"timelineVersion"`
@@ -38,6 +40,17 @@ type Timeline struct {
 	Unscheduled        []string           `json:"unscheduled"`
 	Rejected           []RejectionDTO     `json:"rejected"`
 	NotYetEffective    []int              `json:"notYetEffective"`
+	WaitingFor         []string           `json:"waitingFor"`
+	WaitingUntil       *string            `json:"waitingUntil"`
+	WaitingReason      WaitReason         `json:"waitingReason"`
+	Expected           []TimelineExpected `json:"expected"`
+	Observers          []string           `json:"observers"`
+}
+
+// TimelineExpected is an expected member and their state on the wire.
+type TimelineExpected struct {
+	ID    string        `json:"id"`
+	State ExpectedState `json:"state"`
 }
 
 // TimelineSlot is one slot instance on the wire.
@@ -55,7 +68,9 @@ type TimelineSlot struct {
 	Truncated   bool       `json:"truncated"`
 	SkipReason  string     `json:"skipReason"`
 	Provisional bool       `json:"provisional"`
-	Final       bool       `json:"final"`
+	// ProvisionalUntil is when a provisional slot becomes final (null otherwise).
+	ProvisionalUntil *string `json:"provisionalUntil"`
+	Final            bool    `json:"final"`
 }
 
 // PendingTurnDTO is a pending turn on the wire.
@@ -73,6 +88,7 @@ type TimelineEarlyEnd struct {
 	Approvals   []string        `json:"approvals"`
 	Outcome     EarlyEndOutcome `json:"outcome"`
 	ApprovedAt  *string         `json:"approvedAt"`
+	EffectiveAt *string         `json:"effectiveAt"`
 }
 
 // RejectionDTO is a rejected adjustment on the wire.
@@ -95,7 +111,7 @@ func ms(d time.Duration) int64 { return d.Milliseconds() }
 
 // Timeline converts the result to its JSON wire shape.
 func (r Result) Timeline() Timeline {
-	t := Timeline{ServerNow: *wire(r.Now), Phase: r.Phase, Provisional: r.Provisional, TimelineVersion: r.Version, NeedsReview: r.NeedsReview,
+	t := Timeline{ServerNow: *wire(r.Now), EffectiveNow: *wire(r.EffectiveNow), Phase: r.Phase, Provisional: r.Provisional, TimelineVersion: r.Version, NeedsReview: r.NeedsReview,
 		ReviewReasons: r.ReviewReasons, Paused: r.Paused, PausedAt: wire(r.PausedAt), Master: r.Master,
 		CurrentIndex: r.CurrentIndex, Speaker: r.Speaker, SlotElapsedMs: ms(r.SlotElapsed), SlotRemainingMs: ms(r.SlotRemaining),
 		MeetingElapsedMs: ms(r.MeetingElapsed), MeetingRemainingMs: ms(r.MeetingRemaining), Informal: r.Informal,
@@ -105,17 +121,25 @@ func (r Result) Timeline() Timeline {
 	for _, s := range r.Slots {
 		t.Slots = append(t.Slots, TimelineSlot{ID: s.ID, Kind: s.Kind, OwnerID: s.OwnerID, Attempt: s.Attempt, Late: s.Late,
 			PlannedMs: ms(s.Planned), Extended: s.Extended, Status: s.Status, Start: wire(s.Start), End: wire(s.End),
-			Truncated: s.Truncated, SkipReason: s.SkipReason, Provisional: s.Provisional, Final: s.Final})
+			Truncated: s.Truncated, SkipReason: s.SkipReason, Provisional: s.Provisional, ProvisionalUntil: wire(s.ProvisionalUntil), Final: s.Final})
 	}
 	for _, p := range r.Pending {
 		t.Pending = append(t.Pending, PendingTurnDTO(p))
 	}
 	for _, e := range r.EarlyEnds {
 		t.EarlyEnds = append(t.EarlyEnds, TimelineEarlyEnd{RequestedAt: *wire(e.RequestedAt), RequestedBy: e.RequestedBy,
-			LapsesAt: *wire(e.LapsesAt), Voters: e.Voters, Approvals: e.Approvals, Outcome: e.Outcome, ApprovedAt: wire(e.ApprovedAt)})
+			LapsesAt: *wire(e.LapsesAt), Voters: e.Voters, Approvals: e.Approvals, Outcome: e.Outcome, ApprovedAt: wire(e.ApprovedAt), EffectiveAt: wire(e.EffectiveAt)})
 	}
 	for _, x := range r.Rejected {
 		t.Rejected = append(t.Rejected, RejectionDTO(x))
+	}
+	t.WaitingFor, t.Observers = []string{}, r.Observers
+	if r.Waiting != nil {
+		t.WaitingFor, t.WaitingUntil, t.WaitingReason = r.Waiting.For, wire(r.Waiting.Until), r.Waiting.Reason
+	}
+	t.Expected = []TimelineExpected{}
+	for _, e := range r.Expected {
+		t.Expected = append(t.Expected, TimelineExpected(e))
 	}
 	return t
 }

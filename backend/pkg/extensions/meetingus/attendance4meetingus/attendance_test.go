@@ -305,6 +305,55 @@ func TestEarlyEndDoesNotShortenWindow(t *testing.T) {
 	}
 }
 
+func earlyEndFact(t *testing.T, e EarlyEnd, conns map[string][]Interval) *EarlyEndFact {
+	var ps []Participant
+	for _, id := range []string{"A", "B", "C"} {
+		ps = append(ps, Participant{ID: id, Connections: conns[id], Completeness: Completeness{EventsComplete: true, AnalyticsComplete: true}})
+	}
+	res, err := Compute(Input{Start: at(0), End: at(1200), Participants: ps, EarlyEnd: &e})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res.EarlyEnd
+}
+
+// D-155 (a) with Grace: a participant who left less than Grace before the vote still counts as a voter.
+func TestEarlyEndVotersIncludeARecentLeaver(t *testing.T) {
+	conns := map[string][]Interval{"A": {{Start: at(-60)}}, "B": {{Start: at(-60)}}, "C": {iv(-60, 245)}}
+	f := earlyEndFact(t, EarlyEnd{At: at(250), Approvers: []string{"A", "B"}}, conns)
+	if f.Unanimous || len(f.ConnectedAtEnd) != 3 || f.MissingApprovals[0] != "C" {
+		t.Fatalf("default grace: %+v", f)
+	}
+	f = earlyEndFact(t, EarlyEnd{At: at(250), Approvers: []string{"A", "B"}, Grace: 2 * time.Second}, conns)
+	if !f.Unanimous || len(f.ConnectedAtEnd) != 2 {
+		t.Fatalf("2 s grace: %+v", f)
+	}
+}
+
+// MA1: a difference between the agenda's voters and the voters derived from complete evidence flags review.
+func TestEarlyEndMismatchWithTheAgenda(t *testing.T) {
+	conns := map[string][]Interval{"A": {{Start: at(-60)}}, "B": {{Start: at(-60)}}, "C": {{Start: at(245)}}}
+	base := EarlyEnd{At: at(250), Approvers: []string{"A", "B"}}
+	check := func(agenda []string, want bool) {
+		e := base
+		e.AgendaVoters = agenda
+		f := earlyEndFact(t, e, conns)
+		got := false
+		for _, r := range f.ReviewReasons {
+			got = got || r == ReasonEarlyEndMismatch
+		}
+		if got != want || f.NeedsReview != want {
+			t.Fatalf("agenda %v: reasons %v", agenda, f.ReviewReasons)
+		}
+	}
+	check(nil, false)                          // the agenda's voters are not supplied
+	check([]string{"A", "B", "C"}, false)      // agreement
+	check([]string{"C", "B", "A", "A"}, false) // order and duplicates do not matter
+	check([]string{"A", "B"}, true)            // the agenda never saw C join (late evidence)
+	check([]string{"A", "B", "D"}, true)       // same size, different member
+	check([]string{}, true)
+}
+
 func TestWaitingNeverCountedAsConnected(t *testing.T) {
 	in := Input{Start: at(0), End: at(100), Participants: []Participant{{ID: "A", Waiting: []Interval{iv(0, 50)}, Completeness: Completeness{true, true}}}}
 	res, _ := Compute(in)
