@@ -1,265 +1,1362 @@
 {
-  "schema": "attendance4meetingus golden vectors v1. All instants are integer seconds relative to the epoch (the scheduled window start in the examples is usually 0). The Go harness maps sec -> epoch+sec. See ../README.md section 'Golden vectors'.",
-  "epoch": "2026-11-12T19:00:00Z",
-  "vectors": [
-    {
-      "name": "ac-attendance-evidence",
-      "covers": "reusable-group-video-room AC:attendance-evidence",
-      "input": {
-        "startSec": 0, "endSec": 1200,
-        "participants": [
-          {"id": "A", "connections": [{"startSec": 0, "endSec": 180}, {"startSec": 120, "endSec": 240}], "eventsComplete": true, "analyticsComplete": true},
-          {"id": "B", "connections": [{"startSec": -300, "endSec": 60}, {"startSec": 600, "endSec": 840}], "eventsComplete": true, "analyticsComplete": true}
+ "schema": "attendance4meetingus golden vectors v1. All instants are integer seconds relative to the epoch (the scheduled window start in the examples is usually 0). The Go harness maps sec -> epoch+sec. Optional expect keys: 'order' (participant IDs in output order), per-participant 'lowerBoundSec', per-join 'simultaneous'. See ../README.md section 'Golden vectors'.",
+ "epoch": "2026-11-12T19:00:00Z",
+ "vectors": [
+  {
+   "name": "ac-attendance-evidence",
+   "covers": "reusable-group-video-room AC:attendance-evidence",
+   "input": {
+    "startSec": 0,
+    "endSec": 1200,
+    "participants": [
+     {
+      "id": "A",
+      "connections": [
+       {
+        "startSec": 0,
+        "endSec": 180
+       },
+       {
+        "startSec": 120,
+        "endSec": 240
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     },
+     {
+      "id": "B",
+      "connections": [
+       {
+        "startSec": -300,
+        "endSec": 60
+       },
+       {
+        "startSec": 600,
+        "endSec": 840
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     }
+    ]
+   },
+   "expect": {
+    "needsReview": false,
+    "participants": {
+     "A": {
+      "connectedSec": 240,
+      "firstJoinSec": 0,
+      "lastLeaveSec": 240,
+      "waitingSec": 0,
+      "needsReview": false,
+      "reasons": [],
+      "joins": [
+       {
+        "atSec": 0,
+        "others": [
+         "B"
         ]
-      },
-      "expect": {
-        "needsReview": false,
-        "participants": {
-          "A": {"connectedSec": 240, "firstJoinSec": 0, "lastLeaveSec": 240, "waitingSec": 0, "needsReview": false, "reasons": [], "joins": [{"atSec": 0, "others": ["B"]}]},
-          "B": {"connectedSec": 300, "firstJoinSec": 0, "lastLeaveSec": 840, "rawFirstJoinSec": -300, "rawLastLeaveSec": 840, "waitingSec": 0, "needsReview": false, "reasons": [], "joins": [{"atSec": 600, "others": []}]}
-        }
-      }
-    },
-    {
-      "name": "pg-intervals-merged",
-      "covers": "peer-groups meeting.md pg-intervals-merged",
-      "input": {
-        "startSec": 0, "endSec": 1200,
-        "participants": [
-          {"id": "A", "connections": [{"startSec": 0, "endSec": 180}, {"startSec": 120, "endSec": 240}], "eventsComplete": true, "analyticsComplete": true},
-          {"id": "B", "connections": [{"startSec": 0, "endSec": 120}, {"startSec": 600, "endSec": 720}, {"startSec": 1080, "endSec": 1200}], "eventsComplete": true, "analyticsComplete": true}
-        ]
-      },
-      "expect": {
-        "participants": {
-          "A": {"connectedSec": 240, "firstJoinSec": 0, "lastLeaveSec": 240, "waitingSec": 0, "needsReview": false, "reasons": [], "joins": [{"atSec": 0, "others": ["B"]}]},
-          "B": {"connectedSec": 360, "firstJoinSec": 0, "lastLeaveSec": 1200, "waitingSec": 0, "needsReview": false, "reasons": [], "joins": [{"atSec": 0, "others": ["A"]}, {"atSec": 600, "others": []}, {"atSec": 1080, "others": []}]}
-        }
-      }
-    },
-    {
-      "name": "pg-pre-start-not-counted",
-      "covers": "peer-groups meeting.md pg-pre-start-not-counted",
-      "input": {
-        "startSec": 0, "endSec": 1200,
-        "participants": [
-          {"id": "C", "connections": [{"startSec": -300, "endSec": 240}, {"startSec": 1200, "endSec": 1800}], "eventsComplete": true, "analyticsComplete": true}
-        ]
-      },
-      "expect": {
-        "participants": {
-          "C": {"connectedSec": 240, "firstJoinSec": 0, "lastLeaveSec": 240, "rawFirstJoinSec": -300, "rawLastLeaveSec": 1800, "waitingSec": 0, "needsReview": false, "reasons": [], "joins": []}
-        }
-      }
-    },
-    {
-      "name": "ac-late-join-recording-wait",
-      "covers": "reusable-group-video-room AC:late-join-recording-wait (19:14-19:16 waiting, connected 19:16-19:20)",
-      "input": {
-        "startSec": 0, "endSec": 1200,
-        "participants": [
-          {"id": "M", "connections": [{"startSec": 0, "endSec": 1200}], "eventsComplete": true, "analyticsComplete": true},
-          {"id": "L", "connections": [{"startSec": 960, "endSec": 1200}], "waiting": [{"startSec": 840, "endSec": 960}], "eventsComplete": true, "analyticsComplete": true}
-        ]
-      },
-      "expect": {
-        "needsReview": true,
-        "participants": {
-          "M": {"connectedSec": 1200, "firstJoinSec": 0, "lastLeaveSec": 1200, "waitingSec": 0, "needsReview": false, "reasons": [], "joins": [{"atSec": 0, "others": []}]},
-          "L": {"connectedSec": 240, "firstJoinSec": 960, "lastLeaveSec": 1200, "waitingSec": 120, "needsReview": true, "reasons": ["waiting_in_window"], "joins": [{"atSec": 960, "others": ["M"]}]}
-        }
-      }
-    },
-    {
-      "name": "analytics-missing-is-review-not-missed",
-      "input": {
-        "startSec": 0, "endSec": 1200,
-        "participants": [
-          {"id": "A", "connections": [{"startSec": 0, "endSec": 120}], "eventsComplete": true, "analyticsComplete": false}
-        ]
-      },
-      "expect": {
-        "needsReview": true,
-        "participants": {
-          "A": {"connectedSec": 120, "firstJoinSec": 0, "lastLeaveSec": 120, "waitingSec": 0, "needsReview": true, "reasons": ["analytics_missing"], "joins": [{"atSec": 0, "others": []}]}
-        }
-      }
-    },
-    {
-      "name": "open-ended-connection",
-      "input": {
-        "startSec": 0, "endSec": 1200,
-        "participants": [
-          {"id": "X", "connections": [{"startSec": 600, "endSec": null}], "eventsComplete": true, "analyticsComplete": true}
-        ]
-      },
-      "expect": {
-        "participants": {
-          "X": {"connectedSec": 600, "firstJoinSec": 600, "lastLeaveSec": 1200, "rawFirstJoinSec": 600, "rawLastLeaveSec": null, "waitingSec": 0, "needsReview": true, "reasons": ["open_ended_connection"], "joins": [{"atSec": 600, "others": []}]}
-        }
-      }
-    },
-    {
-      "name": "early-end-unanimous",
-      "covers": "peer-groups meeting.md pg-early-end-marks-present (facts side)",
-      "input": {
-        "startSec": 0, "endSec": 1200,
-        "participants": [
-          {"id": "A", "connections": [{"startSec": 0, "endSec": 300}], "eventsComplete": true, "analyticsComplete": true},
-          {"id": "B", "connections": [{"startSec": 0, "endSec": 300}], "eventsComplete": true, "analyticsComplete": true},
-          {"id": "C", "connections": [{"startSec": 0, "endSec": 300}], "eventsComplete": true, "analyticsComplete": true},
-          {"id": "D", "connections": [], "eventsComplete": true, "analyticsComplete": true}
-        ],
-        "earlyEnd": {"atSec": 240, "approvers": ["A", "B", "C"]}
-      },
-      "expect": {
-        "needsReview": false,
-        "earlyEnd": {"atSec": 240, "approvers": ["A", "B", "C"], "connectedAtEnd": ["A", "B", "C"], "missingApprovals": [], "approversNotConnected": [], "unanimous": true, "needsReview": false, "reasons": []},
-        "participants": {
-          "A": {"connectedSec": 300, "firstJoinSec": 0, "lastLeaveSec": 300, "waitingSec": 0, "needsReview": false, "reasons": [], "joins": [{"atSec": 0, "others": ["B", "C"]}], "connectedAtEarlyEnd": true, "connectedAfterEarlyEndSec": 60},
-          "D": {"connectedSec": 0, "firstJoinSec": null, "lastLeaveSec": null, "waitingSec": 0, "needsReview": false, "reasons": [], "joins": [], "connectedAtEarlyEnd": false, "connectedAfterEarlyEndSec": 0}
-        }
-      }
-    },
-    {
-      "name": "early-end-not-unanimous",
-      "covers": "peer-groups meeting.md pg-early-end-unanimous (facts side): C connected but did not approve; D approved while absent",
-      "input": {
-        "startSec": 0, "endSec": 1200,
-        "participants": [
-          {"id": "A", "connections": [{"startSec": 0, "endSec": 300}], "eventsComplete": true, "analyticsComplete": true},
-          {"id": "B", "connections": [{"startSec": 0, "endSec": 300}], "eventsComplete": true, "analyticsComplete": true},
-          {"id": "C", "connections": [{"startSec": 0, "endSec": 300}], "eventsComplete": true, "analyticsComplete": true}
-        ],
-        "earlyEnd": {"atSec": 240, "approvers": ["B", "A", "A", "D"]}
-      },
-      "expect": {
-        "earlyEnd": {"atSec": 240, "approvers": ["A", "B", "D"], "connectedAtEnd": ["A", "B", "C"], "missingApprovals": ["C"], "approversNotConnected": ["D"], "unanimous": false, "needsReview": false, "reasons": []}
-      }
-    },
-    {
-      "name": "pg-window-after-early-end",
-      "covers": "peer-groups meeting.md pg-window-after-early-end: the window is NOT shortened by the early end",
-      "input": {
-        "startSec": 0, "endSec": 1200,
-        "participants": [
-          {"id": "A", "connections": [{"startSec": 0, "endSec": 1200}], "eventsComplete": true, "analyticsComplete": true},
-          {"id": "B", "connections": [{"startSec": 0, "endSec": 300}], "eventsComplete": true, "analyticsComplete": true},
-          {"id": "C", "connections": [{"startSec": 0, "endSec": 300}], "eventsComplete": true, "analyticsComplete": true},
-          {"id": "D", "connections": [{"startSec": 60, "endSec": 180}, {"startSec": 480, "endSec": 660}], "eventsComplete": true, "analyticsComplete": true}
-        ],
-        "earlyEnd": {"atSec": 240, "approvers": ["A", "B", "C"]}
-      },
-      "expect": {
-        "participants": {
-          "D": {"connectedSec": 300, "firstJoinSec": 60, "lastLeaveSec": 660, "waitingSec": 0, "needsReview": false, "reasons": [], "joins": [{"atSec": 60, "others": ["A", "B", "C"]}, {"atSec": 480, "others": ["A"]}], "connectedAtEarlyEnd": false, "connectedAfterEarlyEndSec": 180}
-        }
-      }
-    },
-    {
-      "name": "pg-late-alone-after-early-end",
-      "covers": "peer-groups meeting.md pg-late-alone-after-early-end: join evidence shows nobody else connected and 360 s remaining",
-      "input": {
-        "startSec": 0, "endSec": 1200,
-        "participants": [
-          {"id": "A", "connections": [{"startSec": 0, "endSec": 360}], "eventsComplete": true, "analyticsComplete": true},
-          {"id": "B", "connections": [{"startSec": 0, "endSec": 360}], "eventsComplete": true, "analyticsComplete": true},
-          {"id": "D", "connections": [{"startSec": 840, "endSec": 900}], "eventsComplete": true, "analyticsComplete": true}
-        ],
-        "earlyEnd": {"atSec": 240, "approvers": ["A", "B"]}
-      },
-      "expect": {
-        "participants": {
-          "D": {"connectedSec": 60, "firstJoinSec": 840, "lastLeaveSec": 900, "waitingSec": 0, "needsReview": false, "reasons": [], "joins": [{"atSec": 840, "others": [], "remainingSec": 360}], "connectedAtEarlyEnd": false, "connectedAfterEarlyEndSec": 60}
-        }
-      }
-    },
-    {
-      "name": "duplicates-out-of-order-multi-row",
-      "input": {
-        "startSec": 0, "endSec": 1200,
-        "participants": [
-          {"id": "A", "connections": [{"startSec": 120, "endSec": 240}, {"startSec": 0, "endSec": 180}, {"startSec": 0, "endSec": 180}], "eventsComplete": true, "analyticsComplete": true},
-          {"id": "A", "connections": [{"startSec": 120, "endSec": 240}, {"startSec": 100, "endSec": 110}], "eventsComplete": false, "analyticsComplete": true}
-        ]
-      },
-      "expect": {
-        "participants": {
-          "A": {"connectedSec": 240, "firstJoinSec": 0, "lastLeaveSec": 240, "waitingSec": 0, "needsReview": true, "reasons": ["events_incomplete"], "joins": [{"atSec": 0, "others": []}]}
-        }
-      }
-    },
-    {
-      "name": "unknown-completeness-defaults-to-review",
-      "input": {
-        "startSec": 0, "endSec": 1200,
-        "participants": [{"id": "Z", "connections": []}]
-      },
-      "expect": {
-        "needsReview": true,
-        "participants": {
-          "Z": {"connectedSec": 0, "firstJoinSec": null, "lastLeaveSec": null, "waitingSec": 0, "needsReview": true, "reasons": ["events_incomplete", "analytics_missing"], "joins": []}
-        }
-      }
-    },
-    {
-      "name": "reversed-interval-is-corrupt-evidence",
-      "input": {
-        "startSec": 0, "endSec": 1200,
-        "participants": [
-          {"id": "Y", "connections": [{"startSec": 300, "endSec": 100}, {"startSec": 0, "endSec": 60}], "eventsComplete": true, "analyticsComplete": true}
-        ]
-      },
-      "expect": {
-        "participants": {
-          "Y": {"connectedSec": 60, "firstJoinSec": 0, "lastLeaveSec": 60, "waitingSec": 0, "needsReview": true, "reasons": ["invalid_interval"], "joins": [{"atSec": 0, "others": []}]}
-        }
-      }
-    },
-    {
-      "name": "complete-evidence-with-no-connection-is-a-fact-not-a-review",
-      "input": {
-        "startSec": 0, "endSec": 1200,
-        "participants": [{"id": "W", "connections": [], "eventsComplete": true, "analyticsComplete": true}]
-      },
-      "expect": {
-        "needsReview": false,
-        "participants": {
-          "W": {"connectedSec": 0, "firstJoinSec": null, "lastLeaveSec": null, "waitingSec": 0, "needsReview": false, "reasons": [], "joins": []}
-        }
-      }
-    },
-    {
-      "name": "early-end-population-unverified",
-      "input": {
-        "startSec": 0, "endSec": 1200,
-        "participants": [
-          {"id": "A", "connections": [{"startSec": 0, "endSec": 300}], "eventsComplete": true, "analyticsComplete": true},
-          {"id": "B", "connections": [{"startSec": 0, "endSec": 300}], "eventsComplete": true, "analyticsComplete": false}
-        ],
-        "earlyEnd": {"atSec": 240, "approvers": ["A", "B"]}
-      },
-      "expect": {
-        "needsReview": true,
-        "earlyEnd": {"atSec": 240, "approvers": ["A", "B"], "connectedAtEnd": ["A", "B"], "missingApprovals": [], "approversNotConnected": [], "unanimous": true, "needsReview": true, "reasons": ["early_end_population_unverified"]},
-        "participants": {
-          "B": {"connectedSec": 300, "firstJoinSec": 0, "lastLeaveSec": 300, "waitingSec": 0, "needsReview": true, "reasons": ["analytics_missing"], "joins": [{"atSec": 0, "others": ["A"]}]}
-        }
-      }
-    },
-    {
-      "name": "touching-intervals-merge-and-waiting-open",
-      "input": {
-        "startSec": 0, "endSec": 1200,
-        "participants": [
-          {"id": "A", "connections": [{"startSec": 0, "endSec": 60}, {"startSec": 60, "endSec": 120}], "waiting": [{"startSec": 1100, "endSec": null}, {"startSec": -50, "endSec": -10}], "eventsComplete": true, "analyticsComplete": true}
-        ]
-      },
-      "expect": {
-        "participants": {
-          "A": {"connectedSec": 120, "firstJoinSec": 0, "lastLeaveSec": 120, "waitingSec": 100, "needsReview": true, "reasons": ["open_ended_waiting", "waiting_in_window"], "joins": [{"atSec": 0, "others": []}]}
-        }
-      }
+       }
+      ]
+     },
+     "B": {
+      "connectedSec": 300,
+      "firstJoinSec": 0,
+      "lastLeaveSec": 840,
+      "rawFirstJoinSec": -300,
+      "rawLastLeaveSec": 840,
+      "waitingSec": 0,
+      "needsReview": false,
+      "reasons": [],
+      "joins": [
+       {
+        "atSec": 600,
+        "others": []
+       }
+      ]
+     }
     }
-  ]
+   }
+  },
+  {
+   "name": "pg-intervals-merged",
+   "covers": "peer-groups meeting.md pg-intervals-merged",
+   "input": {
+    "startSec": 0,
+    "endSec": 1200,
+    "participants": [
+     {
+      "id": "A",
+      "connections": [
+       {
+        "startSec": 0,
+        "endSec": 180
+       },
+       {
+        "startSec": 120,
+        "endSec": 240
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     },
+     {
+      "id": "B",
+      "connections": [
+       {
+        "startSec": 0,
+        "endSec": 120
+       },
+       {
+        "startSec": 600,
+        "endSec": 720
+       },
+       {
+        "startSec": 1080,
+        "endSec": 1200
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     }
+    ]
+   },
+   "expect": {
+    "participants": {
+     "A": {
+      "connectedSec": 240,
+      "firstJoinSec": 0,
+      "lastLeaveSec": 240,
+      "waitingSec": 0,
+      "needsReview": false,
+      "reasons": [],
+      "joins": [
+       {
+        "atSec": 0,
+        "others": [],
+        "simultaneous": [
+         "B"
+        ]
+       }
+      ]
+     },
+     "B": {
+      "connectedSec": 360,
+      "firstJoinSec": 0,
+      "lastLeaveSec": 1200,
+      "waitingSec": 0,
+      "needsReview": false,
+      "reasons": [],
+      "joins": [
+       {
+        "atSec": 0,
+        "others": []
+       },
+       {
+        "atSec": 600,
+        "others": []
+       },
+       {
+        "atSec": 1080,
+        "others": []
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "pg-pre-start-not-counted",
+   "covers": "peer-groups meeting.md pg-pre-start-not-counted",
+   "input": {
+    "startSec": 0,
+    "endSec": 1200,
+    "participants": [
+     {
+      "id": "C",
+      "connections": [
+       {
+        "startSec": -300,
+        "endSec": 240
+       },
+       {
+        "startSec": 1200,
+        "endSec": 1800
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     }
+    ]
+   },
+   "expect": {
+    "participants": {
+     "C": {
+      "connectedSec": 240,
+      "firstJoinSec": 0,
+      "lastLeaveSec": 240,
+      "rawFirstJoinSec": -300,
+      "rawLastLeaveSec": 1800,
+      "waitingSec": 0,
+      "needsReview": false,
+      "reasons": [],
+      "joins": []
+     }
+    }
+   }
+  },
+  {
+   "name": "ac-late-join-recording-wait",
+   "covers": "reusable-group-video-room AC:late-join-recording-wait (19:14-19:16 waiting, connected 19:16-19:20)",
+   "input": {
+    "startSec": 0,
+    "endSec": 1200,
+    "participants": [
+     {
+      "id": "M",
+      "connections": [
+       {
+        "startSec": 0,
+        "endSec": 1200
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     },
+     {
+      "id": "L",
+      "connections": [
+       {
+        "startSec": 960,
+        "endSec": 1200
+       }
+      ],
+      "waiting": [
+       {
+        "startSec": 840,
+        "endSec": 960
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     }
+    ]
+   },
+   "expect": {
+    "needsReview": true,
+    "participants": {
+     "M": {
+      "connectedSec": 1200,
+      "firstJoinSec": 0,
+      "lastLeaveSec": 1200,
+      "waitingSec": 0,
+      "needsReview": false,
+      "reasons": [],
+      "joins": [
+       {
+        "atSec": 0,
+        "others": []
+       }
+      ]
+     },
+     "L": {
+      "connectedSec": 240,
+      "firstJoinSec": 960,
+      "lastLeaveSec": 1200,
+      "waitingSec": 120,
+      "needsReview": true,
+      "reasons": [
+       "waiting_in_window"
+      ],
+      "joins": [
+       {
+        "atSec": 960,
+        "others": [
+         "M"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "analytics-missing-is-review-not-missed",
+   "input": {
+    "startSec": 0,
+    "endSec": 1200,
+    "participants": [
+     {
+      "id": "A",
+      "connections": [
+       {
+        "startSec": 0,
+        "endSec": 120
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": false
+     }
+    ]
+   },
+   "expect": {
+    "needsReview": true,
+    "participants": {
+     "A": {
+      "connectedSec": 120,
+      "firstJoinSec": 0,
+      "lastLeaveSec": 120,
+      "waitingSec": 0,
+      "needsReview": true,
+      "reasons": [
+       "analytics_missing"
+      ],
+      "joins": [
+       {
+        "atSec": 0,
+        "others": []
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "open-ended-connection",
+   "input": {
+    "startSec": 0,
+    "endSec": 1200,
+    "participants": [
+     {
+      "id": "X",
+      "connections": [
+       {
+        "startSec": 600,
+        "endSec": null
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     }
+    ]
+   },
+   "expect": {
+    "participants": {
+     "X": {
+      "connectedSec": 600,
+      "firstJoinSec": 600,
+      "lastLeaveSec": 1200,
+      "rawFirstJoinSec": 600,
+      "rawLastLeaveSec": null,
+      "waitingSec": 0,
+      "needsReview": true,
+      "reasons": [
+       "open_ended_connection"
+      ],
+      "joins": [
+       {
+        "atSec": 600,
+        "others": []
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "early-end-unanimous",
+   "covers": "peer-groups meeting.md pg-early-end-marks-present (facts side)",
+   "input": {
+    "startSec": 0,
+    "endSec": 1200,
+    "participants": [
+     {
+      "id": "A",
+      "connections": [
+       {
+        "startSec": 0,
+        "endSec": 300
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     },
+     {
+      "id": "B",
+      "connections": [
+       {
+        "startSec": 0,
+        "endSec": 300
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     },
+     {
+      "id": "C",
+      "connections": [
+       {
+        "startSec": 0,
+        "endSec": 300
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     },
+     {
+      "id": "D",
+      "connections": [],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     }
+    ],
+    "earlyEnd": {
+     "atSec": 240,
+     "approvers": [
+      "A",
+      "B",
+      "C"
+     ]
+    }
+   },
+   "expect": {
+    "needsReview": false,
+    "earlyEnd": {
+     "atSec": 240,
+     "approvers": [
+      "A",
+      "B",
+      "C"
+     ],
+     "connectedAtEnd": [
+      "A",
+      "B",
+      "C"
+     ],
+     "missingApprovals": [],
+     "approversNotConnected": [],
+     "unanimous": true,
+     "needsReview": false,
+     "reasons": []
+    },
+    "participants": {
+     "A": {
+      "connectedSec": 300,
+      "firstJoinSec": 0,
+      "lastLeaveSec": 300,
+      "waitingSec": 0,
+      "needsReview": false,
+      "reasons": [],
+      "joins": [
+       {
+        "atSec": 0,
+        "others": [],
+        "simultaneous": [
+         "B",
+         "C"
+        ]
+       }
+      ],
+      "connectedAtEarlyEnd": true,
+      "connectedAfterEarlyEndSec": 60
+     },
+     "D": {
+      "connectedSec": 0,
+      "firstJoinSec": null,
+      "lastLeaveSec": null,
+      "waitingSec": 0,
+      "needsReview": false,
+      "reasons": [],
+      "joins": [],
+      "connectedAtEarlyEnd": false,
+      "connectedAfterEarlyEndSec": 0
+     }
+    }
+   }
+  },
+  {
+   "name": "early-end-not-unanimous",
+   "covers": "peer-groups meeting.md pg-early-end-unanimous (facts side): C connected but did not approve; D approved while absent",
+   "input": {
+    "startSec": 0,
+    "endSec": 1200,
+    "participants": [
+     {
+      "id": "A",
+      "connections": [
+       {
+        "startSec": 0,
+        "endSec": 300
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     },
+     {
+      "id": "B",
+      "connections": [
+       {
+        "startSec": 0,
+        "endSec": 300
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     },
+     {
+      "id": "C",
+      "connections": [
+       {
+        "startSec": 0,
+        "endSec": 300
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     }
+    ],
+    "earlyEnd": {
+     "atSec": 240,
+     "approvers": [
+      "B",
+      "A",
+      "A",
+      "D"
+     ]
+    }
+   },
+   "expect": {
+    "earlyEnd": {
+     "atSec": 240,
+     "approvers": [
+      "A",
+      "B",
+      "D"
+     ],
+     "connectedAtEnd": [
+      "A",
+      "B",
+      "C"
+     ],
+     "missingApprovals": [
+      "C"
+     ],
+     "approversNotConnected": [
+      "D"
+     ],
+     "unanimous": false,
+     "needsReview": false,
+     "reasons": []
+    }
+   }
+  },
+  {
+   "name": "pg-window-after-early-end",
+   "covers": "peer-groups meeting.md pg-window-after-early-end: the window is NOT shortened by the early end",
+   "input": {
+    "startSec": 0,
+    "endSec": 1200,
+    "participants": [
+     {
+      "id": "A",
+      "connections": [
+       {
+        "startSec": 0,
+        "endSec": 1200
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     },
+     {
+      "id": "B",
+      "connections": [
+       {
+        "startSec": 0,
+        "endSec": 300
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     },
+     {
+      "id": "C",
+      "connections": [
+       {
+        "startSec": 0,
+        "endSec": 300
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     },
+     {
+      "id": "D",
+      "connections": [
+       {
+        "startSec": 60,
+        "endSec": 180
+       },
+       {
+        "startSec": 480,
+        "endSec": 660
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     }
+    ],
+    "earlyEnd": {
+     "atSec": 240,
+     "approvers": [
+      "A",
+      "B",
+      "C"
+     ]
+    }
+   },
+   "expect": {
+    "participants": {
+     "D": {
+      "connectedSec": 300,
+      "firstJoinSec": 60,
+      "lastLeaveSec": 660,
+      "waitingSec": 0,
+      "needsReview": false,
+      "reasons": [],
+      "joins": [
+       {
+        "atSec": 60,
+        "others": [
+         "A",
+         "B",
+         "C"
+        ]
+       },
+       {
+        "atSec": 480,
+        "others": [
+         "A"
+        ]
+       }
+      ],
+      "connectedAtEarlyEnd": false,
+      "connectedAfterEarlyEndSec": 180
+     }
+    }
+   }
+  },
+  {
+   "name": "pg-late-alone-after-early-end",
+   "covers": "peer-groups meeting.md pg-late-alone-after-early-end: join evidence shows nobody else connected and 360 s remaining",
+   "input": {
+    "startSec": 0,
+    "endSec": 1200,
+    "participants": [
+     {
+      "id": "A",
+      "connections": [
+       {
+        "startSec": 0,
+        "endSec": 360
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     },
+     {
+      "id": "B",
+      "connections": [
+       {
+        "startSec": 0,
+        "endSec": 360
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     },
+     {
+      "id": "D",
+      "connections": [
+       {
+        "startSec": 840,
+        "endSec": 900
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     }
+    ],
+    "earlyEnd": {
+     "atSec": 240,
+     "approvers": [
+      "A",
+      "B"
+     ]
+    }
+   },
+   "expect": {
+    "participants": {
+     "D": {
+      "connectedSec": 60,
+      "firstJoinSec": 840,
+      "lastLeaveSec": 900,
+      "waitingSec": 0,
+      "needsReview": false,
+      "reasons": [],
+      "joins": [
+       {
+        "atSec": 840,
+        "others": [],
+        "remainingSec": 360
+       }
+      ],
+      "connectedAtEarlyEnd": false,
+      "connectedAfterEarlyEndSec": 60
+     }
+    }
+   }
+  },
+  {
+   "name": "duplicates-out-of-order-multi-row",
+   "input": {
+    "startSec": 0,
+    "endSec": 1200,
+    "participants": [
+     {
+      "id": "A",
+      "connections": [
+       {
+        "startSec": 120,
+        "endSec": 240
+       },
+       {
+        "startSec": 0,
+        "endSec": 180
+       },
+       {
+        "startSec": 0,
+        "endSec": 180
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     },
+     {
+      "id": "A",
+      "connections": [
+       {
+        "startSec": 120,
+        "endSec": 240
+       },
+       {
+        "startSec": 100,
+        "endSec": 110
+       }
+      ],
+      "eventsComplete": false,
+      "analyticsComplete": true
+     }
+    ]
+   },
+   "expect": {
+    "participants": {
+     "A": {
+      "connectedSec": 240,
+      "firstJoinSec": 0,
+      "lastLeaveSec": 240,
+      "waitingSec": 0,
+      "needsReview": true,
+      "reasons": [
+       "events_incomplete"
+      ],
+      "joins": [
+       {
+        "atSec": 0,
+        "others": []
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "unknown-completeness-defaults-to-review",
+   "input": {
+    "startSec": 0,
+    "endSec": 1200,
+    "participants": [
+     {
+      "id": "Z",
+      "connections": []
+     }
+    ]
+   },
+   "expect": {
+    "needsReview": true,
+    "participants": {
+     "Z": {
+      "connectedSec": 0,
+      "firstJoinSec": null,
+      "lastLeaveSec": null,
+      "waitingSec": 0,
+      "needsReview": true,
+      "reasons": [
+       "events_incomplete",
+       "analytics_missing"
+      ],
+      "joins": []
+     }
+    }
+   }
+  },
+  {
+   "name": "reversed-interval-is-corrupt-evidence",
+   "input": {
+    "startSec": 0,
+    "endSec": 1200,
+    "participants": [
+     {
+      "id": "Y",
+      "connections": [
+       {
+        "startSec": 300,
+        "endSec": 100
+       },
+       {
+        "startSec": 0,
+        "endSec": 60
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     }
+    ]
+   },
+   "expect": {
+    "participants": {
+     "Y": {
+      "connectedSec": 60,
+      "firstJoinSec": 0,
+      "lastLeaveSec": 60,
+      "waitingSec": 0,
+      "needsReview": true,
+      "reasons": [
+       "invalid_interval"
+      ],
+      "joins": [
+       {
+        "atSec": 0,
+        "others": []
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "complete-evidence-with-no-connection-is-a-fact-not-a-review",
+   "input": {
+    "startSec": 0,
+    "endSec": 1200,
+    "participants": [
+     {
+      "id": "W",
+      "connections": [],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     }
+    ]
+   },
+   "expect": {
+    "needsReview": false,
+    "participants": {
+     "W": {
+      "connectedSec": 0,
+      "firstJoinSec": null,
+      "lastLeaveSec": null,
+      "waitingSec": 0,
+      "needsReview": false,
+      "reasons": [],
+      "joins": []
+     }
+    }
+   }
+  },
+  {
+   "name": "early-end-population-unverified",
+   "input": {
+    "startSec": 0,
+    "endSec": 1200,
+    "participants": [
+     {
+      "id": "A",
+      "connections": [
+       {
+        "startSec": 0,
+        "endSec": 300
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     },
+     {
+      "id": "B",
+      "connections": [
+       {
+        "startSec": 0,
+        "endSec": 300
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": false
+     }
+    ],
+    "earlyEnd": {
+     "atSec": 240,
+     "approvers": [
+      "A",
+      "B"
+     ]
+    }
+   },
+   "expect": {
+    "needsReview": true,
+    "earlyEnd": {
+     "atSec": 240,
+     "approvers": [
+      "A",
+      "B"
+     ],
+     "connectedAtEnd": [
+      "A",
+      "B"
+     ],
+     "missingApprovals": [],
+     "approversNotConnected": [],
+     "unanimous": true,
+     "needsReview": true,
+     "reasons": [
+      "early_end_population_unverified"
+     ]
+    },
+    "participants": {
+     "B": {
+      "connectedSec": 300,
+      "firstJoinSec": 0,
+      "lastLeaveSec": 300,
+      "waitingSec": 0,
+      "needsReview": true,
+      "reasons": [
+       "analytics_missing"
+      ],
+      "joins": [
+       {
+        "atSec": 0,
+        "others": [],
+        "simultaneous": [
+         "A"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "touching-intervals-merge-and-waiting-open",
+   "input": {
+    "startSec": 0,
+    "endSec": 1200,
+    "participants": [
+     {
+      "id": "A",
+      "connections": [
+       {
+        "startSec": 0,
+        "endSec": 60
+       },
+       {
+        "startSec": 60,
+        "endSec": 120
+       }
+      ],
+      "waiting": [
+       {
+        "startSec": 1100,
+        "endSec": null
+       },
+       {
+        "startSec": -50,
+        "endSec": -10
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     }
+    ]
+   },
+   "expect": {
+    "participants": {
+     "A": {
+      "connectedSec": 120,
+      "firstJoinSec": 0,
+      "lastLeaveSec": 120,
+      "waitingSec": 100,
+      "needsReview": true,
+      "reasons": [
+       "open_ended_waiting",
+       "waiting_in_window"
+      ],
+      "joins": [
+       {
+        "atSec": 0,
+        "others": []
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "simultaneous-joins-after-start-flag-review",
+   "covers": "review item m4: two first joins at the same instant are not decided",
+   "input": {
+    "startSec": 0,
+    "endSec": 1200,
+    "participants": [
+     {
+      "id": "D",
+      "connections": [
+       {
+        "startSec": 840,
+        "endSec": 900
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     },
+     {
+      "id": "E",
+      "connections": [
+       {
+        "startSec": 840,
+        "endSec": 900
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     }
+    ]
+   },
+   "expect": {
+    "needsReview": true,
+    "participants": {
+     "D": {
+      "connectedSec": 60,
+      "firstJoinSec": 840,
+      "lastLeaveSec": 900,
+      "waitingSec": 0,
+      "needsReview": true,
+      "reasons": [
+       "simultaneous_join"
+      ],
+      "joins": [
+       {
+        "atSec": 840,
+        "others": [],
+        "simultaneous": [
+         "E"
+        ],
+        "remainingSec": 360
+       }
+      ]
+     },
+     "E": {
+      "connectedSec": 60,
+      "firstJoinSec": 840,
+      "lastLeaveSec": 900,
+      "waitingSec": 0,
+      "needsReview": true,
+      "reasons": [
+       "simultaneous_join"
+      ],
+      "joins": [
+       {
+        "atSec": 840,
+        "others": [],
+        "simultaneous": [
+         "D"
+        ],
+        "remainingSec": 360
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "pg-late-too-late-and-with-others",
+   "covers": "peer-groups pg-late-too-late / pg-late-with-others: remaining time to the ORIGINAL end at each join",
+   "input": {
+    "startSec": 0,
+    "endSec": 1200,
+    "participants": [
+     {
+      "id": "A",
+      "connections": [
+       {
+        "startSec": 0,
+        "endSec": 1200
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     },
+     {
+      "id": "D",
+      "connections": [
+       {
+        "startSec": 780,
+        "endSec": 1500
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     },
+     {
+      "id": "F",
+      "connections": [
+       {
+        "startSec": 1020,
+        "endSec": 1500
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     },
+     {
+      "id": "G",
+      "connections": [
+       {
+        "startSec": 960,
+        "endSec": 1500
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     }
+    ],
+    "earlyEnd": {
+     "atSec": 240,
+     "approvers": [
+      "A"
+     ]
+    }
+   },
+   "expect": {
+    "participants": {
+     "D": {
+      "connectedSec": 420,
+      "firstJoinSec": 780,
+      "lastLeaveSec": 1200,
+      "waitingSec": 0,
+      "needsReview": false,
+      "reasons": [],
+      "joins": [
+       {
+        "atSec": 780,
+        "others": [
+         "A"
+        ],
+        "remainingSec": 420
+       }
+      ],
+      "connectedAfterEarlyEndSec": 420
+     },
+     "F": {
+      "connectedSec": 180,
+      "firstJoinSec": 1020,
+      "lastLeaveSec": 1200,
+      "waitingSec": 0,
+      "needsReview": false,
+      "reasons": [],
+      "joins": [
+       {
+        "atSec": 1020,
+        "others": [
+         "A",
+         "D",
+         "G"
+        ],
+        "remainingSec": 180
+       }
+      ]
+     },
+     "G": {
+      "connectedSec": 240,
+      "firstJoinSec": 960,
+      "lastLeaveSec": 1200,
+      "waitingSec": 0,
+      "needsReview": false,
+      "reasons": [],
+      "joins": [
+       {
+        "atSec": 960,
+        "others": [
+         "A",
+         "D"
+        ],
+        "remainingSec": 240
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "open-connection-after-window-end-no-review-and-lower-bound",
+   "input": {
+    "startSec": 0,
+    "endSec": 1200,
+    "participants": [
+     {
+      "id": "A",
+      "connections": [
+       {
+        "startSec": 0,
+        "endSec": 600
+       },
+       {
+        "startSec": 1300,
+        "endSec": null
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     },
+     {
+      "id": "B",
+      "connections": [
+       {
+        "startSec": 1000,
+        "endSec": null
+       },
+       {
+        "startSec": 0,
+        "endSec": 100
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     }
+    ]
+   },
+   "expect": {
+    "participants": {
+     "A": {
+      "connectedSec": 600,
+      "lowerBoundSec": 600,
+      "firstJoinSec": 0,
+      "lastLeaveSec": 600,
+      "waitingSec": 0,
+      "needsReview": false,
+      "reasons": [],
+      "joins": [
+       {
+        "atSec": 0,
+        "others": [],
+        "simultaneous": [
+         "B"
+        ]
+       }
+      ]
+     },
+     "B": {
+      "connectedSec": 300,
+      "lowerBoundSec": 100,
+      "firstJoinSec": 0,
+      "lastLeaveSec": 1200,
+      "waitingSec": 0,
+      "needsReview": true,
+      "reasons": [
+       "open_ended_connection"
+      ],
+      "joins": [
+       {
+        "atSec": 0,
+        "others": [],
+        "simultaneous": [
+         "A"
+        ]
+       },
+       {
+        "atSec": 1000,
+        "others": []
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "roster-member-without-evidence-and-sorted-output",
+   "input": {
+    "startSec": 0,
+    "endSec": 1200,
+    "roster": [
+     "Z",
+     "B"
+    ],
+    "participants": [
+     {
+      "id": "B",
+      "connections": [
+       {
+        "startSec": 0,
+        "endSec": 300
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     },
+     {
+      "id": "A",
+      "connections": [
+       {
+        "startSec": 0,
+        "endSec": 300
+       }
+      ],
+      "eventsComplete": true,
+      "analyticsComplete": true
+     }
+    ]
+   },
+   "expect": {
+    "order": [
+     "A",
+     "B",
+     "Z"
+    ],
+    "needsReview": true,
+    "participants": {
+     "Z": {
+      "connectedSec": 0,
+      "firstJoinSec": null,
+      "lastLeaveSec": null,
+      "waitingSec": 0,
+      "needsReview": true,
+      "reasons": [
+       "events_incomplete",
+       "analytics_missing",
+       "no_evidence"
+      ],
+      "joins": []
+     }
+    }
+   }
+  }
+ ]
 }

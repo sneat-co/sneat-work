@@ -11,6 +11,8 @@ package attendance4meetingus
 import (
 	"sort"
 	"time"
+
+	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/meetingtime4meetingus"
 )
 
 // Error is a typed, comparable error code (use errors.Is).
@@ -44,17 +46,19 @@ const (
 	ReasonInvalidInterval ReviewReason = "invalid_interval"
 	// ReasonWaitingInWindow: authorised waiting time (recording-stop hold) falls inside the window.
 	ReasonWaitingInWindow ReviewReason = "waiting_in_window"
+	// ReasonSimultaneousJoin: another participant first connected at exactly the same instant, so
+	// "was someone already there" cannot be decided from the evidence.
+	ReasonSimultaneousJoin ReviewReason = "simultaneous_join"
+	// ReasonNoEvidence: a roster member has no evidence row at all.
+	ReasonNoEvidence ReviewReason = "no_evidence"
 	// ReasonEarlyEndPopulationUnverified: some participant's evidence is incomplete, so the
 	// set "connected at the early end" may be wrong.
 	ReasonEarlyEndPopulationUnverified ReviewReason = "early_end_population_unverified"
 )
 
-// Interval is a half-open interval [Start, End). A nil End means open-ended
-// (no leave/end event was received).
-type Interval struct {
-	Start time.Time  `json:"start"`
-	End   *time.Time `json:"end,omitempty"`
-}
+// Interval is the shared connection-evidence type. Only its provider times
+// (Start, End) are used here; End nil means open-ended.
+type Interval = meetingtime4meetingus.Interval
 
 // Completeness holds the per-participant evidence flags supplied by the caller.
 // The zero value means "nothing is known to be complete" and yields review-required.
@@ -82,6 +86,9 @@ type EarlyEnd struct {
 
 // Input is everything Compute needs.
 type Input struct {
+	// Roster, when set, lists every participant who must get a facts row; a
+	// roster member with no evidence gets zero facts flagged ReasonNoEvidence.
+	Roster []string `json:"roster,omitempty"`
 	// Start and End are the scheduled window [Start, End). End is the ORIGINAL
 	// scheduled end; an early end never shortens it.
 	Start        time.Time     `json:"start"`
@@ -93,8 +100,11 @@ type Input struct {
 // Join is the evidence for one join instant inside the window.
 type Join struct {
 	At time.Time `json:"at"`
-	// OthersConnected are the IDs (sorted) of the other participants connected at At.
+	// OthersConnected are the IDs (sorted) of the other participants whose connection was
+	// open strictly before At (started before At and still open at At).
 	OthersConnected []string `json:"othersConnected"`
+	// Simultaneous are the IDs (sorted) of other participants whose connection started at exactly At.
+	Simultaneous []string `json:"simultaneous"`
 	// RemainingToEnd is the original window end minus At.
 	RemainingToEnd time.Duration `json:"remainingToEnd"`
 }
@@ -104,8 +114,10 @@ type Facts struct {
 	ID string `json:"id"`
 	// Merged is the union of connection intervals clipped to the window, sorted, disjoint.
 	Merged []Interval `json:"merged"`
-	// Connected is the total length of Merged.
+	// Connected is the total length of Merged (open-ended connections count up to the window end).
 	Connected time.Duration `json:"connected"`
+	// ConnectedLowerBound counts closed connections only: a lost leave can never credit time here.
+	ConnectedLowerBound time.Duration `json:"connectedLowerBound"`
 	// FirstJoin / LastLeave are the earliest start / latest end of Merged (nil when none).
 	// LastLeave is the window end when the last interval was open-ended.
 	FirstJoin *time.Time `json:"firstJoin,omitempty"`
@@ -288,6 +300,7 @@ type grouped struct {
 	id           string
 	conn, wait   []span
 	invalid      bool
+	noEvidence   bool
 	completeness Completeness
 }
 
@@ -306,7 +319,8 @@ func uniq(ids []string) []string {
 
 func reasons(set map[ReviewReason]bool) []ReviewReason {
 	order := []ReviewReason{ReasonEventsIncomplete, ReasonAnalyticsMissing, ReasonOpenEndedConnection,
-		ReasonOpenEndedWaiting, ReasonInvalidInterval, ReasonWaitingInWindow, ReasonEarlyEndPopulationUnverified}
+		ReasonOpenEndedWaiting, ReasonInvalidInterval, ReasonWaitingInWindow, ReasonSimultaneousJoin, ReasonNoEvidence,
+		ReasonEarlyEndPopulationUnverified}
 	out := []ReviewReason{}
 	for _, r := range order {
 		if set[r] {
@@ -347,6 +361,18 @@ func Compute(in Input) (Result, error) {
 		g.invalid = g.invalid || bad1 || bad2
 	}
 
+	for _, id := range in.Roster {
+		if id == "" {
+			return Result{}, ErrEmptyParticipantID
+		}
+		if byID[id] == nil {
+			g := &grouped{id: id, noEvidence: true}
+			byID[id] = g
+			groups = append(groups, g)
+		}
+	}
+	sort.SliceStable(groups, func(i, j int) bool { return groups[i].id < groups[j].id })
+
 	// merged (unclipped) connection spans per participant, used for "others connected".
 	rawMerged := map[string][]span{}
 	for _, g := range groups {
@@ -361,6 +387,28 @@ func Compute(in Input) (Result, error) {
 		}
 		sort.Strings(ids)
 		return ids
+	}
+
+	// connectedBefore splits the other participants into those whose connection was open strictly
+	// before t and those whose connection started at exactly t.
+	connectedBefore := func(t time.Time, exclude string) (before, same []string) {
+		before, same = []string{}, []string{}
+		for _, g := range groups {
+			if g.id == exclude {
+				continue
+			}
+			for _, sp := range rawMerged[g.id] {
+				switch {
+				case sp.start.Equal(t):
+					same = append(same, g.id)
+				case sp.start.Before(t) && (sp.open || t.Before(sp.end)):
+					before = append(before, g.id)
+				}
+			}
+		}
+		sort.Strings(before)
+		sort.Strings(same)
+		return before, same
 	}
 
 	res := Result{Start: in.Start, End: in.End, Participants: []Facts{}}
@@ -381,8 +429,14 @@ func Compute(in Input) (Result, error) {
 		if g.invalid {
 			rs[ReasonInvalidInterval] = true
 		}
-		if hasOpen(raw) {
-			rs[ReasonOpenEndedConnection] = true
+		if g.noEvidence {
+			rs[ReasonNoEvidence] = true
+		}
+		for _, sp := range raw {
+			// An open connection that starts at or after the window end cannot affect the window.
+			if sp.open && sp.start.Before(in.End) {
+				rs[ReasonOpenEndedConnection] = true
+			}
 		}
 		waitMerged := mergeSpans(g.wait)
 		if hasOpen(waitMerged) {
@@ -392,6 +446,13 @@ func Compute(in Input) (Result, error) {
 		clipped := clip(raw, in.Start, in.End)
 		f.Merged = export(clipped)
 		f.Connected = total(clipped)
+		var closed []span
+		for _, sp := range raw {
+			if !sp.open {
+				closed = append(closed, sp)
+			}
+		}
+		f.ConnectedLowerBound = total(clip(closed, in.Start, in.End))
 		if len(clipped) > 0 {
 			first, last := clipped[0].start, clipped[len(clipped)-1].end
 			f.FirstJoin, f.LastLeave = &first, &last
@@ -406,7 +467,11 @@ func Compute(in Input) (Result, error) {
 		}
 		for _, s := range raw {
 			if !s.start.Before(in.Start) && s.start.Before(in.End) {
-				f.Joins = append(f.Joins, Join{At: s.start, OthersConnected: connectedAt(s.start, g.id), RemainingToEnd: in.End.Sub(s.start)})
+				before, same := connectedBefore(s.start, g.id)
+				f.Joins = append(f.Joins, Join{At: s.start, OthersConnected: before, Simultaneous: same, RemainingToEnd: in.End.Sub(s.start)})
+				if len(same) > 0 && s.start.After(in.Start) {
+					rs[ReasonSimultaneousJoin] = true
+				}
 			}
 		}
 		waitClipped := clip(waitMerged, in.Start, in.End)

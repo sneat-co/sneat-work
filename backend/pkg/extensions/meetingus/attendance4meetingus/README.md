@@ -39,19 +39,38 @@ are exported.
   review whenever evidence is incomplete even if the product's threshold is already
   met; the product may ignore the flag in that case.
 
+## Rulings 2026-11-12 (review PR 75; pending founder confirmation where marked)
+
+* Shared evidence type: `Interval` is `meetingtime4meetingus.Interval` (provider `Start`,
+  `End`, optional received times). Only provider times matter here.
+* **Early end follows D-155 option (a)**, like the agenda (ruling, pending founder
+  confirmation): connected-at-end is computed at the instant the agenda reports as
+  `ApprovedAt`; `Unanimous` means everyone connected at that instant approved. The
+  cross-package vectors in `meetingtime4meetingus/testdata/early-end-cross.json` prove the
+  two packages agree on the same inputs.
+* **Others connected at a join** counts only connections open strictly before the join
+  instant (`OthersConnected`); first joins at exactly the same instant are listed in
+  `Simultaneous` and, for joins after the window start, flag `simultaneous_join` for
+  review rather than being decided (ruling, pending).
+* A leave-less connection that starts at or after the window end does not flag review.
+* `ConnectedLowerBound` counts closed connections only; `Connected` counts an
+  open-ended connection up to the window end and is flagged `open_ended_connection`.
+* Output is sorted by participant ID. `Input.Roster` gives every roster member a facts
+  row; a member with no evidence row gets zero facts flagged `no_evidence` (plus the
+  incomplete-evidence reasons).
+
 ## Ambiguity decisions
 
 1. **Open-ended connection.** No spec sentence. Decision: counted until the window end
-   (it is the best evidence of presence), always flagged `open_ended_connection`;
-   `RawLastLeave` is nil. The product/reconciler decides.
+   (it is the best evidence of presence), flagged `open_ended_connection`; `RawLastLeave`
+   is nil; `ConnectedLowerBound` gives the closed-only figure. The product decides.
 2. **Join instant.** "others connected at each join instant" (plan F19). Decision: one
    join per merged (unclipped) connection whose start lies inside the window; a
    connection that began before the window start is carried in and is not a join
-   (see `RawFirstJoin`). Others connected = participants whose merged connection
-   contains the instant (`start <= t < end`; a simultaneous joiner counts as
-   connected; open-ended counts). Evidence includes `RemainingToEnd` to the original
-   end, the fact needed for "joins at least 5 minutes before the original scheduled
-   end".
+   (see `RawFirstJoin`). Others connected = participants whose merged connection was
+   open strictly before the instant (open-ended counts); simultaneous joiners are listed
+   separately (see rulings). Evidence includes `RemainingToEnd` to the original end,
+   the fact needed for "joins at least 5 minutes before the original scheduled end".
 3. **Early end.** "every member connected at that moment approves". The fact lists
    `ConnectedAtEnd`, `Approvers`, `MissingApprovals`, `ApproversNotConnected` and
    `Unanimous` (all connected approved). It does not decide validity or attendance.
@@ -65,12 +84,12 @@ are exported.
 
 `testdata/vectors.json` (schema string at its top). Instants are integer seconds
 relative to the epoch `2026-11-12T19:00:00Z`. `input`: `startSec`, `endSec`,
-`participants[]` (`id`, `connections[]`/`waiting[]` of `{startSec, endSec|null}`,
+`roster[]`, `participants[]` (`id`, `connections[]`/`waiting[]` of `{startSec, endSec|null}`,
 `eventsComplete`, `analyticsComplete`), optional `earlyEnd {atSec, approvers}`.
-`expect`: optional `needsReview`, optional `earlyEnd` (`atSec`, `approvers`,
+`expect`: optional `needsReview`, optional `order` (participant IDs in output order), optional `earlyEnd` (`atSec`, `approvers`,
 `connectedAtEnd`, `missingApprovals`, `approversNotConnected`, `unanimous`,
 `needsReview`, `reasons`), and `participants` keyed by ID, each with `connectedSec`,
 `firstJoinSec|null`, `lastLeaveSec|null`, `waitingSec`, `needsReview`, `reasons`,
-`joins[] {atSec, others[]; remainingSec?}`, and optional `rawFirstJoinSec`,
+`joins[] {atSec, others[]; simultaneous[]?; remainingSec?}`, optional `lowerBoundSec`, and optional `rawFirstJoinSec`,
 `rawLastLeaveSec`, `connectedAtEarlyEnd`, `connectedAfterEarlyEndSec`. Absent optional
 keys are not compared; only the listed participants are checked.

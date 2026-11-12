@@ -35,12 +35,14 @@ type vParticipant struct {
 	AnalyticsComplete bool    `json:"analyticsComplete"`
 }
 type vJoin struct {
-	AtSec        int      `json:"atSec"`
-	Others       []string `json:"others"`
-	RemainingSec *int     `json:"remainingSec"`
+	AtSec        int       `json:"atSec"`
+	Others       []string  `json:"others"`
+	Simultaneous *[]string `json:"simultaneous"`
+	RemainingSec *int      `json:"remainingSec"`
 }
 type vFacts struct {
 	ConnectedSec              int      `json:"connectedSec"`
+	LowerBoundSec             *int     `json:"lowerBoundSec"`
 	FirstJoinSec              *int     `json:"firstJoinSec"`
 	LastLeaveSec              *int     `json:"lastLeaveSec"`
 	RawFirstJoinSec           *int     `json:"rawFirstJoinSec"`
@@ -67,6 +69,7 @@ type vector struct {
 	Input struct {
 		StartSec     int            `json:"startSec"`
 		EndSec       int            `json:"endSec"`
+		Roster       []string       `json:"roster"`
 		Participants []vParticipant `json:"participants"`
 		EarlyEnd     *struct {
 			AtSec     int      `json:"atSec"`
@@ -77,6 +80,7 @@ type vector struct {
 		NeedsReview  *bool             `json:"needsReview"`
 		EarlyEnd     *vEarly           `json:"earlyEnd"`
 		Participants map[string]vFacts `json:"participants"`
+		Order        []string          `json:"order"`
 	} `json:"expect"`
 }
 
@@ -124,7 +128,7 @@ func TestGoldenVectors(t *testing.T) {
 	}
 	for _, v := range file.Vectors {
 		t.Run(v.Name, func(t *testing.T) {
-			in := Input{Start: at(v.Input.StartSec), End: at(v.Input.EndSec)}
+			in := Input{Start: at(v.Input.StartSec), End: at(v.Input.EndSec), Roster: v.Input.Roster}
 			for _, p := range v.Input.Participants {
 				in.Participants = append(in.Participants, Participant{ID: p.ID, Connections: spans(p.Connections), Waiting: spans(p.Waiting),
 					Completeness: Completeness{EventsComplete: p.EventsComplete, AnalyticsComplete: p.AnalyticsComplete}})
@@ -150,6 +154,15 @@ func TestGoldenVectors(t *testing.T) {
 					t.Errorf("early end\n got %+v\nwant %+v", got, *x)
 				}
 			}
+			if v.Expect.Order != nil {
+				var ids []string
+				for _, f := range res.Participants {
+					ids = append(ids, f.ID)
+				}
+				if !reflect.DeepEqual(ids, v.Expect.Order) {
+					t.Errorf("order %v", ids)
+				}
+			}
 			byID := map[string]Facts{}
 			for _, f := range res.Participants {
 				byID[f.ID] = f
@@ -161,12 +174,23 @@ func TestGoldenVectors(t *testing.T) {
 				}
 				got := vFacts{ConnectedSec: int(f.Connected / time.Second), FirstJoinSec: sec(f.FirstJoin), LastLeaveSec: sec(f.LastLeave),
 					WaitingSec: int(f.WaitingTotal / time.Second), NeedsReview: f.NeedsReview, Reasons: reasonStrings(f.ReviewReasons), Joins: []vJoin{}}
-				for _, j := range f.Joins {
-					got.Joins = append(got.Joins, vJoin{AtSec: *sec(&j.At), Others: nz(j.OthersConnected)})
-					if want.hasRemaining() {
-						r := int(j.RemainingToEnd / time.Second)
-						got.Joins[len(got.Joins)-1].RemainingSec = &r
+				for idx, j := range f.Joins {
+					vj := vJoin{AtSec: *sec(&j.At), Others: nz(j.OthersConnected)}
+					if idx < len(want.Joins) {
+						if want.Joins[idx].RemainingSec != nil {
+							r := int(j.RemainingToEnd / time.Second)
+							vj.RemainingSec = &r
+						}
+						if want.Joins[idx].Simultaneous != nil {
+							sm := nz(j.Simultaneous)
+							vj.Simultaneous = &sm
+						}
 					}
+					got.Joins = append(got.Joins, vj)
+				}
+				if want.LowerBoundSec != nil {
+					lb := int(f.ConnectedLowerBound / time.Second)
+					got.LowerBoundSec = &lb
 				}
 				if want.RawFirstJoinSec != nil {
 					got.RawFirstJoinSec = sec(f.RawFirstJoin)
@@ -192,15 +216,6 @@ func TestGoldenVectors(t *testing.T) {
 	}
 }
 
-func (f vFacts) hasRemaining() bool {
-	for _, j := range f.Joins {
-		if j.RemainingSec != nil {
-			return true
-		}
-	}
-	return false
-}
-
 func reasonStrings(rs []ReviewReason) []string {
 	out := []string{}
 	for _, r := range rs {
@@ -221,6 +236,7 @@ func TestComputeErrors(t *testing.T) {
 		{"empty window", Input{Start: at(5), End: at(5)}, ErrInvalidWindow},
 		{"inverted window", Input{Start: at(9), End: at(5)}, ErrInvalidWindow},
 		{"empty id", Input{Start: at(0), End: at(9), Participants: []Participant{{}}}, ErrEmptyParticipantID},
+		{"empty roster id", Input{Start: at(0), End: at(9), Roster: []string{""}}, ErrEmptyParticipantID},
 		{"early end before", Input{Start: at(0), End: at(9), EarlyEnd: &EarlyEnd{At: at(-1)}}, ErrEarlyEndOutsideWindow},
 		{"early end at end", Input{Start: at(0), End: at(9), EarlyEnd: &EarlyEnd{At: at(9)}}, ErrEarlyEndOutsideWindow},
 	}
@@ -356,6 +372,9 @@ func TestProperties(t *testing.T) {
 				t.Fatalf("merged outside window %v", c)
 			}
 		}
+		if f.ConnectedLowerBound > f.Connected {
+			t.Fatalf("lower bound %v exceeds connected %v", f.ConnectedLowerBound, f.Connected)
+		}
 		// second-resolution brute force oracle
 		covered := 0
 		for s := 0; s < 1200; s++ {
@@ -371,9 +390,14 @@ func TestProperties(t *testing.T) {
 		}
 		// participant order does not change per-participant facts
 		other := randIntervals(r, 4)
+		snapshot := make([]Interval, len(in))
+		copy(snapshot, in)
 		a, _ := Compute(Input{Start: start, End: end, Participants: []Participant{{ID: "A", Connections: in}, {ID: "B", Connections: other}}})
+		if !reflect.DeepEqual(snapshot, in) {
+			t.Fatal("input was mutated")
+		}
 		b, _ := Compute(Input{Start: start, End: end, Participants: []Participant{{ID: "B", Connections: other}, {ID: "A", Connections: sh}}})
-		if !reflect.DeepEqual(a.Participants[0], b.Participants[1]) || !reflect.DeepEqual(a.Participants[1], b.Participants[0]) {
+		if !reflect.DeepEqual(a, b) {
 			t.Fatalf("participant order or interval order changed facts")
 		}
 	}

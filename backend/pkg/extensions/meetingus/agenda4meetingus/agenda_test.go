@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 var epoch = time.Date(2026, 11, 12, 19, 0, 0, 0, time.UTC)
 
 func at(sec float64) time.Time      { return epoch.Add(time.Duration(sec * float64(time.Second))) }
+func atp(sec float64) *time.Time    { t := at(sec); return &t }
 func dur(sec float64) time.Duration { return time.Duration(sec * float64(time.Second)) }
 
 // ---- golden vectors -------------------------------------------------------
@@ -30,31 +32,32 @@ type vPlan struct {
 	Slots               []vSlot `json:"slots"`
 	LateTurnDurationSec float64 `json:"lateTurnDurationSec"`
 }
-type vInterval struct {
-	StartSec float64  `json:"startSec"`
-	EndSec   *float64 `json:"endSec"`
+type vConn struct {
+	StartSec     float64  `json:"startSec"`
+	EndSec       *float64 `json:"endSec"`
+	StartRecvSec *float64 `json:"startRecvSec"`
+	EndRecvSec   *float64 `json:"endRecvSec"`
 }
 type vAdj struct {
-	Kind  AdjustmentKind `json:"kind"`
-	AtSec float64        `json:"atSec"`
-	By    string         `json:"by"`
-	Order []string       `json:"order"`
+	Seq   int      `json:"seq"`
+	Kind  string   `json:"kind"`
+	AtSec float64  `json:"atSec"`
+	By    string   `json:"by"`
+	Order []string `json:"order"`
 }
 type vInput struct {
-	StartSec     float64 `json:"startSec"`
-	EndSec       float64 `json:"endSec"`
-	ExtensionSec float64 `json:"extensionSec"`
-	PlanRef      string  `json:"planRef"`
-	Plan         *vPlan  `json:"plan"`
-	Population   struct {
-		AtStart []string `json:"atStart"`
-		Late    []struct {
-			ID    string  `json:"id"`
-			AtSec float64 `json:"atSec"`
-		} `json:"late"`
-	} `json:"population"`
-	Presence    map[string][]vInterval `json:"presence"`
-	Adjustments []vAdj                 `json:"adjustments"`
+	StartSec            float64            `json:"startSec"`
+	EndSec              float64            `json:"endSec"`
+	ExtensionSec        float64            `json:"extensionSec"`
+	GraceSec            float64            `json:"graceSec"`
+	MinTurnSec          float64            `json:"minTurnSec"`
+	TzOffsetHours       int                `json:"tzOffsetHours"`
+	PlanRef             string             `json:"planRef"`
+	Plan                *vPlan             `json:"plan"`
+	AllConnected        []string           `json:"allConnected"`
+	AllConnectedFromSec float64            `json:"allConnectedFromSec"`
+	Connections         map[string][]vConn `json:"connections"`
+	Adjustments         []vAdj             `json:"adjustments"`
 }
 
 func (v vInput) toInput(plans map[string]vPlan, now float64) Input {
@@ -63,86 +66,103 @@ func (v vInput) toInput(plans map[string]vPlan, now float64) Input {
 		pp := plans[v.PlanRef]
 		p = &pp
 	}
-	in := Input{Start: at(v.StartSec), End: at(v.EndSec), Extension: dur(v.ExtensionSec), Now: at(now)}
+	zone := time.FixedZone("x", v.TzOffsetHours*3600)
+	tm := func(sec float64) time.Time { return at(sec).In(zone) }
+	tp := func(sec *float64) *time.Time {
+		if sec == nil {
+			return nil
+		}
+		t := tm(*sec)
+		return &t
+	}
+	in := Input{Start: tm(v.StartSec), End: tm(v.EndSec), Extension: dur(v.ExtensionSec), Grace: dur(v.GraceSec), Now: tm(now)}
 	in.Plan.LateTurnDuration = dur(p.LateTurnDurationSec)
+	in.Plan.MinTurn = dur(v.MinTurnSec)
 	for _, s := range p.Slots {
 		in.Plan.Slots = append(in.Plan.Slots, PlanSlot{ID: s.ID, Kind: s.Kind, Duration: dur(s.DurationSec), OwnerID: s.Owner})
 	}
-	in.Population.AtStart = v.Population.AtStart
-	for _, l := range v.Population.Late {
-		in.Population.Late = append(in.Population.Late, Arrival{ID: l.ID, At: at(l.AtSec)})
+	in.Connections = map[string][]Interval{}
+	if v.Connections == nil && len(v.AllConnected) == 0 {
+		in.Connections = nil
 	}
-	if v.Presence != nil {
-		in.Presence = map[string][]Interval{}
-		for id, ivs := range v.Presence {
-			for _, x := range ivs {
-				i := Interval{Start: at(x.StartSec)}
-				if x.EndSec != nil {
-					i.End = at(*x.EndSec)
-				}
-				in.Presence[id] = append(in.Presence[id], i)
-			}
+	for _, id := range v.AllConnected {
+		in.Connections[id] = []Interval{{Start: tm(v.AllConnectedFromSec)}}
+	}
+	for id, cs := range v.Connections {
+		in.Connections[id] = []Interval{}
+		for _, c := range cs {
+			iv := Interval{Start: tm(c.StartSec), End: tp(c.EndSec), StartReceivedAt: tp(c.StartRecvSec), EndReceivedAt: tp(c.EndRecvSec)}
+			in.Connections[id] = append(in.Connections[id], iv)
 		}
 	}
-	for _, a := range v.Adjustments {
-		in.Adjustments = append(in.Adjustments, Adjustment{Kind: a.Kind, At: at(a.AtSec), By: a.By, Order: a.Order})
+	for i, a := range v.Adjustments {
+		seq := a.Seq
+		if seq == 0 {
+			seq = i + 1
+		}
+		in.Adjustments = append(in.Adjustments, Adjustment{Seq: seq, Kind: AdjustmentKind(a.Kind), At: tm(a.AtSec), By: a.By, Order: a.Order})
 	}
 	return in
 }
 
-func secOrNil(t time.Time) any {
-	if t.IsZero() {
-		return nil
+var instantKeys = map[string]bool{"serverNow": true, "pausedAt": true, "structuredEnd": true, "extensionEnd": true,
+	"start": true, "end": true, "requestedAt": true, "lapsesAt": true, "approvedAt": true}
+
+// secView renames every wire instant "k": "<RFC3339>" to "kSec": <seconds from the epoch> (null stays null).
+func secView(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		out := map[string]any{}
+		for k, val := range x {
+			if instantKeys[k] {
+				if str, ok := val.(string); ok {
+					t, err := time.Parse(time.RFC3339Nano, str)
+					if err != nil {
+						panic(err)
+					}
+					out[k+"Sec"] = t.Sub(epoch).Seconds()
+				} else {
+					out[k+"Sec"] = nil
+				}
+				continue
+			}
+			out[k] = secView(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i := range x {
+			out[i] = secView(x[i])
+		}
+		return out
 	}
-	return t.Sub(epoch).Seconds()
+	return v
 }
 
-// dto renders a Result in the golden-vector key format.
-func dto(r Result) map[string]any {
-	slots := []any{}
-	for _, s := range r.Slots {
-		slots = append(slots, map[string]any{"id": s.ID, "attempt": float64(s.Attempt), "status": string(s.Status), "late": s.Late,
-			"extended": s.Extended, "truncated": s.Truncated, "skipReason": s.SkipReason, "startSec": secOrNil(s.Start), "endSec": secOrNil(s.End)})
+func wireMap(t *testing.T, r Result) map[string]any {
+	b, err := json.Marshal(r.Timeline())
+	if err != nil {
+		t.Fatal(err)
 	}
-	pending := []any{}
-	for _, p := range r.Pending {
-		pending = append(pending, p.SlotID)
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
 	}
-	rejected := []any{}
-	for _, x := range r.Rejected {
-		rejected = append(rejected, map[string]any{"index": float64(x.Index), "err": string(x.Err)})
-	}
-	nye := []any{}
-	for _, i := range r.NotYetEffective {
-		nye = append(nye, float64(i))
-	}
-	ees := []any{}
-	for _, e := range r.EarlyEnds {
-		ees = append(ees, map[string]any{"outcome": string(e.Outcome), "electorate": strs(e.Electorate), "approvals": strs(e.Approvals),
-			"lapsesAtSec": secOrNil(e.LapsesAt), "approvedAtSec": secOrNil(e.ApprovedAt)})
-	}
+	out := secView(m).(map[string]any)
 	cur := ""
 	if r.CurrentIndex >= 0 {
 		s := r.Slots[r.CurrentIndex]
 		cur = fmt.Sprintf("%s#%d", s.ID, s.Attempt)
 	}
-	return map[string]any{"phase": string(r.Phase), "currentSlot": cur, "speaker": r.Speaker,
-		"slotElapsedSec": r.SlotElapsed.Seconds(), "slotRemainingSec": r.SlotRemaining.Seconds(),
-		"meetingElapsedSec": r.MeetingElapsed.Seconds(), "meetingRemainingSec": r.MeetingRemaining.Seconds(),
-		"paused": r.Paused, "master": r.Master, "informal": r.Informal, "pending": pending, "slots": slots,
-		"rejected": rejected, "notYetEffective": nye, "structuredEndSec": secOrNil(r.StructuredEnd), "structuredEndedBy": r.StructuredEndedBy,
-		"earlyEnds": ees, "unscheduled": strs(r.Unscheduled)}
-}
-
-func strs(in []string) []any {
-	out := []any{}
-	for _, s := range in {
-		out = append(out, s)
+	out["currentSlot"] = cur
+	ids := []any{}
+	for _, p := range r.Pending {
+		ids = append(ids, p.SlotID)
 	}
+	out["pendingIds"] = ids
 	return out
 }
 
-// partialSlots handles the "slotsPartial" key and removes it from want.
 func partialSlots(want, got map[string]any) error {
 	ps, ok := want["slotsPartial"].([]any)
 	if !ok {
@@ -172,7 +192,6 @@ func partialSlots(want, got map[string]any) error {
 	return nil
 }
 
-// subset reports whether want is a subset of got per the schema in vectors.json.
 func subset(path string, want, got any) error {
 	switch w := want.(type) {
 	case map[string]any:
@@ -231,6 +250,9 @@ func TestGoldenVectors(t *testing.T) {
 	if file.Epoch != epoch.Format(time.RFC3339) {
 		t.Fatalf("epoch %q", file.Epoch)
 	}
+	if len(file.Vectors) < 30 {
+		t.Fatalf("only %d vectors", len(file.Vectors))
+	}
 	for _, v := range file.Vectors {
 		for _, c := range v.Checkpoints {
 			t.Run(fmt.Sprintf("%s@%v", v.Name, c.NowSec), func(t *testing.T) {
@@ -238,15 +260,11 @@ func TestGoldenVectors(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				got := dto(res)
-				// normalise through JSON so numbers are float64 like the expectation
-				b, _ := json.Marshal(got)
-				var norm map[string]any
-				_ = json.Unmarshal(b, &norm)
-				if err := partialSlots(c.Expect, norm); err != nil {
+				got := wireMap(t, res)
+				if err := partialSlots(c.Expect, got); err != nil {
 					t.Error(err)
 				}
-				if err := subset("$", c.Expect, norm); err != nil {
+				if err := subset("$", c.Expect, got); err != nil {
 					t.Error(err)
 				}
 			})
@@ -254,12 +272,70 @@ func TestGoldenVectors(t *testing.T) {
 	}
 }
 
+// ---- wire format ------------------------------------------------------------
+
+func wireInput() Input {
+	return Input{Start: at(0), End: at(600), Extension: dur(120), Now: at(100),
+		Plan: Plan{LateTurnDuration: dur(60), Slots: []PlanSlot{
+			{ID: "open", Kind: KindOpening, Duration: dur(30)},
+			{ID: "tA", Kind: KindTurn, Duration: dur(200), OwnerID: "A"},
+			{ID: "tB", Kind: KindTurn, Duration: dur(200), OwnerID: "B"},
+			{ID: "close", Kind: KindClosing, Duration: dur(60)}}},
+		Connections: map[string][]Interval{"A": {{Start: at(-30)}}, "B": {{Start: at(-30), StartReceivedAt: atp(-20)}}},
+		Adjustments: []Adjustment{{Seq: 1, Kind: AdjMasterSet, At: at(10), By: "A"}, {Seq: 2, Kind: AdjPause, At: at(50), By: "A"}, {Seq: 3, Kind: AdjResume, At: at(500), By: "B"}}}
+}
+
+func TestWireFormatGolden(t *testing.T) {
+	res, err := Compute(wireInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := json.MarshalIndent(res.Timeline(), "", " ")
+	got = append(got, '\n')
+	path := "testdata/timeline-wire.json"
+	if os.Getenv("UPDATE_GOLDEN") != "" {
+		if err := os.WriteFile(path, got, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(want) != string(got) {
+		t.Fatalf("wire format changed:\n%s", got)
+	}
+	// every instant is an RFC 3339 UTC string with milliseconds, durations are *Ms integers
+	if strings.Contains(string(got), "0001-01-01") || strings.Contains(string(got), "+00:00") {
+		t.Fatal("zero or non-UTC instant on the wire")
+	}
+}
+
+func TestTimelineTimeZoneIndependent(t *testing.T) {
+	a, _ := Compute(wireInput())
+	in := wireInput()
+	zone := time.FixedZone("x", 3*3600)
+	in.Start, in.End, in.Now = in.Start.In(zone), in.End.In(zone), in.Now.In(zone)
+	b, _ := Compute(in)
+	if !reflect.DeepEqual(a, b) {
+		t.Fatal("result depends on the input time zone")
+	}
+	ja, _ := json.Marshal(a.Timeline())
+	jb, _ := json.Marshal(b.Timeline())
+	if string(ja) != string(jb) {
+		t.Fatal("wire shape depends on the input time zone")
+	}
+}
+
 // ---- validation -----------------------------------------------------------
 
 func baseInput() Input {
 	return Input{Start: at(0), End: at(100), Now: at(0),
-		Plan:       Plan{LateTurnDuration: dur(5), Slots: []PlanSlot{{ID: "o", Kind: KindOpening, Duration: dur(10)}, {ID: "tA", Kind: KindTurn, Duration: dur(10), OwnerID: "A"}}},
-		Population: Population{AtStart: []string{"A", "B"}}}
+		Plan: Plan{LateTurnDuration: dur(5), Slots: []PlanSlot{
+			{ID: "o", Kind: KindOpening, Duration: dur(10)},
+			{ID: "tA", Kind: KindTurn, Duration: dur(10), OwnerID: "A"},
+			{ID: "c", Kind: KindClosing, Duration: dur(10)}}},
+		Connections: map[string][]Interval{"A": {{Start: at(-10)}}, "B": {{Start: at(-10)}}}}
 }
 
 func TestInputValidation(t *testing.T) {
@@ -270,29 +346,27 @@ func TestInputValidation(t *testing.T) {
 	}{
 		{"window", func(i *Input) { i.End = i.Start }, ErrInvalidWindow},
 		{"extension", func(i *Input) { i.Extension = -1 }, ErrInvalidExtension},
-		{"empty start id", func(i *Input) { i.Population.AtStart = []string{""} }, ErrEmptyParticipantID},
-		{"dup start id", func(i *Input) { i.Population.AtStart = []string{"A", "A"} }, ErrDuplicateParticipant},
+		{"grace", func(i *Input) { i.Grace = -1 }, ErrInvalidGrace},
 		{"slot no id", func(i *Input) { i.Plan.Slots[0].ID = "" }, ErrInvalidPlan},
 		{"slot no kind", func(i *Input) { i.Plan.Slots[0].Kind = "" }, ErrInvalidPlan},
 		{"slot no duration", func(i *Input) { i.Plan.Slots[0].Duration = 0 }, ErrInvalidPlan},
+		{"two closings", func(i *Input) {
+			i.Plan.Slots = append(i.Plan.Slots, PlanSlot{ID: "c2", Kind: KindClosing, Duration: dur(1)})
+		}, ErrInvalidPlan},
+		{"negative min turn", func(i *Input) { i.Plan.MinTurn = -1 }, ErrInvalidPlan},
+		{"negative late turn", func(i *Input) { i.Plan.LateTurnDuration = -1 }, ErrInvalidPlan},
 		{"dup slot id", func(i *Input) { i.Plan.Slots[1].ID = "o" }, ErrDuplicateSlotID},
-		{"turn unknown owner", func(i *Input) { i.Plan.Slots[1].OwnerID = "Z" }, ErrUnknownTurnOwner},
-		{"turn no owner", func(i *Input) { i.Plan.Slots[1].OwnerID = "" }, ErrUnknownTurnOwner},
+		{"turn no owner", func(i *Input) { i.Plan.Slots[1].OwnerID = "" }, ErrEmptyParticipantID},
 		{"dup turn owner", func(i *Input) {
 			i.Plan.Slots = append(i.Plan.Slots, PlanSlot{ID: "tA2", Kind: KindTurn, Duration: dur(1), OwnerID: "A"})
 		}, ErrDuplicateTurnOwner},
-		{"late empty id", func(i *Input) { i.Population.Late = []Arrival{{At: at(5)}} }, ErrEmptyParticipantID},
-		{"late dup of start", func(i *Input) { i.Population.Late = []Arrival{{ID: "A", At: at(5)}} }, ErrDuplicateParticipant},
-		{"late dup of late", func(i *Input) { i.Population.Late = []Arrival{{ID: "C", At: at(5)}, {ID: "C", At: at(6)}} }, ErrDuplicateParticipant},
-		{"late at start", func(i *Input) { i.Population.Late = []Arrival{{ID: "C", At: at(0)}} }, ErrInvalidArrival},
-		{"late slot id clash", func(i *Input) {
-			i.Plan.Slots[0].ID = "late-C"
-			i.Population.Late = []Arrival{{ID: "C", At: at(5)}}
-		}, ErrDuplicateSlotID},
-		{"late duration", func(i *Input) {
-			i.Plan.LateTurnDuration = 0
-			i.Population.Late = []Arrival{{ID: "C", At: at(5)}}
-		}, ErrLateTurnDurationRequired},
+		{"empty connection id", func(i *Input) { i.Connections[""] = nil }, ErrEmptyParticipantID},
+		{"late slot id clash", func(i *Input) { i.Plan.Slots[0].ID = "late-B" }, ErrDuplicateSlotID},
+		{"late duration", func(i *Input) { i.Plan.LateTurnDuration = 0 }, ErrLateTurnDurationRequired},
+		{"seq zero", func(i *Input) { i.Adjustments = []Adjustment{{Kind: AdjMasterSet, At: at(1), By: "A"}} }, ErrInvalidSeq},
+		{"seq dup", func(i *Input) {
+			i.Adjustments = []Adjustment{{Seq: 1, Kind: AdjMasterSet, At: at(1), By: "A"}, {Seq: 1, Kind: AdjMasterRelease, At: at(2), By: "A"}}
+		}, ErrDuplicateSeq},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -309,7 +383,56 @@ func TestInputValidation(t *testing.T) {
 	}
 }
 
-// ---- extra behaviours not worth a vector -----------------------------------
+// ---- behaviours without a vector ------------------------------------------------
+
+func TestEvidenceHandling(t *testing.T) {
+	in := baseInput()
+	in.Now = at(20)
+	in.Connections = map[string][]Interval{
+		"A": {{Start: at(-10), End: atp(-20)}, {Start: at(-10), End: atp(-10)}, {Start: at(-10)}, {Start: at(50)}},
+		"B": {{Start: at(-10), End: atp(30), EndReceivedAt: atp(40)}},
+	}
+	res, err := Compute(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.NeedsReview || len(res.ReviewReasons) != 1 || res.ReviewReasons[0] != "invalid_interval" {
+		t.Fatalf("%v %v", res.NeedsReview, res.ReviewReasons)
+	}
+	// B's leave (provider 30) was not received by Now (20): B is still connected; evidence for the future is ignored.
+	if len(res.Rejected) != 0 || res.Phase != PhaseStructured {
+		t.Fatalf("%+v", res)
+	}
+}
+
+func TestNoEvidenceVariants(t *testing.T) {
+	for name, conns := range map[string]map[string][]Interval{"nil": nil, "empty": {}, "all in the future": {"A": {{Start: at(500)}}}} {
+		in := baseInput()
+		in.Connections = conns
+		in.Now = at(20)
+		res, _ := Compute(in)
+		if !res.NeedsReview || res.ReviewReasons[0] != "no_connection_evidence" {
+			t.Fatalf("%s: %+v", name, res.ReviewReasons)
+		}
+		if res.Phase != PhaseWaiting || res.Speaker != "" {
+			t.Fatalf("%s: nobody connected means nobody speaks: %v", name, res.Phase)
+		}
+	}
+}
+
+func TestDefaultGraceAndExplicitGrace(t *testing.T) {
+	// A joined at 0 but the join was received at 20: with the default 30 s grace A is present at the start,
+	// with a 10 s grace A is a late joiner.
+	in := baseInput()
+	in.Connections = map[string][]Interval{"A": {{Start: at(0), StartReceivedAt: atp(20)}}}
+	in.Now = at(50)
+	def, _ := Compute(in)
+	in.Grace = dur(10)
+	short, _ := Compute(in)
+	if def.Slots[1].Late || !short.Slots[1].Late {
+		t.Fatalf("default grace: late=%v, 10 s grace: late=%v", def.Slots[1].Late, short.Slots[1].Late)
+	}
+}
 
 func TestNonTurnOwnerIsSpeaker(t *testing.T) {
 	in := baseInput()
@@ -321,59 +444,105 @@ func TestNonTurnOwnerIsSpeaker(t *testing.T) {
 	}
 }
 
-func TestSkipCurrentNonOwnedKindAndTurnAfterClosingDropped(t *testing.T) {
-	// Skipping a turn after the closing has started cannot happen; a turn placed
-	// after the closing in the plan is dropped instead of re-queued.
-	in := Input{Start: at(0), End: at(100), Now: at(50),
-		Plan:       Plan{Slots: []PlanSlot{{ID: "c", Kind: KindClosing, Duration: dur(10)}, {ID: "tA", Kind: KindTurn, Duration: dur(10), OwnerID: "A"}}},
-		Population: Population{AtStart: []string{"A"}},
-		Presence:   map[string][]Interval{}}
-	res, err := Compute(in)
-	if err != nil {
-		t.Fatal(err)
+func TestPlanWithoutClosingAnchorsToScheduledEnd(t *testing.T) {
+	in := baseInput()
+	in.Plan.Slots = in.Plan.Slots[:2]
+	in.Plan.Slots[1].Duration = dur(500)
+	in.Now = at(99)
+	res, _ := Compute(in)
+	if res.Speaker != "A" || res.Slots[1].End != at(100) || !res.Slots[1].Truncated {
+		t.Fatalf("%+v", res.Slots)
 	}
-	if res.Slots[1].Status != StatusDropped {
+	in.Plan.Slots[1].Duration = dur(20) // plan ends at 30 without a closing slot
+	res, _ = Compute(in)
+	if res.StructuredEndedBy != "plan" || res.Phase != PhaseInformal {
+		t.Fatalf("%v %v", res.StructuredEndedBy, res.Phase)
+	}
+}
+
+func TestClosingLongerThanWindow(t *testing.T) {
+	in := baseInput()
+	in.Plan.Slots[2].Duration = dur(500)
+	in.Now = at(5)
+	res, _ := Compute(in)
+	if res.Slots[len(res.Slots)-1].ID != "c" || res.Slots[len(res.Slots)-1].Status != StatusCurrent {
+		t.Fatalf("closing must start at the window start: %+v", res.Slots)
+	}
+}
+
+func TestOtherSlotKindsRunInOrderAndAreCutAtTheClosing(t *testing.T) {
+	in := baseInput()
+	in.Plan.Slots = []PlanSlot{{ID: "o", Kind: KindOpening, Duration: dur(10)}, {ID: "b", Kind: "break", Duration: dur(95)}, {ID: "tA", Kind: KindTurn, Duration: dur(10), OwnerID: "A"}, {ID: "c", Kind: KindClosing, Duration: dur(10)}}
+	in.Now = at(50)
+	res, _ := Compute(in)
+	if res.Slots[1].ID != "b" || res.Slots[1].End != at(90) || !res.Slots[1].Truncated || res.Slots[2].Status != StatusDropped {
+		t.Fatalf("%+v", res.Slots)
+	}
+	in.Plan.Slots[1].Duration = dur(300)
+	in.Plan.Slots[2].Kind = "extra"
+	res, _ = Compute(in)
+	if res.Slots[2].Status != StatusCut && res.Slots[2].Status != StatusPending {
 		t.Fatalf("%+v", res.Slots)
 	}
 }
 
-func TestPresenceUnknownMeansNeverNotConnected(t *testing.T) {
+func TestSkipOnNonTurnAndWithoutSlot(t *testing.T) {
 	in := baseInput()
-	in.Now = at(20)
-	in.Adjustments = []Adjustment{{Kind: AdjMasterSet, At: at(15), By: "B"}}
+	in.Now = at(15)
+	in.Adjustments = []Adjustment{
+		{Seq: 1, Kind: AdjMasterSet, At: at(1), By: "B"},
+		{Seq: 2, Kind: AdjSkip, At: at(2), By: "B"},   // opening is current
+		{Seq: 3, Kind: AdjExtend, At: at(3), By: "B"}, // opening is current
+		{Seq: 4, Kind: AdjPause, At: at(4), By: "B"},
+	}
 	res, _ := Compute(in)
-	if len(res.Rejected) != 0 || res.Master != "B" {
-		t.Fatalf("%+v", res)
+	if len(res.Rejected) != 2 || res.Rejected[0].Err != ErrNotATurn || res.Rejected[1].Err != ErrNotATurn || !res.Paused {
+		t.Fatalf("%+v", res.Rejected)
+	}
+	// no current slot: waiting
+	in = baseInput()
+	in.Connections = map[string][]Interval{"B": {{Start: at(-10)}}}
+	in.Now = at(30)
+	in.Adjustments = []Adjustment{
+		{Seq: 1, Kind: AdjMasterSet, At: at(1), By: "B"},
+		{Seq: 2, Kind: AdjPause, At: at(20), By: "B"},
+		{Seq: 3, Kind: AdjSkip, At: at(21), By: "B"},
+		{Seq: 4, Kind: AdjExtend, At: at(22), By: "B"},
+	}
+	res, _ = Compute(in)
+	if res.Phase != PhaseWaiting || len(res.Rejected) != 3 || res.Rejected[0].Err != ErrNoCurrentSlot || res.Rejected[1].Err != ErrNoCurrentSlot || res.Rejected[2].Err != ErrNoCurrentSlot {
+		t.Fatalf("%v %+v", res.Phase, res.Rejected)
 	}
 }
 
-func TestPresenceIntervalBoundaries(t *testing.T) {
+func TestMasterAbsentWhilePausedInWaiting(t *testing.T) {
+	// a pause that survives into the waiting phase is lifted by the seat vacancy
 	in := baseInput()
-	in.Now = at(30)
-	in.Presence = map[string][]Interval{"A": {{Start: at(0), End: at(10)}, {Start: at(10), End: at(20)}}, "B": {{Start: at(0)}}}
-	in.Adjustments = []Adjustment{{Kind: AdjMasterSet, At: at(20), By: "A"}, {Kind: AdjMasterSet, At: at(19.5), By: "A"}}
+	in.Connections = map[string][]Interval{"A": {{Start: at(-10), End: atp(12)}}, "B": {{Start: at(-10), End: atp(25)}}}
+	in.Now = at(80)
+	in.Adjustments = []Adjustment{{Seq: 1, Kind: AdjMasterSet, At: at(1), By: "B"}, {Seq: 2, Kind: AdjPause, At: at(11), By: "B"}}
 	res, _ := Compute(in)
-	// sorted: 19.5 accepted (A connected), 20 rejected (master already set); A's interval [10,20) excludes 20 but master is set first.
-	if res.Master != "A" || len(res.Rejected) != 1 || res.Rejected[0].Index != 0 || res.Rejected[0].Err != ErrNotConnected && res.Rejected[0].Err != ErrMasterAlreadySet {
-		t.Fatalf("%+v", res.Rejected)
+	if res.Master != "" || res.Paused {
+		t.Fatalf("master=%q paused=%v", res.Master, res.Paused)
 	}
 }
 
 func TestEarlyEndAfterLapseCanBeRequestedAgain(t *testing.T) {
 	in := baseInput()
-	in.Plan.Slots = append(in.Plan.Slots, PlanSlot{ID: "tB", Kind: KindTurn, Duration: dur(80), OwnerID: "B"})
+	in.Plan.Slots[1].Duration = dur(80)
+	in.Plan.Slots[2].Duration = dur(5)
 	in.Now = at(90)
 	in.Adjustments = []Adjustment{
-		{Kind: AdjEndEarlyRequest, At: at(11), By: "A"},
-		{Kind: AdjEndEarlyRequest, At: at(80), By: "B"},
-		{Kind: AdjEndEarlyApprove, At: at(85), By: "A"},
+		{Seq: 1, Kind: AdjEndEarlyRequest, At: at(11), By: "A"},
+		{Seq: 2, Kind: AdjEndEarlyRequest, At: at(80), By: "B"},
+		{Seq: 3, Kind: AdjEndEarlyApprove, At: at(85), By: "A"},
 	}
 	res, _ := Compute(in)
 	if len(res.EarlyEnds) != 2 || res.EarlyEnds[0].Outcome != EarlyEndLapsed || res.EarlyEnds[1].Outcome != EarlyEndApproved {
 		t.Fatalf("%+v %+v", res.EarlyEnds, res.Rejected)
 	}
 	// approval exactly at the lapse instant is still valid; one nanosecond later is not.
-	in.Adjustments = []Adjustment{{Kind: AdjEndEarlyRequest, At: at(11), By: "A"}, {Kind: AdjEndEarlyApprove, At: at(11).Add(EndEarlyLapse), By: "B"}}
+	in.Adjustments = []Adjustment{{Seq: 1, Kind: AdjEndEarlyRequest, At: at(11), By: "A"}, {Seq: 2, Kind: AdjEndEarlyApprove, At: at(11).Add(EndEarlyLapse), By: "B"}}
 	res, _ = Compute(in)
 	if res.EarlyEnds[0].Outcome != EarlyEndApproved {
 		t.Fatalf("inclusive lapse: %+v", res.EarlyEnds)
@@ -385,29 +554,16 @@ func TestEarlyEndAfterLapseCanBeRequestedAgain(t *testing.T) {
 	}
 }
 
-func TestLateArrivalSameInstantAsSlotBoundary(t *testing.T) {
-	// The last turn ends at 20 and the closing starts at 20: an arrival at 20 finds the closing started.
-	in := Input{Start: at(0), End: at(100), Now: at(30),
-		Plan:       Plan{LateTurnDuration: dur(5), Slots: []PlanSlot{{ID: "tA", Kind: KindTurn, Duration: dur(20), OwnerID: "A"}, {ID: "c", Kind: KindClosing, Duration: dur(10)}}},
-		Population: Population{AtStart: []string{"A"}, Late: []Arrival{{ID: "B", At: at(20)}}}}
+func TestEarlyEndNobodyConnectedDoesNotPass(t *testing.T) {
+	in := baseInput()
+	in.End = at(500)
+	in.Plan.Slots[1].Duration = dur(80)
+	in.Connections = map[string][]Interval{"A": {{Start: at(-10), End: atp(50)}}, "B": {{Start: at(-10), End: atp(50)}}}
+	in.Now = at(200)
+	in.Adjustments = []Adjustment{{Seq: 1, Kind: AdjEndEarlyRequest, At: at(40), By: "A"}}
 	res, _ := Compute(in)
-	if len(res.Unscheduled) != 1 || res.Unscheduled[0] != "B" {
-		t.Fatalf("%+v", res.Unscheduled)
-	}
-	in.Population.Late[0].At = at(19.999)
-	res, _ = Compute(in)
-	if len(res.Unscheduled) != 0 || len(res.Slots) != 3 {
-		t.Fatalf("%+v", res)
-	}
-}
-
-func TestLateArrivalWithoutClosingAndNoTurns(t *testing.T) {
-	in := Input{Start: at(0), End: at(100), Now: at(5),
-		Plan:       Plan{LateTurnDuration: dur(5), Slots: []PlanSlot{{ID: "o", Kind: KindOpening, Duration: dur(50)}}},
-		Population: Population{AtStart: []string{"A"}, Late: []Arrival{{ID: "B", At: at(2)}}}}
-	res, _ := Compute(in)
-	if len(res.Pending) != 1 || res.Pending[0].OwnerID != "B" {
-		t.Fatalf("%+v", res.Pending)
+	if len(res.EarlyEnds) != 1 || res.EarlyEnds[0].Outcome != EarlyEndLapsed || res.StructuredEndedBy == "early_end" {
+		t.Fatalf("%+v", res.EarlyEnds)
 	}
 }
 
@@ -420,31 +576,50 @@ func TestMeetingElapsedClamps(t *testing.T) {
 	}
 }
 
+func TestAssertionAtBoundaryOfNotConnected(t *testing.T) {
+	// review m9: A's interval [10,20) excludes 20, so a master volunteer at 20 is not_connected (not already_set).
+	in := baseInput()
+	in.Now = at(30)
+	in.Connections = map[string][]Interval{"A": {{Start: at(0), End: atp(10)}, {Start: at(10), End: atp(20)}}, "B": {{Start: at(0)}}}
+	in.Adjustments = []Adjustment{{Seq: 1, Kind: AdjMasterSet, At: at(20), By: "A"}}
+	res, _ := Compute(in)
+	if len(res.Rejected) != 1 || res.Rejected[0].Err != ErrNotConnected {
+		t.Fatalf("%+v", res.Rejected)
+	}
+	in.Adjustments[0].At = at(19.5)
+	res, _ = Compute(in)
+	if len(res.Rejected) != 0 || res.Master != "A" {
+		t.Fatalf("%+v", res)
+	}
+}
+
 // ---- properties -------------------------------------------------------------
 
 func randomInput(r *rand.Rand) Input {
 	ids := []string{"A", "B", "C", "D"}
-	in := Input{Start: at(0), End: at(float64(300 + r.Intn(900))), Extension: dur(float64(r.Intn(2) * 120))}
-	in.Population.AtStart = ids
+	in := Input{Start: at(0), End: at(float64(300 + r.Intn(900))), Extension: dur(float64(r.Intn(2) * 120)), Grace: dur(float64(1 + r.Intn(40)))}
 	in.Plan.LateTurnDuration = dur(30)
+	in.Plan.MinTurn = dur(float64(r.Intn(40)))
 	in.Plan.Slots = append(in.Plan.Slots, PlanSlot{ID: "open", Kind: KindOpening, Duration: dur(float64(20 + r.Intn(60)))})
 	for _, id := range ids {
 		in.Plan.Slots = append(in.Plan.Slots, PlanSlot{ID: "t" + id, Kind: KindTurn, Duration: dur(float64(30 + r.Intn(200))), OwnerID: id})
 	}
 	in.Plan.Slots = append(in.Plan.Slots, PlanSlot{ID: "close", Kind: KindClosing, Duration: dur(60)})
-	if r.Intn(2) == 0 {
-		in.Population.Late = []Arrival{{ID: "E", At: at(float64(1 + r.Intn(600)))}}
-	}
-	if r.Intn(2) == 0 {
-		in.Presence = map[string][]Interval{}
-		for _, id := range append(ids, "E") {
-			s := float64(r.Intn(300))
-			in.Presence[id] = []Interval{{Start: at(s), End: at(s + float64(r.Intn(900)))}, {Start: at(s + 950)}}
+	in.Connections = map[string][]Interval{}
+	for _, id := range append(ids, "E") {
+		for k := r.Intn(3); k > 0; k-- {
+			s := float64(r.Intn(900) - 100)
+			iv := Interval{Start: at(s), StartReceivedAt: atp(s + float64(r.Intn(80)))}
+			if r.Intn(3) > 0 {
+				e := s + float64(1+r.Intn(500))
+				iv.End, iv.EndReceivedAt = atp(e), atp(e+float64(r.Intn(80)))
+			}
+			in.Connections[id] = append(in.Connections[id], iv)
 		}
 	}
 	kinds := []AdjustmentKind{AdjMasterSet, AdjMasterRelease, AdjPause, AdjResume, AdjSkip, AdjExtend, AdjReorder, AdjEndEarlyRequest, AdjEndEarlyApprove, "bogus"}
 	for i := r.Intn(12); i > 0; i-- {
-		a := Adjustment{Kind: kinds[r.Intn(len(kinds))], At: at(float64(r.Intn(1300) - 50)), By: append(ids, "E", "Q")[r.Intn(6)]}
+		a := Adjustment{Seq: len(in.Adjustments) + 1, Kind: kinds[r.Intn(len(kinds))], At: at(float64(r.Intn(1300) - 50)), By: append(ids, "E", "Q")[r.Intn(6)]}
 		if a.Kind == AdjReorder {
 			a.Order = []string{"B", "C", "D"}[:r.Intn(4)]
 		}
@@ -454,13 +629,34 @@ func randomInput(r *rand.Rand) Input {
 	return in
 }
 
+func cloneInput(in Input) Input {
+	out := in
+	out.Plan.Slots = append([]PlanSlot{}, in.Plan.Slots...)
+	out.Connections = map[string][]Interval{}
+	for id, ivs := range in.Connections {
+		out.Connections[id] = append([]Interval{}, ivs...)
+	}
+	out.Adjustments = nil
+	for _, a := range in.Adjustments {
+		if a.Order != nil {
+			a.Order = append([]string{}, a.Order...)
+		}
+		out.Adjustments = append(out.Adjustments, a)
+	}
+	return out
+}
+
 func TestRandomisedInvariants(t *testing.T) {
 	r := rand.New(rand.NewSource(20261112))
 	for n := 0; n < 3000; n++ {
 		in := randomInput(r)
+		snapshot := cloneInput(in)
 		res, err := Compute(in)
 		if err != nil {
 			t.Fatalf("%v", err)
+		}
+		if !reflect.DeepEqual(in, snapshot) {
+			t.Fatal("input was mutated")
 		}
 		again, _ := Compute(in)
 		if !reflect.DeepEqual(res, again) {
@@ -496,22 +692,160 @@ func TestRandomisedInvariants(t *testing.T) {
 		if res.Phase != PhaseStructured && res.CurrentIndex >= 0 {
 			t.Fatal("current slot outside structured phase")
 		}
+		// the same pending turn never appears twice
+		seen := map[string]bool{}
+		for _, p := range res.Pending {
+			if seen[p.SlotID] {
+				t.Fatal("pending twice")
+			}
+			seen[p.SlotID] = true
+		}
 		// adjustments in the future do not change the result
-		in2 := in
-		in2.Adjustments = append(append([]Adjustment(nil), in.Adjustments...), Adjustment{Kind: AdjPause, At: in.Now.Add(time.Second), By: "A"})
+		in2 := cloneInput(in)
+		in2.Adjustments = append(in2.Adjustments, Adjustment{Seq: 1000, Kind: AdjPause, At: in.Now.Add(time.Second), By: "A"})
 		res2, _ := Compute(in2)
 		res2.NotYetEffective = res.NotYetEffective
 		if !reflect.DeepEqual(res, res2) {
 			t.Fatal("future adjustment changed the agenda")
 		}
 		// reload within 100 ms yields the same current slot unless a boundary lies in between
-		in3 := in
+		in3 := cloneInput(in)
 		in3.Now = in.Now.Add(100 * time.Millisecond)
 		res3, _ := Compute(in3)
 		if res.CurrentIndex >= 0 && res3.CurrentIndex >= 0 && res.Slots[res.CurrentIndex].End.After(in3.Now) &&
 			res.Slots[res.CurrentIndex].ID != res3.Slots[res3.CurrentIndex].ID {
 			t.Fatal("slot changed within the reload window")
 		}
+	}
+}
+
+// comparable strips the fields that legitimately depend on input order (indexes).
+func comparable(r Result) any {
+	rej := map[int]Error{}
+	for _, x := range r.Rejected {
+		rej[x.Seq] = x.Err
+	}
+	r.Rejected, r.NotYetEffective = nil, nil
+	return struct {
+		R   Result
+		Rej map[int]Error
+	}{r, rej}
+}
+
+func TestInputOrderDoesNotMatter(t *testing.T) {
+	r := rand.New(rand.NewSource(7))
+	for n := 0; n < 1500; n++ {
+		in := randomInput(r)
+		want, _ := Compute(in)
+		shuffled := cloneInput(in)
+		r.Shuffle(len(shuffled.Adjustments), func(i, j int) {
+			shuffled.Adjustments[i], shuffled.Adjustments[j] = shuffled.Adjustments[j], shuffled.Adjustments[i]
+		})
+		for id := range shuffled.Connections {
+			ivs := shuffled.Connections[id]
+			r.Shuffle(len(ivs), func(i, j int) { ivs[i], ivs[j] = ivs[j], ivs[i] })
+		}
+		got, _ := Compute(shuffled)
+		if !reflect.DeepEqual(comparable(want), comparable(got)) {
+			t.Fatalf("input order changed the agenda\nwant %+v\n got %+v", want, got)
+		}
+	}
+}
+
+// truncateEvidence returns the evidence as it was known at instant k: later-received joins are
+// dropped and later-received leaves are forgotten.
+func truncateEvidence(in Input, k time.Time) Input {
+	out := cloneInput(in)
+	for id, ivs := range in.Connections {
+		var keep []Interval
+		for _, iv := range ivs {
+			if iv.JoinReceived().After(k) {
+				continue
+			}
+			if lr, ok := iv.LeaveReceived(); ok && lr.After(k) {
+				iv.End, iv.EndReceivedAt = nil, nil
+			}
+			keep = append(keep, iv)
+		}
+		out.Connections[id] = keep
+	}
+	return out
+}
+
+// Slots marked final (decision older than Grace) in a reader's timeline never change in the timeline of any
+// reader with a longer evidence prefix: prefixes are ordered by received time.
+func TestFinalSlotsNeverChangeInLongerPrefixes(t *testing.T) {
+	r := rand.New(rand.NewSource(99))
+	checked, versions := 0, 0
+	for n := 0; n < 3000; n++ {
+		in := randomInput(r)
+		if in.Now.Before(in.Start) {
+			continue
+		}
+		k := in.Start.Add(time.Duration(r.Intn(900)) * time.Second)
+		if k.After(in.Now) {
+			continue
+		}
+		short := truncateEvidence(in, k)
+		short.Now = k
+		a, _ := Compute(short)
+		b, _ := Compute(in)
+		longer := map[string]SlotResult{}
+		for _, s := range b.Slots {
+			longer[s.ID+"#"+string(rune('0'+s.Attempt))] = s
+		}
+		for _, s := range a.Slots {
+			if !s.Final {
+				continue
+			}
+			l, ok := longer[s.ID+"#"+string(rune('0'+s.Attempt))]
+			if !ok || l.Start != s.Start || l.Late != s.Late || (s.Status != StatusCurrent && (l.End != s.End || l.SkipReason != s.SkipReason)) {
+				t.Fatalf("a final slot changed in a longer prefix (k=%v)\nshort %+v\nlonger %+v", k, s, l)
+			}
+			checked++
+		}
+		if b.Version < a.Version {
+			t.Fatalf("version went backwards: %d then %d", a.Version, b.Version)
+		}
+		versions++
+	}
+	if checked < 1000 || versions < 1000 {
+		t.Fatalf("property exercised too rarely: %d final slots, %d version pairs", checked, versions)
+	}
+}
+
+func TestLateEvidenceExampleDoesNotFlipThePast(t *testing.T) {
+	// B's join (provider 310) arrives at 400. The boundary 315 is decided at 345 (Grace) without B: the
+	// timeline shows the wait at 335, and C from 345, never from 315.
+	in := Input{Start: at(0), End: at(1200), Now: at(335),
+		Plan:        Plan{Slots: []PlanSlot{{ID: "open", Kind: KindOpening, Duration: dur(60)}, {ID: "tA", Kind: KindTurn, Duration: dur(255), OwnerID: "A"}, {ID: "tB", Kind: KindTurn, Duration: dur(255), OwnerID: "B"}, {ID: "tC", Kind: KindTurn, Duration: dur(255), OwnerID: "C"}, {ID: "close", Kind: KindClosing, Duration: dur(120)}}},
+		Connections: map[string][]Interval{"A": {{Start: at(-60)}}, "B": {{Start: at(-60), End: atp(100)}}, "C": {{Start: at(-60)}}}}
+	before, _ := Compute(in)
+	in.Connections["B"] = append(in.Connections["B"], Interval{Start: at(310), StartReceivedAt: atp(400)})
+	in.Now = at(500)
+	after, _ := Compute(in)
+	var tc SlotResult
+	for _, s := range after.Slots {
+		if s.ID == "tC" {
+			tc = s
+		}
+	}
+	if before.Phase != PhaseWaiting || before.Speaker != "" || !before.Provisional || tc.Start != at(345) || after.Speaker != "B" && tc.Status != StatusDone && tc.Status != StatusCurrent {
+		t.Fatalf("the decision was backdated: before=%+v tC=%+v", before.Phase, tc)
+	}
+}
+
+func TestTimelineVersionIsMonotonic(t *testing.T) {
+	in := baseInput()
+	in.Adjustments = []Adjustment{{Seq: 3, Kind: AdjMasterSet, At: at(10), By: "A"}, {Seq: 7, Kind: AdjPause, At: at(100), By: "A"}}
+	prev := int64(-1)
+	for sec := -10.0; sec < 700; sec += 7 {
+		in.Now = at(sec)
+		res, _ := Compute(in)
+		if res.Version < prev || res.Timeline().TimelineVersion != res.Version {
+			t.Fatalf("version %d after %d at %v", res.Version, prev, sec)
+		}
+		prev = res.Version
 	}
 }
 
@@ -524,7 +858,9 @@ func TestNoWallClockInSource(t *testing.T) {
 			t.Errorf("%s reads the wall clock", f)
 		}
 	}
-	if len(files) < 3 {
+	if len(files) < 4 {
 		t.Fatal("no source files found")
 	}
 }
+
+var _ = sort.Strings

@@ -1,0 +1,221 @@
+{
+ "schema": "Cross-package early-end vectors. connections: id -> [[startSec,endSec|null],...] (provider time = received time), instants in seconds from 2026-11-12T19:00:00Z, window [0,1200). The agenda package (D-155 option (a)) decides the outcome; for an approved request the attendance early-end fact at the approval instant must be unanimous with ConnectedAtEnd equal to the agenda voters; for a request that did not pass, the attendance fact at the last approval instant must NOT be unanimous.",
+ "cases": [
+  {
+   "name": "voter-disconnects-and-stops-blocking",
+   "note": "D-155 (a): C left at 245 and is no longer a voter",
+   "connections": {
+    "A": [
+     [
+      -60,
+      null
+     ]
+    ],
+    "B": [
+     [
+      -60,
+      null
+     ]
+    ],
+    "C": [
+     [
+      -60,
+      245
+     ]
+    ]
+   },
+   "requestAtSec": 240,
+   "requestBy": "A",
+   "approvals": [
+    {
+     "atSec": 250,
+     "by": "B"
+    }
+   ],
+   "expect": {
+    "outcome": "approved",
+    "approvedAtSec": 250
+   }
+  },
+  {
+   "name": "newcomer-must-approve-lapses",
+   "note": "review B2: E connected at 245 never approved, so the agenda does not pass and attendance must not call the same moment unanimous",
+   "connections": {
+    "A": [
+     [
+      -60,
+      null
+     ]
+    ],
+    "B": [
+     [
+      -60,
+      null
+     ]
+    ],
+    "C": [
+     [
+      -60,
+      null
+     ]
+    ],
+    "E": [
+     [
+      245,
+      null
+     ]
+    ]
+   },
+   "requestAtSec": 240,
+   "requestBy": "A",
+   "approvals": [
+    {
+     "atSec": 250,
+     "by": "B"
+    },
+    {
+     "atSec": 255,
+     "by": "C"
+    }
+   ],
+   "expect": {
+    "outcome": "lapsed"
+   }
+  },
+  {
+   "name": "newcomer-approves-passes",
+   "note": "",
+   "connections": {
+    "A": [
+     [
+      -60,
+      null
+     ]
+    ],
+    "B": [
+     [
+      -60,
+      null
+     ]
+    ],
+    "C": [
+     [
+      -60,
+      245
+     ]
+    ],
+    "E": [
+     [
+      246,
+      null
+     ]
+    ]
+   },
+   "requestAtSec": 240,
+   "requestBy": "A",
+   "approvals": [
+    {
+     "atSec": 250,
+     "by": "B"
+    },
+    {
+     "atSec": 255,
+     "by": "E"
+    }
+   ],
+   "expect": {
+    "outcome": "approved",
+    "approvedAtSec": 255
+   }
+  },
+  {
+   "name": "everyone-approves",
+   "note": "",
+   "connections": {
+    "A": [
+     [
+      -60,
+      null
+     ]
+    ],
+    "B": [
+     [
+      -60,
+      null
+     ]
+    ],
+    "C": [
+     [
+      -60,
+      null
+     ]
+    ]
+   },
+   "requestAtSec": 240,
+   "requestBy": "A",
+   "approvals": [
+    {
+     "atSec": 250,
+     "by": "B"
+    },
+    {
+     "atSec": 260,
+     "by": "C"
+    }
+   ],
+   "expect": {
+    "outcome": "approved",
+    "approvedAtSec": 260
+   }
+  },
+  {
+   "name": "last-silent-voter-leaves",
+   "note": "",
+   "connections": {
+    "A": [
+     [
+      -60,
+      null
+     ]
+    ],
+    "B": [
+     [
+      -60,
+      270
+     ]
+    ]
+   },
+   "requestAtSec": 240,
+   "requestBy": "A",
+   "approvals": [],
+   "expect": {
+    "outcome": "approved",
+    "approvedAtSec": 270
+   }
+  },
+  {
+   "name": "silent-voter-stays-lapses",
+   "note": "",
+   "connections": {
+    "A": [
+     [
+      -60,
+      null
+     ]
+    ],
+    "B": [
+     [
+      -60,
+      null
+     ]
+    ]
+   },
+   "requestAtSec": 240,
+   "requestBy": "A",
+   "approvals": [],
+   "expect": {
+    "outcome": "lapsed"
+   }
+  }
+ ]
+}
