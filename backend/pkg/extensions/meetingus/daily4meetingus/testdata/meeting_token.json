@@ -1,0 +1,10 @@
+{
+  "provisional": true,
+  "name": "meeting_token",
+  "request": {"method": "POST", "path": "/v1/meeting-tokens", "body": {"properties": {
+    "room_name": "opaque-room-00000001", "user_id": "alias-0001a", "nbf": 1800000000, "exp": 1800000120,
+    "is_owner": false, "enable_recording": false, "enable_recording_ui": false,
+    "start_cloud_recording": false, "auto_start_transcription": false,
+    "permissions": {"hasPresence": true, "canSend": true, "canReceive": {"base": true}, "canAdmin": false}}}},
+  "response": {"status": 200, "body": {"token": "fake-token-1"}}
+}

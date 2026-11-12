@@ -1,0 +1,7 @@
+{
+  "provisional": true,
+  "name": "presence",
+  "request": {"method": "GET", "path": "/v1/presence", "body": null},
+  "response": {"status": 200, "body": {"opaque-room-00000001": [
+    {"id": "fake-session-1", "userId": "alias-0001a", "room": "opaque-room-00000001", "joinTime": "2027-01-15T08:00:00.000Z", "mtgSessionId": "fake-meeting-1"}]}}
+}
