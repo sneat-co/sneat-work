@@ -43,11 +43,11 @@ func (g *GateRecord) slotBusy(userID, alias string, slot int) bool {
 	return g.connectionOpen(alias, slot)
 }
 
-// connectionOpen reports a recorded, not-yet-left connection of the slot id,
-// or an unresolved marker of the alias (every slot counts as connected).
+// connectionOpen reports an open-connection marker (open or unresolved) of
+// the slot id.
 func (g *GateRecord) connectionOpen(alias string, slot int) bool {
 	for _, cn := range g.Connections {
-		if cn.Alias == alias && (cn.Slot == slot || cn.Unresolved) && cn.LeftAt == nil {
+		if cn.Alias == alias && cn.Slot == slot && cn.LeftAt == nil {
 			return true
 		}
 	}
@@ -64,12 +64,12 @@ func (g *GateRecord) freeSlot(userID, alias string, maxDevices int) int {
 	return 0
 }
 
-// retirable reports whether the user (any user for "") has an unretired
-// credential whose expiry plus the freshness bound has passed at `at`, so a
-// readback could retire it.
-func (g *GateRecord) retirable(userID string, at time.Time, freshness time.Duration) bool {
+// retirable reports whether the gate has an unretired credential whose
+// expiry plus the freshness bound has passed at `at`, so a readback could
+// retire it.
+func (g *GateRecord) retirable(at time.Time, freshness time.Duration) bool {
 	for _, cr := range g.Credentials {
-		if (userID == "" || cr.UserID == userID) && cr.RetiredAt == nil && !cr.expiry().Add(freshness).After(at) {
+		if cr.RetiredAt == nil && !cr.expiry().Add(freshness).After(at) {
 			return true
 		}
 	}

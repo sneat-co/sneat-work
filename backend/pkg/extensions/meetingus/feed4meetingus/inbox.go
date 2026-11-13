@@ -42,6 +42,10 @@ const (
 	StateDeferred EventState = "deferred"
 	// StateIgnored: a provider type outside the allowlist; kept, never acted on.
 	StateIgnored EventState = "ignored"
+	// StateExpiredUnmatched: an unmatched event still unattributable
+	// UnmatchedRetention after its receipt. Kept and flagged, no longer
+	// retried; it keeps its room's facts incomplete (a manual gap).
+	StateExpiredUnmatched EventState = "expired_unmatched"
 )
 
 // InboxRecord is ext/meetingus/providerInbox/{digest}: one provider event in
@@ -69,6 +73,11 @@ type InboxRecord struct {
 	Unmatched       string     `json:"unmatched,omitempty" firestore:"unmatched,omitempty"` // why it is unmatched
 	// Pending is true while Process should (re)try the event: received or unmatched.
 	Pending bool `json:"pending" firestore:"pending"`
+	// Queue orders the pending events by receipt ("{receivedAt}~{id}"); set
+	// only while Pending (ListUnprocessed pages over it).
+	Queue string `json:"queue,omitempty" firestore:"queue,omitempty"`
+	// NextAttemptAt: an unmatched event is not retried before this (backoff).
+	NextAttemptAt *time.Time `json:"nextAttemptAt,omitempty" firestore:"nextAttemptAt,omitempty"`
 	// BlocksRoom is the room name while the event keeps that room's facts
 	// incomplete (received, unmatched, malformed); empty otherwise.
 	BlocksRoom string `json:"blocksRoom,omitempty" firestore:"blocksRoom,omitempty"`
@@ -89,8 +98,14 @@ func optTime(t time.Time) *time.Time {
 	return &t
 }
 
-// newInboxRecord builds the stored form of a verified group-room event.
-func newInboxRecord(account string, ev p.Event, raw []byte, now time.Time) *InboxRecord {
+// queueKey orders pending events by receipt, then id (fixed-width UTC time).
+func queueKey(receivedAt time.Time, id string) string {
+	return receivedAt.UTC().Format("20060102T150405.000000000Z") + "~" + id
+}
+
+// newInboxRecord builds the stored form of a verified group-room event; raw
+// is the canonical body (only its hash is stored).
+func newInboxRecord(id, account string, ev p.Event, raw []byte, now time.Time) *InboxRecord {
 	mode, _ := p.ParseGroupRoomName(ev.Room)
 	r := &InboxRecord{Account: account, Mode: string(mode), RoomName: ev.Room, ProviderEventID: ev.ID, PayloadDigest: payloadDigest(raw),
 		Kind: string(ev.Kind), Type: ev.Type, UserID: ev.UserID, SessionID: ev.SessionID, MeetingID: ev.MeetingID,
@@ -102,7 +117,7 @@ func newInboxRecord(account string, ev p.Event, raw []byte, now time.Time) *Inbo
 	case ev.Problem != "" && ev.Kind != p.EventUnknown:
 		r.State = StateMalformed // kept for the lifecycle and recording tasks
 	case ev.Kind.Connection():
-		r.State, r.Pending, r.BlocksRoom = StateReceived, true, ev.Room
+		r.State, r.Pending, r.BlocksRoom, r.Queue = StateReceived, true, ev.Room, queueKey(now, id)
 	case ev.Kind == p.EventUnknown:
 		r.State = StateIgnored
 	default:
@@ -144,15 +159,29 @@ func (f *Feed) store(ctx context.Context, id string, rec *InboxRecord) (storedEv
 	return out, err
 }
 
+// retryDelay is the backoff before attempt n+1 (n >= 1 attempts made).
+func retryDelay(n int) time.Duration {
+	if n > 7 {
+		return maxRetryDelay
+	}
+	return min(firstRetry<<(n-1), maxRetryDelay)
+}
+
 // Process applies one stored event, in one transaction (the event, then
 // everything ApplyConnection reads, then all writes). It is retryable and
-// idempotent: an event that is not Pending is left alone and its state
-// returned. An unattributable connection event becomes (or stays) unmatched
-// and is retried by the next call.
+// idempotent: an event that is not Pending, or whose backoff has not passed
+// (NextAttemptAt), is left alone and its state returned.
+//
+// An unattributable connection event becomes (or stays) unmatched: it is
+// retried with backoff (1 min doubling to 1 h, each retry scheduled through
+// the Retry port) until UnmatchedRetention after its receipt, then it
+// becomes expired_unmatched (kept, flagged, no longer pending).
 func (f *Feed) Process(ctx context.Context, id string) (EventState, error) {
 	var state EventState
+	var retryAt *time.Time
 	err := rw(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		now := f.cf.Now()
+		retryAt = nil
 		ev := &InboxRecord{}
 		evRec := record.NewRecordWithData(InboxKey(id), ev)
 		if err := tx.GetMulti(ctx, []record.Record{evRec}); err != nil {
@@ -162,8 +191,15 @@ func (f *Feed) Process(ctx context.Context, id string) (EventState, error) {
 			return ErrUnknownEvent
 		}
 		state = ev.State
-		if !ev.Pending {
+		switch {
+		case !ev.Pending:
 			return nil
+		case ev.State == StateUnmatched && !now.Before(ev.ReceivedAt.Add(f.cf.UnmatchedRetention)):
+			ev.State, ev.Pending, ev.Queue, ev.NextAttemptAt, ev.UpdatedAt = StateExpiredUnmatched, false, "", nil, now
+			state = ev.State
+			return tx.Set(ctx, evRec)
+		case ev.NextAttemptAt != nil && now.Before(*ev.NextAttemptAt):
+			return nil // not due yet
 		}
 		in := room4meetingus.ConnectionInput{Account: ev.Account, Mode: ev.Mode, RoomName: ev.RoomName, Left: ev.Kind == string(p.EventLeft),
 			ProviderUserID: ev.UserID, SessionID: ev.SessionID, DurationKnown: ev.DurationKnown, ReceivedAt: ev.ReceivedAt}
@@ -180,11 +216,15 @@ func (f *Feed) Process(ctx context.Context, id string) (EventState, error) {
 		ev.Attempts++
 		ev.UpdatedAt = now
 		if res.Outcome == room4meetingus.ConnectionApplied {
-			ev.State, ev.Pending, ev.BlocksRoom, ev.Unmatched = StateProcessed, false, "", ""
+			ev.State, ev.Pending, ev.Queue, ev.NextAttemptAt, ev.BlocksRoom, ev.Unmatched = StateProcessed, false, "", nil, "", ""
 			ev.Product, ev.SpaceID, ev.MeetingRef, ev.Epoch = string(res.Location.Product), string(res.Location.SpaceID), res.Location.MeetingID, res.Epoch
 			ev.ProcessedAt = &now
 		} else {
-			ev.State, ev.Unmatched = StateUnmatched, string(res.Outcome)
+			next := now.Add(retryDelay(ev.Attempts))
+			if horizon := ev.ReceivedAt.Add(f.cf.UnmatchedRetention); next.After(horizon) {
+				next = horizon
+			}
+			ev.State, ev.Unmatched, ev.NextAttemptAt, retryAt = StateUnmatched, string(res.Outcome), &next, &next
 		}
 		state = ev.State
 		return tx.SetMulti(ctx, append(writes, evRec))
@@ -192,38 +232,57 @@ func (f *Feed) Process(ctx context.Context, id string) (EventState, error) {
 	if err != nil && !errors.Is(err, ErrUnknownEvent) {
 		return "", fmt.Errorf("%w: %w", ErrStorage, err)
 	}
+	if err == nil && retryAt != nil {
+		f.scheduleRetry(ctx, id, *retryAt)
+	}
 	return state, err
 }
 
-// ListUnprocessed returns the ids of up to limit (1..500) Pending events
-// (received or unmatched), for a sweeper that calls Process on each.
-func (f *Feed) ListUnprocessed(ctx context.Context, limit int) ([]string, error) {
+// inboxRow is one inbox record read by a query.
+type inboxRow struct {
+	ID  string
+	Rec InboxRecord
+}
+
+// ListUnprocessed pages over the Pending events (received or unmatched) in
+// order of receipt: up to limit (1..500) ids after the cursor `after` ("" for
+// the start), and the cursor of the next page ("" when this is the last).
+// A sweeper calls Process on each; Process skips those not yet due.
+func (f *Feed) ListUnprocessed(ctx context.Context, after string, limit int) ([]string, string, error) {
 	if limit < 1 || limit > 500 {
-		return nil, ErrInvalidConfig
+		return nil, "", ErrInvalidConfig
 	}
 	db, err := facade.GetSneatDB(ctx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	q := dal.From(dal.NewCollectionRef(inboxCollection, "", room4meetingus.ExtKey())).NewQuery().
-		WhereField("pending", dal.Equal, true).Limit(limit).
+		WhereField("queue", dal.GreaterThen, after).OrderBy(dal.AscendingField("queue")).Limit(limit).
 		SelectIntoRecord(func() record.Record { return record.NewRecordWithData(InboxKey(""), &InboxRecord{}) })
-	ids, err := queryIDs(ctx, db, q, limit)
+	rows, err := queryInbox(ctx, db, q, limit)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrStorage, err)
+		return nil, "", fmt.Errorf("%w: %w", ErrStorage, err)
 	}
-	return ids, nil
+	ids := make([]string, len(rows))
+	for i, r := range rows {
+		ids[i] = r.ID
+	}
+	next := ""
+	if len(rows) == limit {
+		next = rows[len(rows)-1].Rec.Queue
+	}
+	return ids, next, nil
 }
 
-// queryIDs runs q and returns the ids of at most limit records.
-func queryIDs(ctx context.Context, s dal.ReadSession, q dal.Query, limit int) ([]string, error) {
+// queryInbox runs q and returns at most limit inbox rows.
+func queryInbox(ctx context.Context, s dal.ReadSession, q dal.Query, limit int) ([]inboxRow, error) {
 	reader, err := s.ExecuteQueryToRecordsReader(ctx, q)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = reader.Close() }()
-	ids := []string{}
-	for len(ids) < limit {
+	rows := []inboxRow{}
+	for len(rows) < limit {
 		r, err := reader.Next()
 		if errors.Is(err, dal.ErrNoMoreRecords) {
 			break
@@ -231,7 +290,7 @@ func queryIDs(ctx context.Context, s dal.ReadSession, q dal.Query, limit int) ([
 		if err != nil {
 			return nil, err
 		}
-		ids = append(ids, fmt.Sprint(r.Key().ID))
+		rows = append(rows, inboxRow{ID: fmt.Sprint(r.Key().ID), Rec: *r.Data().(*InboxRecord)})
 	}
-	return ids, nil
+	return rows, nil
 }

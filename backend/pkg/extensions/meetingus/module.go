@@ -39,7 +39,8 @@ func ModuleWithRoom(opts ...room4meetingus.Option) (extension.Config, error) {
 		extension.RegisterRoutes(func(handle extension.HTTPHandleFunc) { api4meetingus.RegisterRoomRoutes(handle, svc) }),
 	}
 	if fs, ok := svc.ProviderFeed(); ok {
-		feed, err := feed4meetingus.New(feed4meetingus.Config{Now: fs.Now, Mode: fs.Mode, Verifier: fs.Verifier, Parser: fs.Parser})
+		feed, err := feed4meetingus.New(feed4meetingus.Config{Now: fs.Now, Mode: fs.Mode, Verifier: fs.Verifier, Parser: fs.Parser,
+			Retry: fs.Retry})
 		if err != nil {
 			return nil, err
 		}

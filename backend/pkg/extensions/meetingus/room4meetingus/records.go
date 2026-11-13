@@ -120,47 +120,73 @@ func (cr CredentialEntry) expiry() time.Time {
 	return cr.PlannedExpiry
 }
 
-// ConnectionEntry is the gate's open-connection marker of one device slot,
-// written by the provider feed (ApplyConnection): an entry exists only while
-// the provider session is open (a leave removes it), so the gate holds what
-// entry and credential retirement need and never the history (that is in the
-// epoch's connections documents). LeftAt is never set on a marker.
-//
-// An Unresolved marker has Slot 0 and no session id: the feed lost track of
-// the alias's sessions (too many open markers), so EVERY slot of the alias is
-// treated as connected until a later reconciliation clears it. No leave
-// event removes it (fail closed).
+// ConnectionEntry is the gate's open-connection marker of one device slot of
+// an alias. Markers are DERIVED from the alias's connections document
+// (ConnectionsRecord.Markers) every time that document changes, so they never
+// depend on the order events arrive in: one marker per slot with an open
+// session (the earliest such session), and an Unresolved one for a slot
+// whose sessions overflowed the document. The gate holds what entry and
+// credential retirement need, never the history. LeftAt is never set.
 type ConnectionEntry struct {
-	SessionID  string     `json:"sessionID" firestore:"sessionID"`
-	Alias      string     `json:"alias" firestore:"alias"`
-	Slot       int        `json:"slot" firestore:"slot"`
-	JoinedAt   time.Time  `json:"joinedAt" firestore:"joinedAt"`
-	LeftAt     *time.Time `json:"leftAt,omitempty" firestore:"leftAt,omitempty"`
-	Unresolved bool       `json:"unresolved,omitempty" firestore:"unresolved,omitempty"`
+	SessionID string     `json:"sessionID" firestore:"sessionID"`
+	Alias     string     `json:"alias" firestore:"alias"`
+	Slot      int        `json:"slot" firestore:"slot"`
+	JoinedAt  time.Time  `json:"joinedAt" firestore:"joinedAt"`
+	LeftAt    *time.Time `json:"leftAt,omitempty" firestore:"leftAt,omitempty"`
+	// Unresolved: the slot had sessions beyond MaxSessionsPerAlias, whose
+	// leaves are not tracked; only a provider readback clears it.
+	Unresolved bool `json:"unresolved,omitempty" firestore:"unresolved,omitempty"`
 }
 
 // SessionFact is everything the signed provider events say about one
 // provider session (one device connection) of an alias. Times are provider
 // times; the *ReceivedAt fields are when the evidence first reached us.
-// Merging is order independent: the earliest join, the latest leave, the
-// earliest receipt of each; disagreeing evidence sets Conflict.
+// Merging is order independent: the range (earliest and latest) of every
+// reported instant and slot, and the earliest receipt of each; a range wider
+// than the tolerance is a conflict (Conflict).
 type SessionFact struct {
-	SessionID       string     `json:"sessionID" firestore:"sessionID"`
-	Slot            int        `json:"slot" firestore:"slot"`
-	JoinAt          *time.Time `json:"joinAt,omitempty" firestore:"joinAt,omitempty"`
-	JoinReceivedAt  *time.Time `json:"joinReceivedAt,omitempty" firestore:"joinReceivedAt,omitempty"`
+	SessionID string `json:"sessionID" firestore:"sessionID"`
+	Slot      int    `json:"slot" firestore:"slot"`                           // lowest slot reported
+	SlotMax   int    `json:"slotMax,omitempty" firestore:"slotMax,omitempty"` // highest slot reported
+	// JoinAt / JoinAtMax: the earliest and latest reported join instant.
+	JoinAt         *time.Time `json:"joinAt,omitempty" firestore:"joinAt,omitempty"`
+	JoinAtMax      *time.Time `json:"joinAtMax,omitempty" firestore:"joinAtMax,omitempty"`
+	JoinReceivedAt *time.Time `json:"joinReceivedAt,omitempty" firestore:"joinReceivedAt,omitempty"`
+	// LeaveAt / LeaveAtMin: the latest and earliest reported leave instant.
 	LeaveAt         *time.Time `json:"leaveAt,omitempty" firestore:"leaveAt,omitempty"`
+	LeaveAtMin      *time.Time `json:"leaveAtMin,omitempty" firestore:"leaveAtMin,omitempty"`
 	LeaveReceivedAt *time.Time `json:"leaveReceivedAt,omitempty" firestore:"leaveReceivedAt,omitempty"`
 	// DurationUnknown: a leave without a reported duration (its end is the
 	// event time, which needs reconciliation before it decides anything).
 	DurationUnknown bool `json:"durationUnknown,omitempty" firestore:"durationUnknown,omitempty"`
-	Conflict        bool `json:"conflict,omitempty" firestore:"conflict,omitempty"`
-	Joins           int  `json:"joins" firestore:"joins"`
-	Leaves          int  `json:"leaves" firestore:"leaves"`
+	// Unattributed: a join no credential of the slot can explain (none, or
+	// one retired as not issued). It is never attendance.
+	Unattributed bool `json:"unattributed,omitempty" firestore:"unattributed,omitempty"`
+	Joins        int  `json:"joins" firestore:"joins"`
+	Leaves       int  `json:"leaves" firestore:"leaves"`
 }
 
 // Open reports a session with a known join and no leave.
 func (s SessionFact) Open() bool { return s.JoinAt != nil && s.LeaveAt == nil }
+
+// Conflict reports disagreeing evidence: two slots, or join or leave reports
+// further apart than the tolerance (whatever order they arrived in).
+func (s SessionFact) Conflict() bool {
+	return (s.SlotMax != 0 && s.SlotMax != s.Slot) || spread(s.JoinAt, s.JoinAtMax) || spread(s.LeaveAtMin, s.LeaveAt)
+}
+
+// SlotTime is an instant of one device slot.
+type SlotTime struct {
+	Slot int       `json:"slot" firestore:"slot"`
+	At   time.Time `json:"at" firestore:"at"`
+}
+
+// ReadbackFact is the latest provider presence readback taken for the alias:
+// At is the instant before the call, Shown the slots it showed connected.
+type ReadbackFact struct {
+	At    time.Time `json:"at" firestore:"at"`
+	Shown []int     `json:"shown" firestore:"shown"`
+}
 
 // ConnectionsRecord is .../epochs/{e}/connections/{alias}: the connection
 // history of one alias in one epoch, one SessionFact per provider session,
@@ -172,8 +198,18 @@ type ConnectionsRecord struct {
 	Alias          string        `json:"alias" firestore:"alias"`
 	Sessions       []SessionFact `json:"sessions" firestore:"sessions"`
 	OverflowEvents int           `json:"overflowEvents,omitempty" firestore:"overflowEvents,omitempty"`
+	// OverflowJoins: per slot, the latest join instant reported for a session
+	// beyond MaxSessionsPerAlias (its leave cannot be matched).
+	OverflowJoins []SlotTime `json:"overflowJoins,omitempty" firestore:"overflowJoins,omitempty"`
+	// Absent: per slot, an instant through which every session of the slot
+	// has ended: a presence readback taken at least F later showed no session
+	// with the slot id. Written by the room's reconciliation on entry.
+	Absent []SlotTime `json:"absent,omitempty" firestore:"absent,omitempty"`
+	// Readback: the latest presence readback for this alias.
+	Readback *ReadbackFact `json:"readback,omitempty" firestore:"readback,omitempty"`
 	// Anomalies is the sorted set of anomaly codes (AnomalyJoinAfterClose,
-	// AnomalyJoinUnrevealed); any anomaly makes the facts incomplete.
+	// AnomalyJoinUnrevealed, AnomalyJoinUnattributed); any anomaly makes the
+	// facts incomplete.
 	Anomalies []string `json:"anomalies,omitempty" firestore:"anomalies,omitempty"`
 }
 

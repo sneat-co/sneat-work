@@ -12,9 +12,11 @@
 package feed4meetingus
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -24,6 +26,7 @@ import (
 	"github.com/strongo/logus"
 
 	p "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/provider4meetingus"
+	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/room4meetingus"
 )
 
 // MaxBody is the largest webhook body accepted (64 KiB).
@@ -32,6 +35,16 @@ const MaxBody = 64 << 10
 // DefaultLeaveGrace: an open connection of a room that closed longer ago
 // than this is a known gap (its leave event is missing).
 const DefaultLeaveGrace = 5 * time.Minute
+
+// DefaultUnmatchedRetention: an unmatched event is retried (with backoff)
+// until this long after its receipt, then it becomes expired_unmatched.
+const DefaultUnmatchedRetention = 48 * time.Hour
+
+// Retry backoff of a pending event: firstRetry, doubling up to maxRetryDelay.
+const (
+	firstRetry    = time.Minute
+	maxRetryDelay = time.Hour
+)
 
 var (
 	// ErrInvalidConfig is returned by New for a missing or invalid setting.
@@ -57,6 +70,21 @@ type Config struct {
 	Parser   p.EventParser
 	// LeaveGrace: zero means DefaultLeaveGrace; otherwise 1 min..1 h.
 	LeaveGrace time.Duration
+	// UnmatchedRetention: zero means DefaultUnmatchedRetention; otherwise 1 h..30 days.
+	UnmatchedRetention time.Duration
+	// Retry schedules a later Process of an event (see room4meetingus.EventRetry);
+	// nil logs an ERROR for each retry it cannot schedule.
+	Retry room4meetingus.EventRetry
+}
+
+// logRetry is the default Retry: nothing is scheduled; the ERROR asks for a
+// binding (a sweeper over ListUnprocessed still finds the event).
+type logRetry struct{}
+
+func (logRetry) RetryEvent(ctx context.Context, eventID string, notBefore time.Time) error {
+	logus.Errorf(ctx, "meetingus feed: no retry bound; event waits for a sweeper: event=%s notBefore=%s", eventID,
+		notBefore.UTC().Format(time.RFC3339))
+	return nil
 }
 
 // Feed is the provider-event inbox. It keeps no state of its own: every
@@ -68,8 +96,15 @@ func New(cfg Config) (*Feed, error) {
 	if cfg.LeaveGrace == 0 {
 		cfg.LeaveGrace = DefaultLeaveGrace
 	}
+	if cfg.UnmatchedRetention == 0 {
+		cfg.UnmatchedRetention = DefaultUnmatchedRetention
+	}
+	if cfg.Retry == nil {
+		cfg.Retry = logRetry{}
+	}
 	if cfg.Now == nil || (cfg.Mode != p.ModeLive && cfg.Mode != p.ModeTest) || cfg.Verifier == nil || cfg.Parser == nil ||
-		cfg.LeaveGrace < time.Minute || cfg.LeaveGrace > time.Hour {
+		cfg.LeaveGrace < time.Minute || cfg.LeaveGrace > time.Hour ||
+		cfg.UnmatchedRetention < time.Hour || cfg.UnmatchedRetention > 30*24*time.Hour {
 		return nil, ErrInvalidConfig
 	}
 	return &Feed{cf: cfg}, nil
@@ -138,8 +173,9 @@ func (f *Feed) Ingest(ctx context.Context, raw []byte, header http.Header) (Resu
 			mode, f.cf.Mode, account, ev.Room, ev.Type)
 		return Result{Outcome: OutcomeRefused, Verified: true}, nil
 	}
-	id := inboxID(account, ev.ID, raw)
-	rec := newInboxRecord(account, ev, raw, now)
+	canonical := canonicalBody(raw)
+	id := inboxID(account, ev.ID, canonical)
+	rec := newInboxRecord(id, account, ev, canonical, now)
 	stored, err := f.store(ctx, id, rec)
 	if err != nil {
 		logus.Errorf(ctx, "meetingus feed: event not stored (provider will retry): room=%s event=%s", ev.Room, id)
@@ -152,7 +188,9 @@ func (f *Feed) Ingest(ctx context.Context, raw []byte, header http.Header) (Resu
 	if stored.Pending {
 		st, err := f.Process(ctx, id)
 		if err != nil {
+			// acknowledged anyway (the event is durable); a retry is scheduled
 			logus.Errorf(ctx, "meetingus feed: event stored, processing deferred: room=%s event=%s", ev.Room, id)
+			f.scheduleRetry(ctx, id, now.Add(firstRetry))
 		} else {
 			res.State = st
 		}
@@ -160,8 +198,27 @@ func (f *Feed) Ingest(ctx context.Context, raw []byte, header http.Header) (Resu
 	return res, nil
 }
 
-// inboxID is digest(account, provider event id), or digest(account, payload
-// hash) for an event without a usable id.
+// scheduleRetry asks the Retry port for a later Process; a failure is logged
+// (a sweeper over ListUnprocessed still finds the event).
+func (f *Feed) scheduleRetry(ctx context.Context, id string, at time.Time) {
+	if err := f.cf.Retry.RetryEvent(ctx, id, at); err != nil {
+		logus.Errorf(ctx, "meetingus feed: retry not scheduled: event=%s: %v", id, err)
+	}
+}
+
+// canonicalBody is the compact form of a JSON body (the form the signature
+// covers), so re-spaced copies of one delivery share a digest; a body that is
+// not JSON stays as it is.
+func canonicalBody(raw []byte) []byte {
+	var b bytes.Buffer
+	if json.Compact(&b, raw) != nil {
+		return raw
+	}
+	return b.Bytes()
+}
+
+// inboxID is digest(account, provider event id), or digest(account, hash of
+// the canonical body) for an event without a usable id.
 func inboxID(account, eventID string, raw []byte) string {
 	if eventID != "" {
 		return digest("event", account, eventID)

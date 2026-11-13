@@ -265,10 +265,10 @@ func TestApplyConnectionAnomaliesAndGaps(t *testing.T) {
 	e := f.e
 	now := e.clk.Now()
 	g := e.gate(1)
-	// join after the room closed
+	// join after the room closed (no credential covers it either)
 	e.mustApply(f.join("s9", 1, g.ClosesAt))
 	d, _ := e.conns(f.alias)
-	if !slices.Equal(d.Gaps(), []string{AnomalyJoinAfterClose}) {
+	if !slices.Equal(d.Gaps(), []string{AnomalyJoinAfterClose, AnomalyJoinUnattributed}) {
 		t.Fatal(d.Gaps())
 	}
 	// conflicting join reports, a slot conflict, a leave without a duration, a leave without a join instant
@@ -287,20 +287,20 @@ func TestApplyConnectionAnomaliesAndGaps(t *testing.T) {
 	in.LeftAt = in.LeftAt.Add(5 * time.Second)
 	e.mustApply(in)
 	d, _ = e.conns(f.alias)
-	want := []string{GapConflict, GapDurationUnknown, AnomalyJoinAfterClose, GapJoinUnknown}
+	want := []string{GapConflict, GapDurationUnknown, AnomalyJoinAfterClose, AnomalyJoinUnattributed, GapJoinUnknown}
 	slices.Sort(want)
 	if !slices.Equal(d.Gaps(), want) {
 		t.Fatal(d.Gaps())
 	}
 	for _, s := range d.Sessions {
-		if s.SessionID == "s2" && (s.Slot != 1 || !s.Conflict) {
+		if s.SessionID == "s2" && (s.Slot != 1 || !s.Conflict()) {
 			t.Fatalf("%+v", s)
 		}
 		if s.SessionID == "s5" && !s.LeaveAt.Equal(now.Add(time.Minute+5*time.Second)) {
 			t.Fatalf("%+v", s)
 		}
 	}
-	if n := len(d.Intervals()); n != len(d.Sessions)-1 { // s4 has no known join
+	if n := len(d.Intervals()); n != len(d.Sessions)-3 { // s4 has no known join; s9 and s2 (slot 2) are unattributed
 		t.Fatal(n)
 	}
 }
@@ -308,30 +308,78 @@ func TestApplyConnectionAnomaliesAndGaps(t *testing.T) {
 func TestApplyConnectionAttribution(t *testing.T) {
 	f := newConnFixture(t)
 	e := f.e
-	// a join older than the credential's not-before is not attributed (an earlier credential of the slot)
-	old := e.gate(1).Credentials[0].PlannedAt.Add(-p.TokenSkew - time.Minute)
+	cr := e.gate(1).Credentials[0]
+	// a join older than the credential's not-before: no credential explains it
+	old := cr.PlannedAt.Add(-p.TokenSkew - time.Minute)
 	e.mustApply(f.join("s0", 1, old))
 	if adm := e.admission("u1", 1); adm.State != AdmissionMinted {
 		t.Fatal(adm.State)
 	}
-	// a leave without a join instant is not attributed either
-	in := f.leave("s0", 1, old, time.Minute)
-	in.JoinedAt = time.Time{}
-	e.mustApply(in)
-	if adm := e.admission("u1", 1); adm.State != AdmissionMinted {
-		t.Fatal(adm.State)
+	d, _ := e.conns(f.alias)
+	if !slices.Equal(d.Anomalies, []string{AnomalyJoinUnattributed}) || !d.Sessions[0].Unattributed || len(d.Intervals()) != 0 ||
+		GapClassOf(AnomalyJoinUnattributed) != GapManual {
+		t.Fatalf("%+v", d)
 	}
-	// a slot without a live credential: no admission
-	e.mustApply(f.join("s7", 2, e.clk.Now()))
-	if d, _ := e.conns(f.alias); len(d.Anomalies) != 0 {
+	// a leave without a join instant is neither attributed nor flagged
+	f2 := newConnFixture(t)
+	in := f2.leave("s0", 1, old, time.Minute)
+	in.JoinedAt = time.Time{}
+	f2.e.mustApply(in)
+	if d, _ := f2.e.conns(f2.alias); len(d.Anomalies) != 0 || f2.e.admission("u1", 1).State != AdmissionMinted {
 		t.Fatal(d.Anomalies)
 	}
+	// a join after the credential's expiry (plus skew), and one on a slot with no credential
+	f3 := newConnFixture(t)
+	f3.e.mustApply(f3.join("late", 1, cr.PlannedExpiry.Add(p.TokenSkew+time.Second)))
+	f3.e.mustApply(f3.join("s7", 2, f3.e.clk.Now()))
+	if d, _ := f3.e.conns(f3.alias); !slices.Equal(d.Anomalies, []string{AnomalyJoinUnattributed}) || len(d.Intervals()) != 0 {
+		t.Fatalf("%+v", d)
+	}
 	// a join on an admission that is not minted (expired, say) is an anomaly
-	adm := e.admission("u1", 1)
+	f4 := newConnFixture(t)
+	adm := f4.e.admission("u1", 1)
 	adm.State = AdmissionExpired
-	e.put(AdmissionKey(loc, 1, AttemptID("u1", rid(1))), &adm)
-	e.mustApply(f.join("s1", 1, e.clk.Now()))
-	if d, _ := e.conns(f.alias); !slices.Equal(d.Anomalies, []string{AnomalyJoinUnrevealed}) {
+	f4.e.put(AdmissionKey(loc, 1, AttemptID("u1", rid(1))), &adm)
+	f4.e.mustApply(f4.join("s1", 1, f4.e.clk.Now()))
+	if d, _ := f4.e.conns(f4.alias); !slices.Equal(d.Anomalies, []string{AnomalyJoinUnrevealed}) || len(d.Intervals()) != 1 {
+		t.Fatal(d.Anomalies)
+	}
+}
+
+// A late join of a credential retired by a readback is attributed through
+// the credential log; one of a credential retired as not issued is not.
+func TestApplyConnectionAttributionFromCredentialLog(t *testing.T) {
+	for _, by := range []string{retiredReadback, retiredNotIssued} {
+		f := newConnFixture(t)
+		e := f.e
+		g := e.gate(1)
+		cr := g.Credentials[0]
+		at := e.clk.Now()
+		cr.RetiredAt, cr.RetiredBy = &at, by
+		g.Credentials = nil
+		e.put(EpochKey(loc, 1), &g)
+		e.put(CredentialLogKey(loc, 1, cr.AdmissionID), &cr)
+		// an unrelated logged credential of the slot that does not cover the join is skipped
+		other := cr
+		other.AdmissionID, other.PlannedAt, other.PlannedExpiry, other.ActualExpiry = "u1~other", at.Add(-time.Hour), at.Add(-59*time.Minute), nil
+		e.put(CredentialLogKey(loc, 1, other.AdmissionID), &other)
+		e.mustApply(f.join("s1", 1, at))
+		d, _ := e.conns(f.alias)
+		adm := e.admission("u1", 1)
+		if by == retiredReadback && (len(d.Anomalies) != 0 || adm.State != AdmissionJoined || len(d.Intervals()) != 1) {
+			t.Fatalf("%s: %+v %s", by, d.Anomalies, adm.State)
+		}
+		if by == retiredNotIssued && (!slices.Equal(d.Anomalies, []string{AnomalyJoinUnattributed}) || adm.State != AdmissionMinted) {
+			t.Fatalf("%s: %+v %s", by, d.Anomalies, adm.State)
+		}
+	}
+	// a live credential retired as not issued (before the gate is tidied) explains nothing either
+	f := newConnFixture(t)
+	g := f.e.gate(1)
+	g.Credentials[0].RetiredBy = retiredNotIssued
+	f.e.put(EpochKey(loc, 1), &g)
+	f.e.mustApply(f.join("s1", 1, f.e.clk.Now()))
+	if d, _ := f.e.conns(f.alias); !slices.Equal(d.Anomalies, []string{AnomalyJoinUnattributed}) {
 		t.Fatal(d.Anomalies)
 	}
 }
@@ -352,38 +400,41 @@ func TestApplyConnectionMissingAdmission(t *testing.T) {
 	}
 }
 
-func TestApplyConnectionBounds(t *testing.T) {
+// Markers are derived from the document: one per slot with a connected
+// session (the earliest), whatever the order and number of sessions.
+func TestMarkersDerivedPerSlot(t *testing.T) {
 	f := newConnFixture(t)
 	e := f.e
 	now := e.clk.Now()
-	// open markers of one slot: MaxOpenPerSlot, then one unresolved marker of the alias
-	for i := range MaxOpenPerSlot + 3 {
-		e.mustApply(f.join(fmt.Sprintf("open%02d", i), 1, now))
+	for i := range 6 {
+		e.mustApply(f.join(fmt.Sprintf("open%02d", i), 1, now.Add(time.Duration(5-i)*time.Second)))
 	}
 	g := e.gate(1)
-	if len(g.Connections) != MaxOpenPerSlot+1 || !g.HasUnresolvedConnections() || !g.connectionOpen(f.alias, 2) {
+	if len(g.Connections) != 1 || g.Connections[0].SessionID != "open05" || !g.Connections[0].JoinedAt.Equal(now) ||
+		g.HasUnresolvedConnections() || !g.connectionOpen(f.alias, 1) || g.connectionOpen(f.alias, 2) {
 		t.Fatalf("%+v", g.Connections)
 	}
-	// a leave never clears the unresolved marker
-	for i := range MaxOpenPerSlot + 3 {
-		e.mustApply(f.leave(fmt.Sprintf("open%02d", i), 1, now, time.Minute))
+	// all joins first, then all leaves: nothing stays open
+	for i := range 6 {
+		e.mustApply(f.leave(fmt.Sprintf("open%02d", i), 1, now.Add(time.Duration(5-i)*time.Second), time.Minute))
 	}
-	if g := e.gate(1); len(g.Connections) != 1 || !g.HasUnresolvedConnections() {
+	if g := e.gate(1); len(g.Connections) != 0 {
 		t.Fatalf("%+v", g.Connections)
-	}
-	// the gate-wide cap
-	g = e.gate(1)
-	g.Connections = nil
-	for i := range MaxGateMarkers {
-		g.Connections = append(g.Connections, ConnectionEntry{SessionID: fmt.Sprintf("x%03d", i), Alias: "other", Slot: 1, JoinedAt: now})
-	}
-	e.put(EpochKey(loc, 1), &g)
-	e.mustApply(f.join("capped", 1, now))
-	if g := e.gate(1); len(g.Connections) != MaxGateMarkers+1 || !g.HasUnresolvedConnections() {
-		t.Fatal(len(g.Connections))
 	}
 	if (&GateRecord{}).HasUnresolvedConnections() {
 		t.Fatal("empty gate")
+	}
+	// markers of several aliases stay sorted by alias and slot
+	gr := &GateRecord{Connections: []ConnectionEntry{{Alias: "b", Slot: 1}, {Alias: "a", Slot: 2}}}
+	if !gr.setMarkers("a", []ConnectionEntry{{Alias: "a", Slot: 1}, {Alias: "a", Slot: 3}}) ||
+		!slices.EqualFunc(gr.Connections, []ConnectionEntry{{Alias: "a", Slot: 1}, {Alias: "a", Slot: 3}, {Alias: "b", Slot: 1}}, sameMarker) {
+		t.Fatalf("%+v", gr.Connections)
+	}
+	if gr.setMarkers("a", []ConnectionEntry{{Alias: "a", Slot: 1}, {Alias: "a", Slot: 3}}) {
+		t.Fatal("unchanged markers rewritten")
+	}
+	if !gr.setMarkers("c", []ConnectionEntry{{Alias: "c", Slot: 1}}) || gr.Connections[3].Alias != "c" {
+		t.Fatalf("%+v", gr.Connections)
 	}
 }
 
@@ -395,30 +446,86 @@ func TestApplyConnectionOverflow(t *testing.T) {
 	for i := range MaxSessionsPerAlias {
 		at := now.Add(time.Duration(i) * time.Second)
 		end := at.Add(time.Second)
-		d.Sessions = append(d.Sessions, SessionFact{SessionID: fmt.Sprintf("full%03d", i), Slot: 1, JoinAt: &at, JoinReceivedAt: &at,
-			LeaveAt: &end, LeaveReceivedAt: &end, Joins: 1, Leaves: 1})
+		d.Sessions = append(d.Sessions, SessionFact{SessionID: fmt.Sprintf("full%03d", i), Slot: 1, SlotMax: 1, JoinAt: &at, JoinAtMax: &at,
+			JoinReceivedAt: &at, LeaveAt: &end, LeaveAtMin: &end, LeaveReceivedAt: &end, Joins: 1, Leaves: 1})
 	}
 	e.put(ConnectionsKey(loc, 1, f.alias), &d)
-	// an overflowed session: the join adds a marker, its leave removes it
+	// an overflowed session's join makes its slot unresolved; its leave cannot clear that
 	e.mustApply(f.join("zz-over", 1, now))
-	if g := e.gate(1); len(g.Connections) != 1 || g.Connections[0].SessionID != "zz-over" {
-		t.Fatalf("%+v", g.Connections)
-	}
 	e.mustApply(f.leave("zz-over", 1, now, time.Minute))
-	if g := e.gate(1); len(g.Connections) != 0 {
+	e.mustApply(f.leave("zz-other", 1, now.Add(time.Second), time.Minute)) // a later join instant raises the slot's mark
+	in := f.leave("zz-third", 1, now, time.Minute)
+	in.JoinedAt = time.Time{}
+	e.mustApply(in) // an overflowed leave with no join instant only counts
+	g := e.gate(1)
+	if len(g.Connections) != 1 || !g.Connections[0].Unresolved || g.Connections[0].Slot != 1 || !g.Connections[0].JoinedAt.Equal(now.Add(time.Second)) ||
+		!g.HasUnresolvedConnections() || g.connectionOpen(f.alias, 2) {
 		t.Fatalf("%+v", g.Connections)
 	}
 	got, _ := e.conns(f.alias)
-	if got.OverflowEvents != 2 || len(got.Sessions) != MaxSessionsPerAlias || !slices.Equal(got.Gaps(), []string{GapOverflow}) {
+	if got.OverflowEvents != 4 || len(got.Sessions) != MaxSessionsPerAlias || !slices.Equal(got.Gaps(), []string{GapOverflow}) ||
+		GapClassOf(GapOverflow) != GapSettleable {
 		t.Fatalf("%d %d %v", got.OverflowEvents, len(got.Sessions), got.Gaps())
-	}
-	// a leave of an overflowed session arriving first: no marker to remove, none added
-	e.mustApply(f.leave("zz-other", 1, now, time.Minute))
-	if g := e.gate(1); len(g.Connections) != 0 {
-		t.Fatalf("%+v", g.Connections)
 	}
 	if b, _ := json.Marshal(got); len(b) > 200<<10 {
 		t.Fatal("connections document too large", len(b))
+	}
+	// an Absent instant at or after the overflowed joins clears the marker
+	got.Absent = []SlotTime{{Slot: 1, At: now}}
+	if ms := got.Markers(); len(ms) != 1 {
+		t.Fatalf("%+v", ms)
+	}
+	got.Absent = []SlotTime{{Slot: 1, At: now.Add(time.Second)}}
+	if ms := got.Markers(); len(ms) != 0 {
+		t.Fatalf("%+v", ms)
+	}
+	// a slot with a connected session keeps that marker rather than an unresolved one
+	j := now
+	got.Sessions = append(got.Sessions, SessionFact{SessionID: "zzz", Slot: 2, JoinAt: &j, JoinAtMax: &j})
+	got.OverflowJoins = append(got.OverflowJoins, SlotTime{Slot: 2, At: now})
+	if ms := got.Markers(); len(ms) != 1 || ms[0].Slot != 2 || ms[0].Unresolved || ms[0].SessionID != "zzz" {
+		t.Fatalf("%+v", ms)
+	}
+}
+
+func TestSlotTimeAndGapClasses(t *testing.T) {
+	var list []SlotTime
+	t0 := time.Unix(1800000000, 0)
+	if !laterSlotTime(&list, 2, t0) || !laterSlotTime(&list, 1, t0) || laterSlotTime(&list, 2, t0.Add(-time.Second)) ||
+		!laterSlotTime(&list, 2, t0.Add(time.Second)) || list[0].Slot != 1 || !list[1].At.Equal(t0.Add(time.Second)) {
+		t.Fatalf("%+v", list)
+	}
+	for code, want := range map[string]GapClass{GapOverflow: GapSettleable, GapJoinUnknown: GapSettleable, GapDurationUnknown: GapSettleable,
+		GapLostLeave: GapSettleable, GapConflict: GapManual, AnomalyJoinAfterClose: GapManual, AnomalyJoinUnrevealed: GapManual,
+		AnomalyJoinUnattributed: GapManual, "something_new": GapManual} {
+		if GapClassOf(code) != want {
+			t.Fatal(code)
+		}
+	}
+}
+
+// m1: a conflict is the range of all reports, whatever their order.
+func TestConflictIsOrderIndependent(t *testing.T) {
+	for _, offs := range [][]time.Duration{{0, 800 * time.Millisecond, 1600 * time.Millisecond}, {1600 * time.Millisecond, 800 * time.Millisecond, 0},
+		{800 * time.Millisecond, 0, 1600 * time.Millisecond}} {
+		f := newConnFixture(t)
+		base := f.e.clk.Now()
+		for _, off := range offs {
+			f.e.mustApply(f.join("s1", 1, base.Add(off)))
+		}
+		d, _ := f.e.conns(f.alias)
+		if !slices.Equal(d.Gaps(), []string{GapConflict}) || !d.Sessions[0].JoinAtMax.Equal(base.Add(1600*time.Millisecond)) {
+			t.Fatalf("%v: %v", offs, d.Gaps())
+		}
+	}
+	// leave reports likewise
+	f := newConnFixture(t)
+	base := f.e.clk.Now()
+	for _, d := range []time.Duration{time.Minute + 1600*time.Millisecond, time.Minute + 800*time.Millisecond, time.Minute} {
+		f.e.mustApply(f.leave("s1", 1, base, d))
+	}
+	if d, _ := f.e.conns(f.alias); !slices.Equal(d.Gaps(), []string{GapConflict}) {
+		t.Fatal(d.Gaps())
 	}
 }
 

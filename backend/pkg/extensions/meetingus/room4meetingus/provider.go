@@ -159,11 +159,11 @@ func (s *Service) RetireCredentials(ctx context.Context, loc Location, epoch int
 	if !loc.valid() || epoch < 1 {
 		return 0, ErrInvalidRequest
 	}
-	return s.retire(ctx, loc, epoch, "")
+	return s.retire(ctx, loc, epoch)
 }
 
-// retire is RetireCredentials, also rate limited per person when userID is set.
-func (s *Service) retire(ctx context.Context, loc Location, epoch int, userID string) (int, error) {
+// retire is RetireCredentials after input validation.
+func (s *Service) retire(ctx context.Context, loc Location, epoch int) (int, error) {
 	at := s.now() // the readback below is taken after this instant
 	var gate GateRecord
 	if err := s.ro(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
@@ -175,14 +175,10 @@ func (s *Service) retire(ctx context.Context, loc Location, epoch int, userID st
 	}); err != nil {
 		return 0, err
 	}
-	if !gate.retirable(userID, at, s.cf.freshness) {
+	if !gate.retirable(at, s.cf.freshness) {
 		return 0, nil
 	}
-	keys := []string{roomReadbackKey(loc, epoch)}
-	if userID != "" {
-		keys = append(keys, personReadbackKey(loc, epoch, userID))
-	}
-	release, ok := s.readbacks.acquire(at, s.cf.readback, keys...)
+	release, ok := s.readbacks.acquire(at, s.cf.readback, roomReadbackKey(loc, epoch))
 	if !ok {
 		return 0, nil
 	}

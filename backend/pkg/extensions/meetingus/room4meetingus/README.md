@@ -233,20 +233,50 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
 ## Connection facts
 
 `ApplyConnection` (used by `feed4meetingus`) records one verified provider
-join or leave: it reads the locator, the gate, the alias's connections
-document and (for an attributable join) the credential's admission, and
-returns the documents to write. The gate keeps only open-connection markers
-(`Connections`, at most `MaxOpenPerSlot` per slot and `MaxGateMarkers` in all;
-beyond that one `Unresolved` marker per alias, which keeps every slot of the
-alias busy and is never cleared by a leave). A minted admission becomes
-`joined` (with the earliest join instant) on its first join.
-`RetireCredentials` does not retire a slot with an open marker. The bounds and
-the decisions behind them are in `../feed4meetingus/README.md`.
+join or leave. It reads the locator, the gate, the alias's connections
+document, the credential log when no gate credential explains the join, and
+(for an attributed join) the credential's admission; it returns the documents
+to write. A session keeps the minimum and maximum of every report, so the
+merge is order-independent. A minted admission becomes `joined` (with the
+earliest join instant) on its first attributed join; a join no credential
+explains is flagged `join_unattributed` and never counts as attendance.
+
+The gate's `Connections` markers are derived wholesale from the connections
+document after every event and every readback (never incrementally): at most
+one per slot, for the earliest still-connected session, or an `Unresolved`
+marker for a slot where a session past the 256 cap joined after the last
+readback. `RetireCredentials` does not retire a slot with a marker. Gap codes
+carry a class (`GapClassOf`: self-healing, settleable, manual). The feed-level
+decisions are in `../feed4meetingus/README.md`.
+
+### No lockout by the system's own uncertainty (ruling M1, 2026-11-13, pending founder confirmation)
+
+A slot is *uncertain* when every unretired credential of it has expired and
+no fresh readback shows it connected: it is busy only because of an open or
+unresolved marker (a leave not yet received) or a credential not yet retired.
+When an entry finds no free slot:
+
+- no uncertain slot: `too_many_devices` (policy), as before;
+- an uncertain slot that a readback could free (every credential past expiry
+  + F and every marker at least F old): Enter takes a fresh presence readback
+  (single-flight and rate-limited per room and per person, as retirement).
+  Slots the provider no longer shows get a readback absence in the
+  connections document, which clears their markers (unresolved included) and
+  turns the open sessions into `lost_leave` gaps; the user's credentials past
+  expiry + F that are neither shown nor marked are retired; the entry then
+  retries and reuses the freed slot. Only sessions the provider still shows
+  keep a slot busy. The latest readback is stored, so entries within the
+  readback interval reuse it instead of calling again;
+- an uncertain slot no readback can free yet, a throttled readback or a
+  failed one: the **service** refusal `presence_unavailable` (attempt
+  `refused_service`, counts toward review), never `too_many_devices`.
+
+The former caps `MaxOpenPerSlot` and `MaxGateMarkers` are gone: one marker per
+slot bounds the gate.
 
 ## Later work (not in this package yet)
 
-Clearing unresolved markers (a reconcile against a presence readback),
-recording holds (`held`), revocation and ejection, lifecycle close, extension
+Recording holds (`held`), revocation and ejection, lifecycle close, extension
 reconnection and epoch rollover, reconciliation of abandoned admissions and
 of crash-abandoned `received` intents, binding `IntentRecovery` to a delayed
 task, and participant briefs on the canonical Meeting (it gets contact ids
@@ -261,4 +291,8 @@ stored document); a `ctxDB` variant fails transactions on a cancelled context
 as Firestore does. The provider is `internal/dailyfake` behind the real
 `daily4meetingus` client. No Firestore emulator is used. The race detector
 is unavailable on the build VM (no cgo); concurrency tests run with
-`-count=30` instead. `review_test.go` holds the PR 77 review regressions.
+`-count=30` instead. `review_test.go` holds the PR 77 review regressions;
+`reconcile_test.go` and `connections_test.go` hold the PR 78 ones (lost-leave
+and unresolved-marker lockout, order-independent markers and conflicts,
+attribution through the credential log, and the deterministic `settled`
+admission-read fault of ruling m5).

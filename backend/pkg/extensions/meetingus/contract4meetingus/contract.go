@@ -93,6 +93,11 @@ const (
 	ReasonAdmissionExpired    Reason = "admission_expired"
 	ReasonDecisionExpired     Reason = "decision_expired"
 	ReasonTokenTooShort       Reason = "token_too_short"
+	// ReasonPresenceUnavailable: every device slot is busy only through the
+	// room's own uncertainty (a leave not yet received, a credential not yet
+	// retired) and the presence readback that would clear it failed or was
+	// throttled. Service class: it counts toward session review.
+	ReasonPresenceUnavailable Reason = "presence_unavailable"
 	// ReasonRoomBusy: the room's gate is at its entry cap (a fail-closed
 	// guard far below the storage document limit).
 	ReasonRoomBusy Reason = "room_busy"
@@ -115,7 +120,7 @@ var roomReasons = map[Reason]Class{
 	ReasonRoleRefused: ClassPolicy, ReasonTooManyDevices: ClassPolicy,
 	ReasonScheduleUnavailable: ClassService, ReasonProviderUnavailable: ClassService, ReasonStorageUnavailable: ClassService,
 	ReasonAdmissionExpired: ClassService, ReasonDecisionExpired: ClassService, ReasonTokenTooShort: ClassService,
-	ReasonRoomBusy: ClassService, ReasonRateLimited: ClassRetry,
+	ReasonRoomBusy: ClassService, ReasonRateLimited: ClassRetry, ReasonPresenceUnavailable: ClassService,
 }
 
 // Class returns the reason's classification, or "" for an unknown reason.

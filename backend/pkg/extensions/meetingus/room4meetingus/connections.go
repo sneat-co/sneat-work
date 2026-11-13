@@ -2,6 +2,7 @@ package room4meetingus
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sort"
 	"time"
@@ -17,16 +18,12 @@ import (
 // Bounds of the connection facts (see feed4meetingus README, "Bounds").
 const (
 	// MaxSessionsPerAlias caps the sessions one connections document holds.
-	// A session fact is at most ~400 B encoded, so the document stays under
-	// ~110 KB, far below the 1 MiB document limit.
+	// A session fact is at most ~500 B encoded, so the document stays under
+	// ~130 KB, far below the 1 MiB document limit.
 	MaxSessionsPerAlias = 256
-	// MaxOpenPerSlot caps the open markers of one device slot on the gate.
-	// With unique provider user ids a slot has at most one real connection;
-	// more open markers mean lost leave events.
-	MaxOpenPerSlot = 4
-	// MaxGateMarkers caps the open markers of the whole gate (unresolved
-	// markers, at most one per alias, come on top).
-	MaxGateMarkers = 200
+	// maxCredentialLogScan bounds the retired credentials of one slot read to
+	// attribute a join (a slot gets a new credential per entry, so a handful).
+	maxCredentialLogScan = 100
 	// conflictTolerance: two reports of one instant may differ this much.
 	conflictTolerance = time.Second
 )
@@ -38,6 +35,10 @@ const (
 	// AnomalyJoinUnrevealed: a join with a credential whose admission was
 	// never revealed (or is missing).
 	AnomalyJoinUnrevealed = "join_unrevealed"
+	// AnomalyJoinUnattributed: a join no credential of the slot explains
+	// (none covers its instant, or the one that does was retired as not
+	// issued). Such a session is never attendance.
+	AnomalyJoinUnattributed = "join_unattributed"
 )
 
 // Gap codes reported by ConnectionsRecord.Gaps (besides the anomalies).
@@ -46,7 +47,36 @@ const (
 	GapJoinUnknown     = "join_unknown"
 	GapDurationUnknown = "duration_unknown"
 	GapConflict        = "conflict"
+	// GapLostLeave: an open session whose leave never arrived although a
+	// readback (or the room close plus the grace) shows it ended.
+	GapLostLeave = "lost_leave"
 )
+
+// GapClass says who can resolve a gap (plan ruling M3, 2026-11-13).
+type GapClass string
+
+const (
+	// GapSelfHealing: resolves without anyone acting (an event still to be
+	// processed or retried, a session still open before close+grace).
+	GapSelfHealing GapClass = "self_healing"
+	// GapSettleable: a later provider readback or the analytics
+	// reconciliation can settle it (a lost leave, an unknown duration,
+	// overflowed sessions).
+	GapSettleable GapClass = "settleable"
+	// GapManual: only a person (site administration review) can settle it
+	// (conflicting reports, a malformed connection event, a join no
+	// credential explains, a join after close, an unrevealed admission).
+	GapManual GapClass = "manual"
+)
+
+// GapClassOf classifies a gap code of this package; an unknown code is manual.
+func GapClassOf(code string) GapClass {
+	switch code {
+	case GapOverflow, GapJoinUnknown, GapDurationUnknown, GapLostLeave:
+		return GapSettleable
+	}
+	return GapManual
+}
 
 // ConnectionInput is one verified provider connection event of a group room
 // (a join, or a leave). Times are provider times except ReceivedAt.
@@ -79,14 +109,17 @@ type ConnectionResult struct {
 }
 
 // ApplyConnection records one connection event. It only READS through tx (the
-// locator, the gate, the alias's connections document and the credential's
-// admission) and returns the documents to write; the caller writes them, after
-// all of its own reads, in the same transaction. Writes are whole documents
-// with distinct keys. A result other than ConnectionApplied returns no writes.
+// locator, the gate, the alias's connections document, the slot's retired
+// credentials when no live one explains the join, and the credential's
+// admission) and returns the documents to write; the caller writes them,
+// after all of its own reads, in the same transaction. Writes are whole
+// documents with distinct keys. A result other than ConnectionApplied returns
+// no writes.
 //
 // It merges the event into the alias's SessionFact (order independent),
-// keeps the gate's open-connection markers in step (written only when they
-// change), and moves a minted admission to joined on its first join.
+// re-derives the alias's gate markers from the merged document (written only
+// when they change), and moves a minted admission to joined on its first
+// attributed join.
 func ApplyConnection(ctx context.Context, tx dal.ReadTransaction, in ConnectionInput, now time.Time) (ConnectionResult, []record.Record, error) {
 	lr := &LocatorRecord{}
 	locRec := record.NewRecordWithData(LocatorKey(in.Account, in.Mode, in.RoomName), lr)
@@ -117,23 +150,32 @@ func ApplyConnection(ctx context.Context, tx dal.ReadTransaction, in ConnectionI
 	res.Outcome = ConnectionApplied
 	doc := &ConnectionsRecord{}
 	docRec := record.NewRecordWithData(ConnectionsKey(loc, lr.Epoch, alias.String()), doc)
-	reads := []record.Record{docRec}
-	var adm *AdmissionRecord
-	var admRec record.Record
-	if i := gate.liveCredentialOf(alias.String(), slot); i >= 0 && attributable(in, gate.Credentials[i]) {
-		adm = &AdmissionRecord{}
-		admRec = record.NewRecordWithData(AdmissionKey(loc, lr.Epoch, gate.Credentials[i].AdmissionID), adm)
-		reads = append(reads, admRec)
-	}
-	if err := tx.GetMulti(ctx, reads); err != nil {
+	if err := tx.GetMulti(ctx, []record.Record{docRec}); err != nil {
 		return ConnectionResult{}, nil, err
 	}
 	if !docRec.Exists() {
 		*doc = ConnectionsRecord{Epoch: lr.Epoch, Alias: alias.String(), Sessions: []SessionFact{}}
 	}
-	fact, stored := doc.merge(in, slot)
+	cred, attributed, err := attribute(ctx, tx, loc, lr.Epoch, gate, alias.String(), slot, in.JoinedAt)
+	if err != nil {
+		return ConnectionResult{}, nil, err
+	}
+	var adm *AdmissionRecord
+	var admRec record.Record
+	if attributed {
+		adm = &AdmissionRecord{}
+		admRec = record.NewRecordWithData(AdmissionKey(loc, lr.Epoch, cred.AdmissionID), adm)
+		if err := tx.GetMulti(ctx, []record.Record{admRec}); err != nil {
+			return ConnectionResult{}, nil, err
+		}
+	}
+	unattributed := !in.JoinedAt.IsZero() && !attributed
+	doc.merge(in, slot, unattributed)
 	if !in.JoinedAt.IsZero() && !in.JoinedAt.Before(gate.ClosesAt) {
 		doc.addAnomaly(AnomalyJoinAfterClose)
+	}
+	if unattributed {
+		doc.addAnomaly(AnomalyJoinUnattributed)
 	}
 	writes := []record.Record{docRec}
 	if admRec != nil {
@@ -143,18 +185,55 @@ func ApplyConnection(ctx context.Context, tx dal.ReadTransaction, in ConnectionI
 			doc.addAnomaly(AnomalyJoinUnrevealed)
 		}
 	}
-	if gate.updateMarker(alias.String(), slot, in, fact, stored) {
+	if gate.setMarkers(alias.String(), doc.Markers()) {
 		w := &gateWrite{gate: gate, rec: gateRec}
 		writes = append(writes, w.records(loc, now)...)
 	}
 	return res, writes, nil
 }
 
-// attributable: the join (when reported) is not older than the credential's
-// not-before (less the token skew), so it cannot be a late event of an earlier
-// credential of the same slot.
-func attributable(in ConnectionInput, cr CredentialEntry) bool {
-	return !in.JoinedAt.IsZero() && !in.JoinedAt.Before(wholeSecond(cr.PlannedAt).Add(-p.TokenSkew))
+// covers: the join instant lies in the credential's validity (its
+// not-before less the token skew up to its expiry plus the skew).
+func covers(cr CredentialEntry, joined time.Time) bool {
+	return !joined.Before(wholeSecond(cr.PlannedAt).Add(-p.TokenSkew)) && !joined.After(cr.expiry().Add(p.TokenSkew))
+}
+
+// attribute finds the credential of the slot whose validity covers the join
+// instant: a live one on the gate, else a retired one in the credential log.
+// A credential retired as not issued explains nothing (no token can exist).
+// A zero instant is never attributed (and is not flagged by the caller).
+func attribute(ctx context.Context, tx dal.ReadTransaction, loc Location, epoch int, gate *GateRecord, alias string, slot int,
+	joined time.Time) (CredentialEntry, bool, error) {
+	if joined.IsZero() {
+		return CredentialEntry{}, false, nil
+	}
+	for _, cr := range gate.Credentials {
+		if cr.Alias == alias && cr.Slot == slot && covers(cr, joined) {
+			return cr, cr.RetiredBy != retiredNotIssued, nil
+		}
+	}
+	q := dal.From(dal.NewCollectionRef(credentialLogCollection, "", EpochKey(loc, epoch))).NewQuery().
+		WhereField("alias", dal.Equal, alias).WhereField("slot", dal.Equal, slot).Limit(maxCredentialLogScan).
+		SelectIntoRecord(func() record.Record {
+			return record.NewRecordWithData(CredentialLogKey(loc, epoch, ""), &CredentialEntry{})
+		})
+	reader, err := tx.ExecuteQueryToRecordsReader(ctx, q)
+	if err != nil {
+		return CredentialEntry{}, false, err
+	}
+	defer func() { _ = reader.Close() }()
+	for {
+		r, err := reader.Next()
+		if errors.Is(err, dal.ErrNoMoreRecords) {
+			return CredentialEntry{}, false, nil
+		}
+		if err != nil {
+			return CredentialEntry{}, false, err
+		}
+		if cr := *r.Data().(*CredentialEntry); covers(cr, joined) {
+			return cr, cr.RetiredBy != retiredNotIssued, nil
+		}
+	}
 }
 
 func joinedState(s AdmissionState) bool { return s == AdmissionMinted || s == AdmissionJoined }
@@ -162,7 +241,7 @@ func joinedState(s AdmissionState) bool { return s == AdmissionMinted || s == Ad
 // markJoined moves a minted admission to joined with the earliest join
 // instant; it reports whether the admission changed.
 func markJoined(adm *AdmissionRecord, exists bool, joined time.Time, now time.Time) bool {
-	if !exists || !joinedState(adm.State) || joined.IsZero() {
+	if !exists || !joinedState(adm.State) {
 		return false
 	}
 	if adm.State == AdmissionJoined && adm.JoinedAt != nil && !joined.Before(*adm.JoinedAt) {
@@ -182,18 +261,6 @@ func (g *GateRecord) participantByAlias(alias string) (ParticipantEntry, bool) {
 	return ParticipantEntry{}, false
 }
 
-// liveCredentialOf is the index of the slot's unretired credential, or -1. A
-// slot is never re-issued before its last credential is retired, so there is
-// at most one.
-func (g *GateRecord) liveCredentialOf(alias string, slot int) int {
-	for i, cr := range g.Credentials {
-		if cr.Alias == alias && cr.Slot == slot && cr.RetiredAt == nil {
-			return i
-		}
-	}
-	return -1
-}
-
 func minTime(cur *time.Time, t time.Time) *time.Time {
 	if cur == nil || t.Before(*cur) {
 		return &t
@@ -208,46 +275,68 @@ func maxTime(cur *time.Time, t time.Time) *time.Time {
 	return cur
 }
 
-// differs reports two reports of one instant further apart than the tolerance.
-func differs(cur *time.Time, t time.Time) bool {
-	if cur == nil {
-		return false
-	}
-	d := cur.Sub(t)
-	return d > conflictTolerance || d < -conflictTolerance
+// spread reports a range of reports wider than the tolerance.
+func spread(lo, hi *time.Time) bool {
+	return lo != nil && hi != nil && hi.Sub(*lo) > conflictTolerance
 }
 
-// merge folds the event into the session's fact. It returns the fact and
-// whether the session is stored (false: the document is full and the event
-// only counted in OverflowEvents). Every step is commutative and idempotent
-// over a set of events, so any delivery order gives the same document.
-func (d *ConnectionsRecord) merge(in ConnectionInput, slot int) (SessionFact, bool) {
+// slotTime returns the instant of slot in list, if any.
+func slotTime(list []SlotTime, slot int) (time.Time, bool) {
+	for _, st := range list {
+		if st.Slot == slot {
+			return st.At, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// laterSlotTime keeps, per slot, the latest instant (sorted by slot); it
+// reports whether the list changed.
+func laterSlotTime(list *[]SlotTime, slot int, t time.Time) bool {
+	i := sort.Search(len(*list), func(i int) bool { return (*list)[i].Slot >= slot })
+	if i < len(*list) && (*list)[i].Slot == slot {
+		if !t.After((*list)[i].At) {
+			return false
+		}
+		(*list)[i].At = t
+		return true
+	}
+	*list = slices.Insert(*list, i, SlotTime{Slot: slot, At: t})
+	return true
+}
+
+// merge folds the event into the session's fact. A session beyond
+// MaxSessionsPerAlias is not stored: the event is counted in OverflowEvents
+// and a join instant raises the slot's OverflowJoins. Every step is a
+// commutative, idempotent set operation (min, max, OR, count of distinct
+// deliveries), so any delivery order of a set of events gives the same document.
+func (d *ConnectionsRecord) merge(in ConnectionInput, slot int, unattributed bool) {
 	i := sort.Search(len(d.Sessions), func(i int) bool { return d.Sessions[i].SessionID >= in.SessionID })
 	if i == len(d.Sessions) || d.Sessions[i].SessionID != in.SessionID {
 		if len(d.Sessions) >= MaxSessionsPerAlias {
 			d.OverflowEvents++
-			return SessionFact{}, false
+			if !in.JoinedAt.IsZero() {
+				laterSlotTime(&d.OverflowJoins, slot, in.JoinedAt)
+			}
+			return
 		}
-		d.Sessions = slices.Insert(d.Sessions, i, SessionFact{SessionID: in.SessionID, Slot: slot})
+		d.Sessions = slices.Insert(d.Sessions, i, SessionFact{SessionID: in.SessionID, Slot: slot, SlotMax: slot})
 	}
 	s := &d.Sessions[i]
-	if s.Slot != slot {
-		s.Conflict = true // one provider session reported for two slot ids
-		s.Slot = min(s.Slot, slot)
-	}
+	s.Slot, s.SlotMax = min(s.Slot, slot), max(s.SlotMax, slot)
+	s.Unattributed = s.Unattributed || unattributed
 	if !in.JoinedAt.IsZero() {
-		s.Conflict = s.Conflict || differs(s.JoinAt, in.JoinedAt)
-		s.JoinAt, s.JoinReceivedAt = minTime(s.JoinAt, in.JoinedAt), minTime(s.JoinReceivedAt, in.ReceivedAt)
+		s.JoinAt, s.JoinAtMax = minTime(s.JoinAt, in.JoinedAt), maxTime(s.JoinAtMax, in.JoinedAt)
+		s.JoinReceivedAt = minTime(s.JoinReceivedAt, in.ReceivedAt)
 	}
 	if in.Left {
 		s.Leaves++
-		s.Conflict = s.Conflict || differs(s.LeaveAt, in.LeftAt)
-		s.LeaveAt, s.LeaveReceivedAt = maxTime(s.LeaveAt, in.LeftAt), minTime(s.LeaveReceivedAt, in.ReceivedAt)
+		s.LeaveAt, s.LeaveAtMin = maxTime(s.LeaveAt, in.LeftAt), minTime(s.LeaveAtMin, in.LeftAt)
+		s.LeaveReceivedAt = minTime(s.LeaveReceivedAt, in.ReceivedAt)
 		s.DurationUnknown = s.DurationUnknown || !in.DurationKnown
 	} else {
 		s.Joins++
 	}
-	return *s, true
 }
 
 func (d *ConnectionsRecord) addAnomaly(code string) {
@@ -256,9 +345,53 @@ func (d *ConnectionsRecord) addAnomaly(code string) {
 	}
 }
 
+// gone reports a session that a readback shows ended (every session of its
+// slot that joined at or before the slot's Absent instant has ended).
+func (d ConnectionsRecord) gone(s SessionFact) bool {
+	through, ok := slotTime(d.Absent, s.Slot)
+	return ok && s.JoinAtMax != nil && !s.JoinAtMax.After(through)
+}
+
+// Connected reports a session that is open and not shown ended by a readback.
+func (d ConnectionsRecord) Connected(s SessionFact) bool { return s.Open() && !d.gone(s) }
+
+// Markers derives the alias's gate markers from the document alone: per
+// slot, one marker for its earliest connected session, else an Unresolved
+// one when overflowed sessions of the slot joined after its Absent instant.
+// Sorted by slot.
+func (d ConnectionsRecord) Markers() []ConnectionEntry {
+	bySlot := map[int]ConnectionEntry{}
+	for _, s := range d.Sessions {
+		if !d.Connected(s) {
+			continue
+		}
+		cur, ok := bySlot[s.Slot]
+		if !ok || s.JoinAt.Before(cur.JoinedAt) || (s.JoinAt.Equal(cur.JoinedAt) && s.SessionID < cur.SessionID) {
+			bySlot[s.Slot] = ConnectionEntry{SessionID: s.SessionID, Alias: d.Alias, Slot: s.Slot, JoinedAt: *s.JoinAt}
+		}
+	}
+	for _, oj := range d.OverflowJoins {
+		if _, ok := bySlot[oj.Slot]; ok {
+			continue
+		}
+		if through, ok := slotTime(d.Absent, oj.Slot); ok && !oj.At.After(through) {
+			continue
+		}
+		bySlot[oj.Slot] = ConnectionEntry{Alias: d.Alias, Slot: oj.Slot, JoinedAt: oj.At, Unresolved: true}
+	}
+	out := make([]ConnectionEntry, 0, len(bySlot))
+	for _, m := range bySlot {
+		out = append(out, m)
+	}
+	slices.SortFunc(out, func(a, b ConnectionEntry) int { return a.Slot - b.Slot })
+	return out
+}
+
 // Gaps lists (sorted, without duplicates) why this alias's facts are not
 // complete: overflow, sessions without a known join, leaves without a
-// duration, conflicting reports, and the stored anomalies. Empty means none.
+// duration, conflicting reports, sessions a readback shows ended without a
+// leave, and the stored anomalies. Empty means none. Classify each with
+// GapClassOf.
 func (d ConnectionsRecord) Gaps() []string {
 	gaps := slices.Clone(d.Anomalies)
 	add := func(code string, cond bool) {
@@ -270,19 +403,21 @@ func (d ConnectionsRecord) Gaps() []string {
 	for _, s := range d.Sessions {
 		add(GapJoinUnknown, s.JoinAt == nil)
 		add(GapDurationUnknown, s.DurationUnknown)
-		add(GapConflict, s.Conflict)
+		add(GapConflict, s.Conflict())
+		add(GapLostLeave, s.Open() && d.gone(s))
 	}
 	slices.Sort(gaps)
 	return gaps
 }
 
-// Intervals returns one interval per session with a known join, in session-id
-// order: provider join and leave instants plus when each was received (an
-// open session has no End).
+// Intervals returns one interval per attributed session with a known join,
+// in session-id order: provider join and leave instants plus when each was
+// received (an open session has no End). Unattributed sessions are never
+// attendance and are left out.
 func (d ConnectionsRecord) Intervals() []meetingtime4meetingus.Interval {
 	out := make([]meetingtime4meetingus.Interval, 0, len(d.Sessions))
 	for _, s := range d.Sessions {
-		if s.JoinAt == nil {
+		if s.JoinAt == nil || s.Unattributed {
 			continue
 		}
 		out = append(out, meetingtime4meetingus.Interval{Start: *s.JoinAt, End: s.LeaveAt, StartReceivedAt: s.JoinReceivedAt,
@@ -296,50 +431,36 @@ func (g *GateRecord) HasUnresolvedConnections() bool {
 	return slices.ContainsFunc(g.Connections, func(cn ConnectionEntry) bool { return cn.Unresolved })
 }
 
-// updateMarker keeps the gate's open-connection markers in step with one
-// event and reports whether the gate changed. For a stored session the marker
-// exists exactly while the merged fact is open; for an overflowed session a
-// join adds and a leave removes its marker. A marker that would pass
-// MaxOpenPerSlot or MaxGateMarkers becomes one unresolved marker of the
-// alias instead (never dropped: fail closed).
-func (g *GateRecord) updateMarker(alias string, slot int, in ConnectionInput, fact SessionFact, stored bool) bool {
-	idx := slices.IndexFunc(g.Connections, func(cn ConnectionEntry) bool {
-		return !cn.Unresolved && cn.Alias == alias && cn.SessionID == in.SessionID
-	})
-	open := fact.Open()
-	joinedAt := in.JoinedAt
-	if stored && fact.JoinAt != nil {
-		joinedAt = *fact.JoinAt
-	}
-	if !stored {
-		open = !in.Left
-	}
-	switch {
-	case !open && idx >= 0:
-		g.Connections = slices.Delete(g.Connections, idx, idx+1)
-		return true
-	case !open:
-		return false
-	case idx >= 0:
-		if g.Connections[idx].JoinedAt.Equal(joinedAt) {
-			return false
-		}
-		g.Connections[idx].JoinedAt = joinedAt
-		return true
-	}
-	perSlot := 0
+func sameMarker(a, b ConnectionEntry) bool {
+	return a.SessionID == b.SessionID && a.Alias == b.Alias && a.Slot == b.Slot && a.JoinedAt.Equal(b.JoinedAt) &&
+		a.Unresolved == b.Unresolved && a.LeftAt == nil && b.LeftAt == nil
+}
+
+// setMarkers replaces the alias's markers with ms and keeps all markers
+// sorted by (alias, slot); it reports whether the gate changed.
+func (g *GateRecord) setMarkers(alias string, ms []ConnectionEntry) bool {
+	var cur []ConnectionEntry
+	kept := make([]ConnectionEntry, 0, len(g.Connections)+len(ms))
 	for _, cn := range g.Connections {
-		if !cn.Unresolved && cn.Alias == alias && cn.Slot == slot {
-			perSlot++
+		if cn.Alias == alias {
+			cur = append(cur, cn)
+		} else {
+			kept = append(kept, cn)
 		}
 	}
-	if perSlot < MaxOpenPerSlot && len(g.Connections) < MaxGateMarkers {
-		g.Connections = append(g.Connections, ConnectionEntry{SessionID: in.SessionID, Alias: alias, Slot: slot, JoinedAt: joinedAt})
-		return true
-	}
-	if slices.ContainsFunc(g.Connections, func(cn ConnectionEntry) bool { return cn.Unresolved && cn.Alias == alias }) {
+	if slices.EqualFunc(cur, ms, sameMarker) {
 		return false
 	}
-	g.Connections = append(g.Connections, ConnectionEntry{Alias: alias, JoinedAt: joinedAt, Unresolved: true})
+	kept = append(kept, ms...)
+	slices.SortStableFunc(kept, func(a, b ConnectionEntry) int {
+		if a.Alias != b.Alias {
+			if a.Alias < b.Alias {
+				return -1
+			}
+			return 1
+		}
+		return a.Slot - b.Slot
+	})
+	g.Connections = kept
 	return true
 }

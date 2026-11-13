@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -178,7 +179,7 @@ func TestEventStates(t *testing.T) {
 	if _, complete, err := e.feed.Connections(e.ctx, loc, 1); err != nil || !complete {
 		t.Fatal(complete, err)
 	}
-	if ids, _ := e.feed.ListUnprocessed(e.ctx, 10); len(ids) != 0 {
+	if ids, _, _ := e.feed.ListUnprocessed(e.ctx, "", 10); len(ids) != 0 {
 		t.Fatal(ids)
 	}
 	// a malformed connection event blocks completeness for good, and is never processed
@@ -256,10 +257,16 @@ func TestUnknownRoomEpochAndIdentityAreKept(t *testing.T) {
 	moved = lr
 	moved.Epoch = 7
 	e.put(locKey, &moved)
+	// not due yet (backoff): nothing happens
+	if st, err := e.feed.Process(e.ctx, r.EventID); err != nil || st != StateUnmatched || e.inbox(r.EventID).Attempts != 1 {
+		t.Fatal(st, err)
+	}
+	e.clk.Add(time.Minute)
 	if st, err := e.feed.Process(e.ctx, r.EventID); err != nil || st != StateUnmatched {
 		t.Fatal(st, err)
 	}
-	if rec := e.inbox(r.EventID); rec.Unmatched != string(room4meetingus.ConnectionUnknownEpoch) || rec.Attempts != 2 {
+	if rec := e.inbox(r.EventID); rec.Unmatched != string(room4meetingus.ConnectionUnknownEpoch) || rec.Attempts != 2 ||
+		!rec.NextAttemptAt.Equal(e.clk.Now().Add(2*time.Minute)) {
 		t.Fatalf("%+v", rec)
 	}
 	// an unknown identity in the right room
@@ -268,7 +275,7 @@ func TestUnknownRoomEpochAndIdentityAreKept(t *testing.T) {
 		t.Fatalf("%+v", r2)
 	}
 	// both pending, the room's facts incomplete
-	ids, err := e.feed.ListUnprocessed(e.ctx, 10)
+	ids, _, err := e.feed.ListUnprocessed(e.ctx, "", 10)
 	if err != nil || len(ids) != 2 {
 		t.Fatal(ids, err)
 	}
@@ -277,6 +284,7 @@ func TestUnknownRoomEpochAndIdentityAreKept(t *testing.T) {
 	}
 	// the locator appears: a retry applies the first; the second stays unmatched
 	e.put(locKey, &lr)
+	e.clk.Add(2 * time.Minute)
 	for _, id := range ids {
 		if _, err := e.feed.Process(e.ctx, id); err != nil {
 			t.Fatal(err)
@@ -286,7 +294,7 @@ func TestUnknownRoomEpochAndIdentityAreKept(t *testing.T) {
 		rec.Epoch != 1 || rec.MeetingRef != meetingID || rec.SpaceID != string(space) || rec.Product != string(product) || rec.ProcessedAt == nil {
 		t.Fatalf("%+v", rec)
 	}
-	if ids, _ := e.feed.ListUnprocessed(e.ctx, 10); len(ids) != 1 || ids[0] != r2.EventID {
+	if ids, _, _ := e.feed.ListUnprocessed(e.ctx, "", 10); len(ids) != 1 || ids[0] != r2.EventID {
 		t.Fatal(ids)
 	}
 	conns, complete, err := e.feed.Connections(e.ctx, loc, 1)
@@ -301,11 +309,11 @@ func TestUnknownRoomEpochAndIdentityAreKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, n := range []int{0, 501} {
-		if _, err := e.feed.ListUnprocessed(e.ctx, n); !errors.Is(err, ErrInvalidConfig) {
+		if _, _, err := e.feed.ListUnprocessed(e.ctx, "", n); !errors.Is(err, ErrInvalidConfig) {
 			t.Fatal(n, err)
 		}
 	}
-	if ids, _ := e.feed.ListUnprocessed(e.ctx, 1); len(ids) != 1 {
+	if ids, _, _ := e.feed.ListUnprocessed(e.ctx, "", 1); len(ids) != 1 {
 		t.Fatal(ids)
 	}
 }
@@ -324,6 +332,9 @@ func TestConnectionsAndFirstJoin(t *testing.T) {
 	if _, _, err := e.feed.Connections(e.ctx, loc, 2); !errors.Is(err, ErrUnknownEpoch) {
 		t.Fatal(err)
 	}
+	if _, err := e.feed.ConnectionFacts(e.ctx, loc, 2); !errors.Is(err, ErrUnknownEpoch) {
+		t.Fatal(err)
+	}
 	if _, found, _, err := e.feed.FirstJoin(e.ctx, loc, 1, c.KindMentor); err != nil || found {
 		t.Fatal(found, err)
 	}
@@ -331,19 +342,33 @@ func TestConnectionsAndFirstJoin(t *testing.T) {
 	e.deliver(e.signed(join("b", room, e.userID("u1", 2), "s2", now.Add(time.Second)).body()))
 	e.deliver(e.signed(join("c", room, e.userID("mentor1", 1), "s3", now.Add(2*time.Second)).body()))
 	e.deliver(e.signed(leave("d", room, e.userID("mentor1", 1), "s3", now.Add(2*time.Second), time.Minute).body()))
-	e.clk.Add(time.Minute)
-	e.deliver(e.signed(join("e", room, e.userID("mentor1", 1), "s4", now.Add(3*time.Minute)).body()))
-	conns, complete, err := e.feed.Connections(e.ctx, loc, 1)
-	if err != nil || !complete || len(conns) != 2 || len(conns["c-u1"]) != 2 || len(conns["c-mentor1"]) != 2 {
-		t.Fatal(conns, complete, err)
+	e.deliver(e.signed(join("e", room, e.userID("mentor1", 1), "s4", now.Add(30*time.Second)).body()))
+	// m3: open sessions keep the facts incomplete (self-healing), per participant
+	fs, err := e.feed.ConnectionFacts(e.ctx, loc, 1)
+	wantGaps := []Gap{{Code: GapOpenSession, Class: room4meetingus.GapSelfHealing, ContactID: "c-mentor1"},
+		{Code: GapOpenSession, Class: room4meetingus.GapSelfHealing, ContactID: "c-u1"}}
+	if err != nil || fs.Complete || !slices.Equal(fs.Gaps, wantGaps) || fs.Participants["c-u1"] || fs.Participants["c-mentor1"] ||
+		!fs.Participants["c-u2"] || len(fs.Participants) != 3 || len(fs.Intervals) != 2 || len(fs.Intervals["c-u1"]) != 2 ||
+		len(fs.Intervals["c-mentor1"]) != 2 {
+		t.Fatalf("%+v %v", fs, err)
 	}
-	if _, ok := conns["c-u2"]; ok {
+	if _, ok := fs.Intervals["c-u2"]; ok {
 		t.Fatal("a participant without connections is listed")
 	}
+	e.deliver(e.signed(leave("f", room, e.userID("mentor1", 1), "s4", now.Add(30*time.Second), time.Minute).body()))
+	e.deliver(e.signed(leave("g", room, e.userID("u1", 1), "s1", now, time.Minute).body()))
+	fs, _ = e.feed.ConnectionFacts(e.ctx, loc, 1)
+	if fs.Complete || !fs.Participants["c-mentor1"] || fs.Participants["c-u1"] {
+		t.Fatalf("%+v", fs)
+	}
 	j, found, complete, err := e.feed.FirstJoin(e.ctx, loc, 1, c.KindMentor)
-	if err != nil || !found || !complete || j.ContactID != "c-mentor1" || j.SessionID != "s3" || !j.At.Equal(now.Add(2*time.Second)) ||
+	if err != nil || !found || complete || j.ContactID != "c-mentor1" || j.SessionID != "s3" || !j.At.Equal(now.Add(2*time.Second)) ||
 		!j.ReceivedAt.Equal(now) {
 		t.Fatalf("%+v %v %v %v", j, found, complete, err)
+	}
+	e.deliver(e.signed(leave("h", room, e.userID("u1", 2), "s2", now.Add(time.Second), time.Minute).body()))
+	if conns, complete, _ := e.feed.Connections(e.ctx, loc, 1); !complete || len(conns) != 2 {
+		t.Fatal(conns, complete)
 	}
 	// a session without a join instant (another parser may report one) is no join fact, and a gap
 	mAlias := e.admission("mentor1", 1).Alias
@@ -354,10 +379,17 @@ func TestConnectionsAndFirstJoin(t *testing.T) {
 	if j, found, complete, _ := e.feed.FirstJoin(e.ctx, loc, 1, c.KindMentor); !found || complete || j.SessionID != "s3" {
 		t.Fatalf("%+v %v %v", j, found, complete)
 	}
-	// a room that closed long ago with a connection still open is incomplete (lost leave)
+	// an unattributed join (after the credential expired) is no join fact either
+	e.deliver(e.signed(join("i", room, e.userID("mentor1", 1), "s00", now.Add(-time.Hour)).body()))
+	if j, _, _, _ := e.feed.FirstJoin(e.ctx, loc, 1, c.KindMentor); j.SessionID != "s3" {
+		t.Fatalf("%+v", j)
+	}
+	// a connection still open long after the close is a lost leave (settleable)
+	e.deliver(e.signed(join("k", room, e.userID("u2", 1), "s9", now).body()))
 	e.clk.Add(time.Hour)
-	if _, complete, _ := e.feed.Connections(e.ctx, loc, 1); complete {
-		t.Fatal("complete with an open connection long after close")
+	fs, _ = e.feed.ConnectionFacts(e.ctx, loc, 1)
+	if !slices.Contains(fs.Gaps, Gap{Code: room4meetingus.GapLostLeave, Class: room4meetingus.GapSettleable, ContactID: "c-u2"}) {
+		t.Fatalf("%+v", fs.Gaps)
 	}
 }
 

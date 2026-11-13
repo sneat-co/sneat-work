@@ -45,8 +45,8 @@ func TestEndToEndWithDailyfake(t *testing.T) {
 		t.Fatalf("%+v", a)
 	}
 	conns, complete, err := e.feed.Connections(e.ctx, loc, 1)
-	if err != nil || !complete || len(conns["c-u1"]) != 1 || conns["c-u1"][0].End != nil || !conns["c-u1"][0].Start.Equal(joinedAt) {
-		t.Fatal(conns, complete, err)
+	if err != nil || complete || len(conns["c-u1"]) != 1 || conns["c-u1"][0].End != nil || !conns["c-u1"][0].Start.Equal(joinedAt) {
+		t.Fatal(conns, complete, err) // incomplete while the session is open (m3)
 	}
 	// connected: even after the credential's expiry + F it is not retired
 	e.clk.Add(room4meetingus.DefaultTokenLifetime + room4meetingus.DefaultPresenceFreshness)
@@ -220,6 +220,7 @@ func TestPropertyAnyOrderAndDuplication(t *testing.T) {
 func TestGrowthBoundFlapping(t *testing.T) {
 	e := newEnv(t)
 	e.admitted("u1", 1)
+	e.admitted("u1", 2) // the second device slot is taken too, so re-entry needs the readback
 	room := e.roomName()
 	user := e.userID("u1", 1)
 	base := e.clk.Now()
@@ -233,20 +234,25 @@ func TestGrowthBoundFlapping(t *testing.T) {
 	d, _ := e.connections(alias)
 	b, _ := json.Marshal(d)
 	gb, _ := json.Marshal(e.gate())
+	g := e.gate()
 	if len(d.Sessions) != room4meetingus.MaxSessionsPerAlias || d.OverflowEvents != 2*(1000-room4meetingus.MaxSessionsPerAlias) ||
-		len(b) > 128<<10 || len(gb) > 16<<10 || len(e.gate().Connections) != 0 {
-		t.Fatalf("sessions=%d overflow=%d doc=%dB gate=%dB markers=%d", len(d.Sessions), d.OverflowEvents, len(b), len(gb), len(e.gate().Connections))
+		len(b) > 160<<10 || len(gb) > 16<<10 || len(g.Connections) != 1 || !g.HasUnresolvedConnections() {
+		t.Fatalf("sessions=%d overflow=%d doc=%dB gate=%dB markers=%d", len(d.Sessions), d.OverflowEvents, len(b), len(gb), len(g.Connections))
 	}
-	if _, complete, _ := e.feed.Connections(e.ctx, loc, 1); complete {
-		t.Fatal("overflowed facts reported complete")
+	fs, err := e.feed.ConnectionFacts(e.ctx, loc, 1)
+	if err != nil || fs.Complete || !slices.ContainsFunc(fs.Gaps, func(g Gap) bool {
+		return g.Code == room4meetingus.GapOverflow && g.Class == room4meetingus.GapSettleable
+	}) {
+		t.Fatalf("%+v %v", fs.Gaps, err)
 	}
-	// flapping joins without leaves: the markers stay bounded, the slot stays busy
-	for i := range 20 {
-		s := fmt.Sprintf("stuck-%02d", i)
-		e.deliver(e.signed(join("sj"+s, room, user, s, base).body()))
+	// the overflowed slot is unresolved (its leaves cannot be matched) but
+	// never locks the member out: re-entry's readback clears it (ruling M1)
+	e.clk.Add(room4meetingus.DefaultTokenLifetime + room4meetingus.DefaultPresenceFreshness + 1000*time.Second)
+	if r := e.enter("u1", 3); r.Outcome != room4meetingus.OutcomeAdmitted {
+		t.Fatalf("%+v", r)
 	}
-	if g := e.gate(); len(g.Connections) > room4meetingus.MaxOpenPerSlot+1 || !g.HasUnresolvedConnections() {
-		t.Fatalf("%d markers", len(g.Connections))
+	if g := e.gate(); g.HasUnresolvedConnections() {
+		t.Fatalf("%+v", g.Connections)
 	}
 }
 
@@ -315,7 +321,7 @@ func TestStorageFaults(t *testing.T) {
 			}
 		}
 		if target == "query" {
-			if _, err := e.feed.ListUnprocessed(e.ctx, 5); !errors.Is(err, ErrStorage) {
+			if _, _, err := e.feed.ListUnprocessed(e.ctx, "", 5); !errors.Is(err, ErrStorage) {
 				t.Fatal(err)
 			}
 		}
@@ -337,7 +343,7 @@ func TestStorageFaults(t *testing.T) {
 	e.db.setFault(nil)
 	// the database cannot be resolved
 	noDB := facade.WithSneatDBProvider(context.Background(), func(context.Context) (dal.DB, error) { return nil, errFault })
-	if _, err := e.feed.ListUnprocessed(noDB, 5); err == nil {
+	if _, _, err := e.feed.ListUnprocessed(noDB, "", 5); err == nil {
 		t.Fatal("no db")
 	}
 	if _, _, err := e.feed.Connections(noDB, loc, 1); err == nil {
@@ -378,7 +384,7 @@ func TestConcurrentDeliveries(t *testing.T) {
 		t.Fatal(err)
 	}
 	// a sweeper pass finishes anything a conflicting transaction deferred
-	ids, err := e.feed.ListUnprocessed(e.ctx, 100)
+	ids, _, err := e.feed.ListUnprocessed(e.ctx, "", 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -454,8 +460,8 @@ func (failingSession) ExecuteQueryToRecordsReader(context.Context, dal.Query) (d
 	return failingReader{}, nil
 }
 
-func TestQueryIDsReaderError(t *testing.T) {
-	if _, err := queryIDs(context.Background(), failingSession{}, nil, 5); !errors.Is(err, errFault) {
+func TestQueryInboxReaderError(t *testing.T) {
+	if _, err := queryInbox(context.Background(), failingSession{}, nil, 5); !errors.Is(err, errFault) {
 		t.Fatal(err)
 	}
 }

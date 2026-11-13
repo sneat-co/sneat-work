@@ -107,12 +107,12 @@ func (e *entry) roomBudget(ctx context.Context) budgetDecision {
 
 // step is what one transaction decided. done means Enter returns res now.
 type step struct {
-	done       bool
-	res        EnterResult
-	epoch      int
-	adm        AdmissionRecord
-	gate       GateRecord
-	needRetire bool // every slot is busy, but a readback may free one
+	done          bool
+	res           EnterResult
+	epoch         int
+	adm           AdmissionRecord
+	gate          GateRecord
+	needReconcile bool // every slot is busy, but a fresh presence readback may free one (ruling M1)
 }
 
 // valid checks every client-supplied field before anything is stored.
@@ -302,10 +302,14 @@ func (e *entry) run(ctx context.Context) EnterResult {
 		return e.abandon(ctx, s1.epoch, serviceReason(err), false)
 	}
 	call(e.s.hooks.afterProvider)
-	if s1.needRetire {
-		// best effort and rate limited: a skipped or failed readback leaves
-		// every slot busy, and tx2 then refuses (fail closed)
-		_, _ = e.s.retire(ctx, e.loc, s1.epoch, e.req.UserID)
+	if s1.needReconcile {
+		// Every slot is busy only through the system's own uncertainty: a
+		// throttled or failed readback is a SERVICE refusal (counts toward
+		// review), never the policy too_many_devices (ruling M1).
+		if err := e.s.reconcile(ctx, e.loc, s1.epoch, e.req.UserID); err != nil {
+			logus.Warningf(ctx, "meetingus room: presence readback for entry failed: session=%s attempt=%s", e.loc.MeetingID, e.id)
+			return e.abandon(ctx, s1.epoch, c.ReasonPresenceUnavailable, false)
+		}
 	}
 	s2, err := e.tx2(ctx, s1.epoch)
 	if err != nil {
@@ -483,19 +487,27 @@ func (e *entry) joinEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st *
 	case gate.openOf(e.req.UserID) >= v.dec.MaxDevices+openAdmissionsSlack:
 		r = c.ReasonTooManyDevices // one person cannot fill the gate with open admissions
 	case gate.freeSlot(e.req.UserID, pe.Alias, v.dec.MaxDevices) == 0:
-		// refused from stored state, with no provider call, unless a readback
-		// could free a slot and is allowed now
-		if !gate.retirable(e.req.UserID, now, e.s.cf.freshness) || !e.s.readbacks.ready(now, e.s.cf.readback,
-			roomReadbackKey(e.loc, epoch), personReadbackKey(e.loc, epoch, e.req.UserID)) {
-			r = c.ReasonTooManyDevices
+		// refused from stored state, with no provider call, unless some slot
+		// is busy only through uncertainty a fresh readback can clear
+		doc, _, err := readConnections(ctx, tx, e.loc, epoch, pe.Alias)
+		if err != nil {
+			return err
 		}
-		st.needRetire = r == ""
+		uncertain, clearable := gate.uncertainSlots(e.req.UserID, pe.Alias, v.dec.MaxDevices, now, doc.Readback, e.s.cf.readback,
+			e.s.cf.freshness)
+		switch {
+		case len(uncertain) == 0:
+			r = c.ReasonTooManyDevices // genuinely busy: unexpired credentials, or the provider still shows the devices
+		case len(clearable) == 0:
+			r = c.ReasonPresenceUnavailable // uncertain, but no readback can settle it yet (a blocker is younger than F)
+		}
+		st.needReconcile = r == ""
 	}
 	if r == "" && gate.entries()+1 > MaxGateEntries {
 		r = c.ReasonRoomBusy
 	}
 	if r != "" {
-		st.done, st.res, st.needRetire = true, refused(r, time.Time{}), false
+		st.done, st.res, st.needReconcile = true, refused(r, time.Time{}), false
 		return putAttempt(ctx, tx, att, attRec, attemptStateFor(r), r, now)
 	}
 	*adm = e.newAdmission(v, epoch, now)
@@ -506,6 +518,22 @@ func (e *entry) joinEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st *
 	att.Epoch, att.AdmissionID = epoch, adm.ID
 	st.adm, st.gate = *adm, *gate
 	return putAttempt(ctx, tx, att, attRec, AttemptReceived, "", now)
+}
+
+// noSlotReason is the refusal when no slot is free at tx2: the policy
+// too_many_devices when every slot is genuinely busy (an unexpired
+// credential, or the provider still shows it), else presence_unavailable
+// (service: the readback could not show the slot free; ruling M1).
+func (e *entry) noSlotReason(ctx context.Context, tx dal.ReadSession, gate *GateRecord, alias string, maxDevices int,
+	now time.Time) (c.Reason, error) {
+	doc, _, err := readConnections(ctx, tx, e.loc, gate.Epoch, alias)
+	if err != nil {
+		return "", err
+	}
+	if uncertain, _ := gate.uncertainSlots(e.req.UserID, alias, maxDevices, now, doc.Readback, e.s.cf.readback, e.s.cf.freshness); len(uncertain) > 0 {
+		return c.ReasonPresenceUnavailable, nil
+	}
+	return c.ReasonTooManyDevices, nil
 }
 
 // recheck is the common fence of tx2 and tx3 against what tx1 bound.
@@ -624,7 +652,9 @@ func (e *entry) tx2(ctx context.Context, epoch int) (st step, err error) {
 				return err
 			}
 			if slot = gate.freeSlot(e.req.UserID, alias, min(adm.MaxDevices, v.dec.MaxDevices)); slot == 0 {
-				r = c.ReasonTooManyDevices
+				if r, err = e.noSlotReason(ctx, tx, gate, alias, min(adm.MaxDevices, v.dec.MaxDevices), now); err != nil {
+					return err
+				}
 			}
 		}
 		nb := wholeSecond(now)

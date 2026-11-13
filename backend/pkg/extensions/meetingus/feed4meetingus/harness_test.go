@@ -384,6 +384,17 @@ func newEnv(t *testing.T, fakeOpts ...dailyfake.Option) *env {
 	return e
 }
 
+// enter enters uid with request n (fatal on an error).
+func (e *env) enter(uid string, n int) room4meetingus.EnterResult {
+	e.t.Helper()
+	res, err := e.svc.Enter(e.ctx, room4meetingus.EnterRequest{UserID: uid, Location: loc, RequestID: fmt.Sprintf("request-%012d", n),
+		Role: c.RoleParticipant})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return res
+}
+
 // admitted enters uid with request n and returns the result (fatal unless admitted).
 func (e *env) admitted(uid string, n int) room4meetingus.EnterResult {
 	e.t.Helper()

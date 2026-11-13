@@ -47,7 +47,7 @@ func TestRoomProviderEvents(t *testing.T) {
 		{feed4meetingus.Result{Outcome: feed4meetingus.OutcomeDuplicate, Verified: true}, nil, 200, `{"result":"accepted"}`},
 		{feed4meetingus.Result{Outcome: feed4meetingus.OutcomeVerification, Verified: true}, nil, 200, `{"result":"accepted"}`},
 		{feed4meetingus.Result{Outcome: feed4meetingus.OutcomeRefused, Verified: true}, nil, 200, `{"result":"discarded"}`},
-		{feed4meetingus.Result{Outcome: feed4meetingus.OutcomeNotOurs, Verified: true}, nil, 200, `{"result":"discarded"}`},
+		{feed4meetingus.Result{Outcome: feed4meetingus.OutcomeNotOurs, Verified: true}, nil, 409, `{"error":"not_group_room"}`},
 		{feed4meetingus.Result{Outcome: feed4meetingus.OutcomeNotOurs}, nil, 404, `{"error":"not_found"}`},
 		{feed4meetingus.Result{}, feed4meetingus.ErrUnauthenticated, 401, `{"error":"unauthenticated"}`},
 		{feed4meetingus.Result{}, feed4meetingus.ErrTooLarge, 413, `{"error":"too_large"}`},

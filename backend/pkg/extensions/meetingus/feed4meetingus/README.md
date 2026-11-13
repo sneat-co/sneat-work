@@ -4,8 +4,13 @@ The generic provider-event feed of the meetingus group room. `Ingest`
 verifies a webhook delivery, classifies it by room name, stores it durably
 and idempotently, and then processes it. `Process` turns connection events
 into connection facts through `room4meetingus.ApplyConnection`.
-`Connections` and `FirstJoin` serve those facts to later tasks: attendance,
-agenda and mentor presence.
+`ConnectionFacts`, `Connections` and `FirstJoin` serve those facts to later
+tasks: attendance, agenda, mentor presence and the F19b gap handling.
+
+**Launch gate:** the Daily webhook format below is provisional. Capturing the
+live provider format (questions 25–33) must happen before launch; until then
+every fact is evidence from a seeded format, and no gap is ever settled as
+`complete` on the strength of it alone.
 
 The provider specifics sit behind `provider4meetingus.WebhookVerifier` and
 `EventParser`. The Daily implementation is the single file
@@ -15,6 +20,9 @@ is mounted only by `meetingus.ModuleWithRoom` when the room options include
 `room4meetingus.WithProviderFeed`.
 
 ## Decisions (fail-closed where the documents are silent or conflict)
+
+Rulings M1–M3 and m1–m7 (review of PR 78, 2026-11-13) are **pending founder
+confirmation**; each is marked where it applies.
 
 1. **Daily format is provisional.** It is seeded from the legacy
    `daily4commitius/webhook.go`, not captured. Open questions 25–33 are in
@@ -29,8 +37,13 @@ is mounted only by `meetingus.ModuleWithRoom` when the room options include
 2. **Every body is verified, including ones that are not ours.** For a body
    that names no generic group room, `Ingest` returns `NotOurs` with
    `Verified`, so the host dispatcher (F13) can apply R4.1 ruling 6.
-   - The endpoint answers 404 only to an unverified `NotOurs`. A verified one
-     gets 200 `discarded`.
+   - The endpoint answers 404 to an unverified `NotOurs` and **409
+     `{"error":"not_group_room"}`** to a verified one (ruling m7). A verified
+     non-group event reaching this route means the provider's webhook URL
+     points here instead of at the host dispatcher (F13): the non-2xx makes
+     the provider retry and alert rather than have mentorship events
+     silently dropped. **Deploy: the provider webhook URL must point at the
+     dispatcher, never at `room_provider_events` directly.**
    - The signed verification envelope `{"test":"test"}` gets 200 in every
      configuration. Unsigned, it gets 401.
 3. **Other-mode group room: refused.** A signed event of a `grpl-` room on
@@ -40,16 +53,28 @@ is mounted only by `meetingus.ModuleWithRoom` when the room options include
    - gets 200 `discarded`. A provider retry can never fix it, and failing
      deliveries risk the provider disabling the webhook.
 4. **Store first, then process. Processing failures are retried, not
-   lost.**
+   lost (ruling M2).**
    - An event that cannot be stored gets 503, so the provider retries.
    - An event that is stored but cannot be processed is still acknowledged
-     (200). It stays `received` and `pending` for `Process` and
-     `ListUnprocessed`. A duplicate delivery of a pending event retries it.
+     (200), and a retry is scheduled through the injected `Retry` port
+     (`room4meetingus.EventRetry`, carried in `ProviderFeed.Retry`; it will be
+     bound to a delayed task). The default port schedules nothing and logs
+     ERROR. The event stays `received` and `pending`. A duplicate delivery of
+     a pending event retries it too.
+   - `ListUnprocessed(ctx, after, limit)` pages over the pending events in
+     order of receipt, with a cursor (`queue`: fixed-width `receivedAt` + `~`
+     + id, present only while pending) and a limit of 1..500. Old unmatched
+     events therefore cannot starve a newer real one.
 5. **Unknown room, epoch or identity is kept as `unmatched`, never
-   dropped.** This overrides R3's "discard unknown room" in favour of the
-   task brief.
-   - An unmatched event stays `pending`, is retried by `Process`, and keeps
-     its room's facts incomplete (`blocksRoom`).
+   dropped.** This is a recorded **deviation from R3** ("discard unknown
+   room"), confirmed by ruling M2.
+   - An unmatched event stays `pending` and keeps its room's facts
+     incomplete (`blocksRoom`). It is retried with backoff (1 min, doubling,
+     capped at 1 h; `nextAttemptAt`, each retry scheduled through `Retry`)
+     until `UnmatchedRetention` (default 48 h) after its receipt. `Process`
+     before `nextAttemptAt` is a no-op.
+   - After the horizon it becomes `expired_unmatched`: kept and flagged, no
+     longer pending, still blocking its room (a manual gap).
    - "Unknown room" means no locator for (account, mode, room). "Unknown
      epoch" means the locator's gate is missing or names another room.
      "Unknown identity" means the user id is not an alias-slot of a
@@ -66,7 +91,10 @@ is mounted only by `meetingus.ModuleWithRoom` when the room options include
    tasks. Unknown provider types are `ignored`. Neither kind affects
    connection completeness.
 8. **Dedup key.** The key is digest(account, provider event id), or
-   digest(account, payload SHA-256) when there is no id.
+   digest(account, SHA-256 of the canonical body) when there is no id. The
+   canonical body is the compacted JSON (the form the signature covers), so a
+   re-spaced copy of a signed id-less body is a duplicate, not a second event
+   (ruling m2). `payloadDigest` is over the canonical body as well.
    - An id reused with a different payload is a duplicate: the first is
      kept and an ERROR is logged.
    - A repeated report of the same session with a new id is idempotent at
@@ -78,7 +106,13 @@ is mounted only by `meetingus.ModuleWithRoom` when the room options include
    - A leave without `duration` uses the event time and is a
      `duration_unknown` gap.
    - Two reports of one instant more than 1 s apart are a `conflict` gap.
+     The session keeps the minimum and maximum of every report (join, leave,
+     slot), so the verdict is the same in every delivery order: 0, 0.8 and
+     1.6 s is a conflict however they arrive (ruling m1).
    - One session reported for two slot ids is a `conflict` gap.
+   - Gate markers are derived wholesale from the connections document after
+     every event, never maintained incrementally, so they do not depend on
+     delivery order either (ruling M1).
 10. **Attribution to an admission.**
     - A join is attributed to the slot's live (unretired) credential only if
       it is not older than the credential's not-before minus the token skew.
@@ -86,6 +120,13 @@ is mounted only by `meetingus.ModuleWithRoom` when the room options include
       admission.
     - The first attributed join moves the admission from `minted` to
       `joined`, keeping the earliest join instant.
+    - Without a live gate credential, the credential log (the slot's retired
+      credentials) is searched for one that covers the join instant.
+    - A join that no credential explains (none covers it, or only one
+      retired as `not_issued`) is recorded and flagged `join_unattributed`
+      (ruling m4). It is a manual gap, never counts as attendance (it is left
+      out of the intervals and of `FirstJoin`), and does not move an
+      admission.
     - A join on an admission that is missing, or not minted or joined, is a
       `join_unrevealed` anomaly.
 11. **Join after close.** A join whose provider instant is at or after the
@@ -95,23 +136,38 @@ is mounted only by `meetingus.ModuleWithRoom` when the room options include
     - **Connections document.** It holds at most 256 sessions per alias
       (about 110 KB). Events of further sessions are only counted
       (`overflowEvents`), and the facts become incomplete.
-    - **Gate markers.** At most 4 per slot and 200 per gate. Beyond either
-      cap the alias gets one `unresolved` marker. That marker blocks every
-      slot of the alias and its retirement, and no leave clears it
-      (fail-closed; it is left for a reconcile task).
-    - **Overflowed sessions.** Their markers follow their own join and leave
-      directly. A leave of an overflowed session that arrives before its
-      join can leave a stale marker. This is fail-closed: the slot stays
-      busy.
-13. **Completeness.** `complete=false` when any of these holds:
-    - a connection event of the epoch's room is `received`, `unmatched` or
-      `malformed`;
-    - the gate holds an unresolved marker;
-    - any alias has a gap (overflow, unknown join, unknown duration,
-      conflict, or an anomaly);
-    - a session is still open `LeaveGrace` (default 5 min) after `ClosesAt`,
-      meaning a leave was lost.
+    - **Gate markers.** At most one per slot of each participant: the
+      earliest still-connected session of that slot, or, when a session past
+      the 256 cap joined the slot after its last readback, one `unresolved`
+      marker for that slot. No leave clears an unresolved marker (the
+      overflowed session's leave cannot be matched); a presence readback does.
+    - **No lockout (ruling M1).** A member is never locked out by the
+      system's own uncertainty: when no slot is free only because of open or
+      unresolved markers or unretired expired credentials, Enter takes a fresh
+      presence readback (rate-limited as retirement is) and clears the markers
+      of sessions the provider no longer shows. Only sessions the provider
+      still shows count. A readback that fails or is throttled is the service
+      refusal `presence_unavailable`, never `too_many_devices`. See
+      `../room4meetingus/README.md`.
+13. **Completeness and gap classes (rulings M3 and m3).**
+    `ConnectionFacts` returns the intervals, `Complete`, a per-participant
+    completeness map (`Participants`, by contact id) and every gap with its
+    class, so F19b can act on each:
+    - **(a) self-healing** — `pending`, `unmatched` (within the retention),
+      `open_session` (a session still open before `ClosesAt` + `LeaveGrace`,
+      default 5 min), `backlog` (more than 100 blocking events);
+    - **(b) settleable** by a later readback or the analytics reconciliation —
+      `lost_leave` (open after close + grace, or shown ended by a readback),
+      `duration_unknown`, `join_unknown`, `overflow`;
+    - **(c) always manual** — `conflict`, `malformed`, `expired_unmatched`,
+      `join_unattributed`, and the other anomalies (`join_after_close`,
+      `join_unrevealed`).
 
+    `Complete` is false while any gap of any class exists, including a
+    session still open. A gap of a participant makes that participant
+    incomplete; a room-wide gap (an event that names no participant, or the
+    backlog) makes every participant incomplete. `Connections` keeps its
+    `(intervals, complete, error)` signature on top of `ConnectionFacts`.
     An epoch with no gate is `ErrUnknownEpoch`.
 14. **Keys of the read API.** `Connections` is keyed by the product contact
     id of the participant entry of each alias (the participant the alias was
@@ -137,13 +193,19 @@ is mounted only by `meetingus.ModuleWithRoom` when the room options include
 
 | Path | Record |
 |---|---|
-| `ext/meetingus/providerInbox/{digest}` | `InboxRecord`: one provider event in neutral form. It holds `providerAt` and `receivedAt`, the state, `pending` (sweeper) and `blocksRoom` (completeness), plus the room it was applied to |
-| `spaces/{s}/ext/meetingus/rooms/{id}/epochs/{e}/connections/{alias}` | `room4meetingus.ConnectionsRecord`: the alias's sessions |
-| `.../epochs/{e}` (gate) `connections` | open-connection markers only |
+| `ext/meetingus/providerInbox/{digest}` | `InboxRecord`: one provider event in neutral form. It holds `providerAt` and `receivedAt`, the state, `pending`, `queue` and `nextAttemptAt` (retries), `blocksRoom` (completeness), plus the room it was applied to |
+| `spaces/{s}/ext/meetingus/rooms/{id}/epochs/{e}/connections/{alias}` | `room4meetingus.ConnectionsRecord`: the alias's sessions, overflow joins, per-slot readback absences and the latest readback |
+| `.../epochs/{e}` (gate) `connections` | markers derived from the connections documents |
 
-`ext/meetingus/providerInbox` is a new root path. It needs a client-deny rule
-in the Firestore rules (F36, sneat-firebase). Two single-field equality
-queries are used: `pending == true` and `blocksRoom == room`.
+### Deploy notes (ruling m6)
+
+- The existing client-deny rule on `ext/meetingus/**` already covers
+  `ext/meetingus/providerInbox`; no new rule is needed.
+- Queries: `queue > cursor ORDER BY queue` (single field) and
+  `blocksRoom == room` (single-field equality). No composite index.
+- Inbox retention: processed events are deleted 90 days after processing,
+  by a later sweeper (recorded here, not built). Unmatched, expired and
+  malformed events are kept.
 
 ## Transactions
 
@@ -159,13 +221,14 @@ transaction.
 
 - The webhook dispatcher in sneat-go, F13: `/v0/commitius/webhook/daily/{mode}`
   must call `Ingest` and forward `NotOurs` bytes to the mentorship handler.
-- Binding a sweeper to `ListUnprocessed` + `Process`, including the retry
-  cadence and how long an `unmatched` event is kept.
+- Binding `Retry` to a delayed task, and a sweeper over `ListUnprocessed` +
+  `Process` as the safety net.
+- The 90-day sweeper of processed inbox events.
 - The recording interlock and lifecycle close, which will consume the
   `deferred` events.
-- A reconcile that clears unresolved and stale markers against a presence
-  readback.
-- Capturing the live Daily webhook format (questions 25–33).
+- Capturing the live Daily webhook format (questions 25–33): a launch gate.
+- F19b: acting on the classified gaps (settling class (b) by readback or
+  analytics, surfacing class (c) for manual review).
 
 ## Tests
 
@@ -186,4 +249,8 @@ transaction.
   - end-to-end Enter → join → `Connections` → leave → retirement;
   - concurrent deliveries (`-count=30`; no race detector, since the VM has
     no cgo);
-  - an AST guard against wall-clock reads.
+  - an AST guard against wall-clock reads;
+  - `review_test.go`: the PR 78 review probes P1–P6 as regressions
+    (order-independent conflict, unresolved-marker and lost-leave lockout,
+    whitespace dedup, 12 simultaneous joins with every deferred event holding
+    a scheduled retry, unmatched backoff and expiry with cursor paging).

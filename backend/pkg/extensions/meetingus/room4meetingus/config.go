@@ -120,6 +120,16 @@ type config struct {
 type ProviderFeed struct {
 	Verifier p.WebhookVerifier
 	Parser   p.EventParser
+	// Retry schedules a later Process of a stored event (a delayed task in
+	// the host). Optional: without it the feed logs an ERROR per retry it
+	// could not schedule and relies on a sweeper over ListUnprocessed.
+	Retry EventRetry
+}
+
+// EventRetry is the port through which the provider feed asks the host to
+// run feed4meetingus.Feed.Process(eventID) again at or after notBefore.
+type EventRetry interface {
+	RetryEvent(ctx context.Context, eventID string, notBefore time.Time) error
 }
 
 // FeedSettings is what the provider-event endpoint is built from: the room's

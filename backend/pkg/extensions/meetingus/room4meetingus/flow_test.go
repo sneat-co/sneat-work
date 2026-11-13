@@ -222,9 +222,12 @@ func TestDeviceSlotsAndRetirement(t *testing.T) {
 	if r := e.enter("u1", 4); r.Reason != c.ReasonTooManyDevices {
 		t.Fatalf("slot re-issued before retirement: %+v", r)
 	}
-	// still not retirable one second before expiry + F
+	// expired but not yet retirable one second before expiry + F: no readback
+	// can settle it yet, so the refusal is the SERVICE presence_unavailable
+	// (ruling M1: never the policy too_many_devices for the room's own uncertainty)
 	e.clk.Set(issued.Add(DefaultTokenLifetime + DefaultPresenceFreshness - time.Second))
-	if r := e.enter("u1", 5); r.Reason != c.ReasonTooManyDevices || e.tr.presences.Load() != 0 {
+	if r := e.enter("u1", 5); r.Reason != c.ReasonPresenceUnavailable || r.Class != c.ClassService || e.tr.presences.Load() != 0 ||
+		e.attempt("u1", 5).State != AttemptRefusedService || e.attempt("u1", 5).ReviewExcluded {
 		t.Fatalf("%+v", r)
 	}
 	// at expiry + F a fresh readback (nobody connected) retires both; slot 1 again
@@ -269,8 +272,19 @@ func TestDeviceSlotsAndRetirement(t *testing.T) {
 		t.Fatal(n, err)
 	}
 	e2.mustAdmit("u1", 2) // slot 2
-	if r := e2.enter("u1", 3); r.Reason != c.ReasonTooManyDevices {
+	// slot 1 is busy only through the marker and an expired credential: the
+	// readback RetireCredentials just took throttles the entry's own, which
+	// is the SERVICE refusal presence_unavailable (ruling M1)
+	if r := e2.enter("u1", 3); r.Reason != c.ReasonPresenceUnavailable || e2.attempt("u1", 3).State != AttemptRefusedService {
 		t.Fatalf("%+v", r)
+	}
+	// once a readback is allowed, the marker the provider does not show is cleared and slot 1 reused
+	e2.clk.Add(DefaultReadbackInterval)
+	if r := e2.mustAdmit("u1", 4); e2.admission("u1", 4).Slot != 1 || r.Outcome != OutcomeAdmitted {
+		t.Fatalf("%+v", r)
+	}
+	if g := e2.gate(1); len(g.Connections) != 0 {
+		t.Fatalf("%+v", g.Connections)
 	}
 	// a failed readback retires nothing
 	e2.tr.presenceErr.Store(p.NewError(p.KindUnavailable, "presence", 503))

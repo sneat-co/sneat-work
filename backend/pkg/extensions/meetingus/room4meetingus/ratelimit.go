@@ -145,13 +145,6 @@ func (l *readbackLimiter) readyLocked(keys []string, now time.Time, interval tim
 	return true
 }
 
-// ready reports, without taking it, whether a readback for keys may run now.
-func (l *readbackLimiter) ready(now time.Time, interval time.Duration, keys ...string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.readyLocked(keys, now, interval)
-}
-
 // acquire takes the readback slot of keys, or reports false. release must be
 // called when the readback finished.
 func (l *readbackLimiter) acquire(now time.Time, interval time.Duration, keys ...string) (release func(), ok bool) {
