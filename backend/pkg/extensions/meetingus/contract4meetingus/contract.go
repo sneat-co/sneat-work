@@ -277,6 +277,27 @@ type AgendaPlan struct {
 	// example a mentor, review MA-2); otherwise the plan is
 	// schedule_unavailable (PR 79 m4).
 	Voters []string
+	// Items are the plan's timeboxed agenda items (follow-up B1), run as
+	// topics after the turns and before the closing, in this order. Optional:
+	// a plan without items encodes (and hashes, room4meetingus.PlanHash)
+	// exactly as before. With items a plan may have no turns (TurnDuration
+	// 0). At most 100.
+	Items []AgendaItem `json:",omitempty"`
+}
+
+// AgendaItem is one timeboxed agenda item of an AgendaPlan (a topic slot
+// "item-" + ID).
+type AgendaItem struct {
+	// ID is the product's stable item id (valid id, unique in the plan), so
+	// decisions, follow-ups and carry-over can be keyed by it.
+	ID string
+	// Title: at most 200 runes, NFC, no control characters (may be empty).
+	Title string
+	// OwnerID is the presenting person's contact id: empty, a roster member,
+	// or a listed voter (for example the mentor).
+	OwnerID string
+	// Duration is the item's planned time (> 0).
+	Duration time.Duration
 }
 
 // AgendaPlanSource is the product's agenda-plan port (plan F16b). Read-only,

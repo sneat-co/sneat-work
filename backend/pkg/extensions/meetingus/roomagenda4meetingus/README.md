@@ -322,12 +322,56 @@ pending founder confirmation.
   approved (the provisional pass, `approvedAt`).
 - A master may pause repeatedly; each pause holds at most `MaxPause`.
 
+## Agenda items (follow-up B1, 2026-11-13, pending founder confirmation)
+
+`contract4meetingus.AgendaPlan.Items` (`[]AgendaItem{ID, Title, OwnerID,
+Duration}`) lets a product plan timeboxed items (an agenda app such as
+Agendum, team stand-ups) besides, or instead of, the turns. They run as
+`agenda4meetingus` topics (its README, "Topics (T1)").
+
+- **Order** (`buildInput`): opening (when `Opening > 0`), the turns, the
+  items as topic slots `item-<ID>` in plan order (with the item's title and
+  owner), the closing (when `Closing > 0`).
+- **Hash.** `Items` is `json:",omitempty"`: a plan without items (nil or
+  empty) encodes and hashes exactly as before (`room4meetingus.PlanHash`;
+  `TestPlanHashWithoutItemsUnchanged` pins the golden plan's hash). Items
+  are part of the pin.
+- **Validation** (otherwise `schedule_unavailable`, fail closed):
+  - with items, turns are optional: `TurnDuration == 0` means no turns at
+    all, so `LateTurnDuration` must be 0 too (a late turn without planned
+    turns is refused rather than guessed);
+  - `Opening >= Grace` only when there are turns (it exists so the
+    population present at the start is final before the first turn);
+  - at most `MaxItems` = 100 items; ids valid and unique; titles at most
+    `MaxItemTitleRunes` = 200 runes, valid UTF-8 already in NFC (not
+    normalised for the product: a non-NFC title is refused), no control
+    characters, may be empty;
+  - an owner is empty, a roster member, or a listed voter (ruling: the
+    plan has no mentor field; a mentor is the non-roster person a plan
+    lists in `Voters`);
+  - durations > 0 (and at most 24 h, as every slot);
+  - the whole plan fits the session: `Opening + len(Roster) x TurnDuration
+    + the items + Closing <= EndsAt - StartsAt`. Every roster member's turn
+    counts, since who is present is not known when the plan is read (fail
+    closed). Checked only for plans with items: existing plans validate as
+    before.
+- **Adjustments.** `skip`, `extend_60` and `done` apply to the current
+  topic through `room_agenda_adjust` with the core's rules (master skip and
+  extend; done by the owner, or by the master for an ownerless topic or one
+  whose owner has been gone for Grace) and the room's budgets unchanged
+  (`TestItemAdjustments`). Done stays bounded without a counter: at most
+  2 x (256 + 100) dones per epoch.
+- **Wire.** Topic slots carry `kind: "topic"` and `title` (and `next` does
+  for a topic); timelines of plans without items keep their bytes. Golden
+  `testdata/agenda-view-items-wire.json`.
+
 ## Wire format (M2: the final shape; the UI mirrors the goldens)
 
 Golden bodies: `testdata/agenda-view-wire.json` (a view, `notModified`,
 `not_found`, `schedule_unavailable`, `plan_unavailable`) and
 `testdata/agenda-adjust-wire.json` (applied, stale, refused, cooldown,
-`plan_unavailable`). Regenerate with
+`plan_unavailable`), and `testdata/agenda-view-items-wire.json` (a plan with
+items: topic slots, a refused and an applied topic adjustment). Regenerate with
 `UPDATE_GOLDEN=1 go test -run TestWireGoldens` after a deliberate change.
 Instants are RFC 3339 UTC with milliseconds; durations are integer
 milliseconds (`...Ms`); ids are contact ids.

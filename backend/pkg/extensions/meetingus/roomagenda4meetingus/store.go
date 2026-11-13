@@ -43,9 +43,9 @@ const (
 	// limit (PR 79 R3-m1).
 	MaxLogBytes = 512 << 10
 	// HardLogBytes is the budget done is held to. Every other kind stops at
-	// MaxLogBytes and the at most 2 * maxRoster dones ever stored add well
-	// under 300 KiB (128-character ids), so done never reaches it; it only
-	// keeps the document write from ever failing.
+	// MaxLogBytes and the at most 2 * (maxRoster + MaxItems) dones ever
+	// stored add well under 384 KiB (128-character ids), so done never
+	// reaches it; it only keeps the document write from ever failing.
 	HardLogBytes = 900 << 10
 	// entryReserve bounds the stored size of one log entry (128-character
 	// ids, 256 order indices): a budget is checked before the write against
@@ -56,9 +56,10 @@ const (
 // Done by the current speaker is accepted even with the log full (R2-M2):
 // it bypasses every budget but HardLogBytes and may take the log past
 // MaxAdjustments. It stays bounded without a counter: the core applies a
-// done only by the owner of the current turn, once per turn attempt (the
-// turn ends), and a turn has at most two attempts, so at most 2 * maxRoster
-// = 512 dones are ever stored (about 150 KB, far inside the 1 MiB limit).
+// done only to the current turn or topic (by its owner, or for a topic by
+// the master), once per attempt (the slot ends), and a slot has at most two
+// attempts, so at most 2 * (maxRoster + MaxItems) = 712 dones are ever
+// stored (about 210 KB, far inside the 1 MiB limit).
 
 func vote(k agenda.AdjustmentKind) bool {
 	return k == agenda.AdjEndEarlyApprove || k == agenda.AdjEndEarlyDecline
