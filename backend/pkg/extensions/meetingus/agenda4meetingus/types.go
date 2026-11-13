@@ -69,6 +69,9 @@ const (
 	ErrNotVoter Error = "not_voter"
 	// ErrNotSpeaker: only the current turn's owner may say they are done.
 	ErrNotSpeaker Error = "not_speaker"
+	// ErrEndEarlyTooLate: less than Grace + EndEarlyMargin remains before the
+	// scheduled end, so an early end could not take effect before it (m3).
+	ErrEndEarlyTooLate Error = "end_early_too_late"
 )
 
 // DefaultMaxPause is the longest a pause may hold the clock when Plan.MaxPause is zero.
@@ -79,6 +82,10 @@ const ExtensionDuration = 60 * time.Second
 
 // EndEarlyLapse is how long an end-early request stays open.
 const EndEarlyLapse = 60 * time.Second
+
+// EndEarlyMargin: an end-early request needs at least Grace + EndEarlyMargin
+// before the scheduled end (m3, 2026-11-13).
+const EndEarlyMargin = 5 * time.Second
 
 // SlotKind classifies a plan slot. Only KindTurn slots can be skipped,
 // extended or reordered and take part in late-joiner appending. KindClosing is
@@ -271,6 +278,10 @@ const (
 	EarlyEndLapsed   EarlyEndOutcome = "lapsed"
 	// EarlyEndDeclined: a voter declined; the request ended at DeclinedAt.
 	EarlyEndDeclined EarlyEndOutcome = "declined"
+	// EarlyEndMoot: the structured part ended by plan (or the request would
+	// have taken effect at or after the scheduled end) while the request was
+	// open. It never counts as an early end (m3, 2026-11-13).
+	EarlyEndMoot EarlyEndOutcome = "moot"
 )
 
 // EarlyEndRecord is one end-early request (decision D-155 option (a)): the
@@ -386,6 +397,8 @@ type Result struct {
 	StructuredEndedBy string
 	// ExtensionEnd is End + Extension.
 	ExtensionEnd time.Time
+	// ScheduledEnd is Input.End.
+	ScheduledEnd time.Time
 	EarlyEnds    []EarlyEndRecord
 	// Unscheduled are participants who joined but got no turn because the closing had started or the agenda was over.
 	Unscheduled []string
@@ -409,4 +422,7 @@ type Result struct {
 	// NeedsReview and ReviewReasons flag evidence problems ("no_connection_evidence", "invalid_interval").
 	NeedsReview   bool
 	ReviewReasons []string
+
+	// ctl is the adjustable state at Now, for Check.
+	ctl controls
 }

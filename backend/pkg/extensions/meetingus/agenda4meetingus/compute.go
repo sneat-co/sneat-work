@@ -388,8 +388,8 @@ func (s *sim) startClosing() {
 }
 
 func (s *sim) finish(by string) {
-	if s.open != nil { // the structured agenda ended first: the request is moot
-		s.open.Outcome, s.open.ApprovedAt = EarlyEndLapsed, time.Time{}
+	if s.open != nil { // the structured agenda ended first: the request is moot (never an early end)
+		s.open.Outcome, s.open.ApprovedAt = EarlyEndMoot, time.Time{}
 		s.open = nil
 	}
 	s.ended, s.endedBy, s.structuredEnd, s.paused = true, by, s.t, false
@@ -577,6 +577,12 @@ func (s *sim) stepVote() {
 		if s.t.Before(o.ApprovedAt.Add(s.g)) {
 			return
 		}
+		if !s.t.Before(s.in.End) { // it would take effect at or after the scheduled end: moot (m3)
+			o.Outcome, o.ApprovedAt = EarlyEndMoot, time.Time{}
+			s.open = nil
+			s.event()
+			return
+		}
 		set := s.voters(o.ApprovedAt, s.t)
 		if s.allApproved(set) {
 			o.Voters, o.Outcome, o.EffectiveAt = set, EarlyEndApproved, s.t
@@ -642,6 +648,9 @@ func (s *sim) skipCurrent() {
 func (s *sim) request(a Adjustment) Error {
 	if s.open != nil {
 		return ErrEndEarlyInProgress
+	}
+	if s.in.End.Sub(a.At) < s.g+EndEarlyMargin {
+		return ErrEndEarlyTooLate
 	}
 	rc := &EarlyEndRecord{RequestedAt: a.At, RequestedBy: a.By, LapsesAt: a.At.Add(EndEarlyLapse),
 		Voters: []string{}, Approvals: []string{a.By}, Outcome: EarlyEndPending}
@@ -717,6 +726,9 @@ func (s *sim) apply(a Adjustment) Error {
 	}
 	if !s.connected(a.By, a.At) {
 		return ErrNotConnected
+	}
+	if master && s.ended {
+		return ErrStructuredEnded // the seat is the structured part's only (M1, 2026-11-13)
 	}
 	if a.Kind == AdjMasterSet {
 		if s.master != "" {
@@ -1013,6 +1025,7 @@ func Compute(in Input) (Result, error) {
 	}
 	res.Provisional = s.open != nil && !s.open.ApprovedAt.IsZero()
 	waitingProvisional := phase == PhaseWaiting && !s.bt.IsZero() && s.bt.Add(s.g).After(s.now)
+	res.ctl = s.controls()
 	s.proj = true
 	// Projection: assume no further adjustment (a paused slot resumes at PausedAt, so times stay frozen).
 	if s.paused {
@@ -1066,7 +1079,7 @@ func Compute(in Input) (Result, error) {
 	res.MeetingElapsed = elapsed
 	res.MeetingRemaining = s.in.End.Sub(s.in.Start) - elapsed
 	res.StructuredEnd, res.StructuredEndedBy = s.structuredEnd, s.endedBy
-	res.ExtensionEnd = s.in.End.Add(in.Extension)
+	res.ExtensionEnd, res.ScheduledEnd = s.in.End.Add(in.Extension), s.in.End
 	type cand struct {
 		id string
 		at time.Time

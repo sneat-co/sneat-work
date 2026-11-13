@@ -20,6 +20,11 @@
  "structuredEnd": "2026-11-12T19:08:10.000Z",
  "structuredEndedBy": "plan",
  "extensionEnd": "2026-11-12T19:12:00.000Z",
+ "scheduledEnd": "2026-11-12T19:10:00.000Z",
+ "next": {
+  "slotId": "tB",
+  "ownerId": "B"
+ },
  "slots": [
   {
    "id": "open",

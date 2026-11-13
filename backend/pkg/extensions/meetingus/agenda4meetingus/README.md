@@ -123,11 +123,18 @@ more evidence, never contradicts once it is **final**.
 | `skip` | master only; current slot must be a turn | `not_a_turn`, `no_current_slot` |
 | `extend` | master only; +60 s once per turn | `already_extended`, `not_a_turn`, `no_current_slot` |
 | `reorder` | master only; `Order` must be a permutation of the pending turn owners | `reorder_mismatch` |
-| `end_early_request` / `end_early_approve` | any known, connected voter | `end_early_in_progress`, `no_end_early_request`, `end_early_lapsed`, `already_approved`, `not_voter` |
+| `end_early_request` / `end_early_approve` | any known, connected voter; a request needs at least Grace + 5 s (`EndEarlyMargin`) before the scheduled end | `end_early_in_progress`, `end_early_too_late`, `no_end_early_request`, `end_early_lapsed`, `already_approved`, `not_voter` |
 | `end_early_decline` (F16b) | any known, connected voter who has not approved; the open request ends at once as `declined` (it can no longer be unanimous); a new request may follow | as approve |
 | `done` (F16b) | only the current turn's owner; the turn is `done` (truncated, not re-queued) and the next slot starts at once; while paused the next speaker starts paused | `not_speaker`, `not_a_turn`, `no_current_slot` |
 
 `master_set` is also refused `not_eligible` for an id outside `Input.MasterEligible` (when set).
+Master changes are refused `structured_ended` once the structured part has ended (PR 79 M1,
+2026-11-13, pending founder confirmation): the seat governs the structured part only.
+
+`Result.Check(kind, by, order)` returns the refusal the next adjustment at `Now` would get
+without a second `Compute` (PR 79 m5): the room derives every viewer's `allowed` flags from
+one result. `TestCheckAgreesWithTrial` property-tests it against appending the adjustment and
+computing again, for every kind, participant and generated state.
 
 Common rejections: `unknown_adjustment`, `adjustment_before_start` (everything except
 master changes), `adjustment_after_end` (`At >= End`), `unknown_participant`,
@@ -150,7 +157,9 @@ master changes), `adjustment_after_end` (`At >= End`), `unknown_participant`,
      backdated) if, with the evidence received by then, everyone connected at t had approved;
      otherwise the request goes on until it lapses (60 s after the request; an approval at
      exactly the lapse instant is valid; a provisional pass keeps it open). If the structured
-     agenda ends first the request is moot (`lapsed`). After a lapse a new request is allowed.
+     agenda ends by plan while the request is open, or the pass would take effect at or after
+     the scheduled end, the outcome is `moot` (PR 79 m3, 2026-11-13): never `lapsed`, never an
+     early end (F19b must not count it, decision 10). After a lapse a new request is allowed.
      If nobody is connected the request cannot pass.
    `attendance4meetingus` applies the same rule to the same evidence and flags
    `early_end_mismatch` when its complete evidence disagrees with the agenda's voters
@@ -216,6 +225,11 @@ needs:
   `no_fit`) for "Waiting for {name}..."; `expected` (`{id, state}`) and `observers`.
 * `slotRemainingMs` is consistent with truncated ends (capped at the closing anchor).
 * early ends: `approvedAt` (provisional pass), `effectiveAt`, `declinedBy` / `declinedAt`.
+* `scheduledEnd` (the plan's end) and `next` (`{slotId, ownerId}` of the first pending turn,
+  `null` when none) (PR 79 M2).
+* `rejected[].kind` uses the client vocabulary (`WireKind`: `extend_60`,
+  `early_end_propose`, `early_end_vote` with `vote` = `approve` / `decline`, other kinds
+  unchanged), so request kinds, `allowed` keys and rejected kinds are one vocabulary (M2).
 * `pauseEndsAt` (F16b): while paused, the latest instant the pause lasts (`pausedAt` +
   `MaxPause`, or the closing anchor when earlier); a master losing the seat may end it sooner.
 
