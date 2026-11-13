@@ -6732,6 +6732,237 @@
      }
     }
    ]
+  },
+  {
+   "name": "short-topic-fits-whole-under-min-turn",
+   "covers": "PR 80 m1: a topic needs min(MinTurn, its planned duration) before C: at 1035, 45 s remain; the 30 s topic k3 runs whole, while the 30 s turn tB still needs MinTurn 90 s and the 300 s topic k2 needs 90 s: both wait (no_fit) and are dropped no_time at C; a later item that fits uses the time an earlier one cannot",
+   "input": {
+    "startSec": 0,
+    "endSec": 1200,
+    "extensionSec": 0,
+    "plan": {
+     "slots": [
+      {
+       "id": "open",
+       "kind": "opening",
+       "durationSec": 60
+      },
+      {
+       "id": "k1",
+       "kind": "topic",
+       "durationSec": 975,
+       "title": "Main"
+      },
+      {
+       "id": "tB",
+       "kind": "turn",
+       "durationSec": 30,
+       "owner": "B"
+      },
+      {
+       "id": "k2",
+       "kind": "topic",
+       "durationSec": 300,
+       "title": "Long"
+      },
+      {
+       "id": "k3",
+       "kind": "topic",
+       "durationSec": 30,
+       "title": "Short"
+      },
+      {
+       "id": "close",
+       "kind": "closing",
+       "durationSec": 120
+      }
+     ]
+    },
+    "allConnected": [
+     "B"
+    ],
+    "allConnectedFromSec": -60,
+    "expected": [],
+    "minTurnSec": 90
+   },
+   "checkpoints": [
+    {
+     "nowSec": 1050,
+     "expect": {
+      "currentSlot": "k3#1",
+      "speaker": "",
+      "slotElapsedMs": 15000,
+      "slotRemainingMs": 15000,
+      "slotsPartial": [
+       {
+        "id": "k1",
+        "status": "done",
+        "startSec": 60,
+        "endSec": 1035,
+        "truncated": false
+       },
+       {
+        "id": "k3",
+        "status": "current",
+        "startSec": 1035,
+        "endSec": 1065,
+        "truncated": false
+       }
+      ]
+     }
+    },
+    {
+     "nowSec": 1070,
+     "expect": {
+      "phase": "waiting",
+      "currentSlot": "",
+      "waitingReason": "no_fit",
+      "waitingFor": [
+       "B"
+      ],
+      "waitingUntilSec": 1080,
+      "slotsPartial": [
+       {
+        "id": "k3",
+        "status": "done",
+        "startSec": 1035,
+        "endSec": 1065
+       },
+       {
+        "id": "tB",
+        "status": "dropped",
+        "startSec": 1080,
+        "endSec": 1080,
+        "skipReason": "no_time"
+       },
+       {
+        "id": "k2",
+        "status": "dropped",
+        "startSec": 1080,
+        "endSec": 1080,
+        "skipReason": "no_time"
+       }
+      ]
+     }
+    },
+    {
+     "nowSec": 1100,
+     "expect": {
+      "currentSlot": "close#1",
+      "slotsPartial": [
+       {
+        "id": "close",
+        "status": "current",
+        "startSec": 1080,
+        "endSec": 1200
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "master-done-waits-for-the-owner-gone-longer-than-grace",
+   "covers": "PR 80 m2: M left at 100; at 115 (gone 15 s, within Grace 30 s) the topic is still M's: the master's done is not_speaker; at 140 (gone 40 s) the master closes it",
+   "input": {
+    "startSec": 0,
+    "endSec": 1200,
+    "extensionSec": 0,
+    "plan": {
+     "slots": [
+      {
+       "id": "open",
+       "kind": "opening",
+       "durationSec": 60
+      },
+      {
+       "id": "k1",
+       "kind": "topic",
+       "durationSec": 300,
+       "owner": "M",
+       "title": "Budget"
+      },
+      {
+       "id": "k2",
+       "kind": "topic",
+       "durationSec": 200
+      },
+      {
+       "id": "close",
+       "kind": "closing",
+       "durationSec": 120
+      }
+     ]
+    },
+    "connections": {
+     "P": [
+      {
+       "startSec": -60,
+       "endSec": null
+      }
+     ],
+     "M": [
+      {
+       "startSec": -60,
+       "endSec": 100
+      }
+     ]
+    },
+    "adjustments": [
+     {
+      "kind": "master_set",
+      "atSec": 10,
+      "by": "P"
+     },
+     {
+      "kind": "done",
+      "atSec": 115,
+      "by": "P"
+     },
+     {
+      "kind": "done",
+      "atSec": 140,
+      "by": "P"
+     }
+    ],
+    "expected": []
+   },
+   "checkpoints": [
+    {
+     "nowSec": 150,
+     "expect": {
+      "currentSlot": "k2#1",
+      "speaker": "",
+      "rejected": [
+       {
+        "index": 1,
+        "err": "not_speaker"
+       }
+      ],
+      "slotsPartial": [
+       {
+        "id": "k1",
+        "status": "done",
+        "startSec": 60,
+        "endSec": 140,
+        "truncated": true
+       },
+       {
+        "id": "k2",
+        "status": "current",
+        "startSec": 140,
+        "endSec": 340
+       },
+       {
+        "id": "close",
+        "status": "pending",
+        "startSec": 340,
+        "endSec": 460
+       }
+      ]
+     }
+    }
+   ]
   }
  ]
 }

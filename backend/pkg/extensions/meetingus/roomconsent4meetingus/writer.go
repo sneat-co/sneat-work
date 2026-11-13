@@ -2,6 +2,7 @@ package roomconsent4meetingus
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"time"
 
@@ -126,16 +127,17 @@ func (w *writer) inForce(seriesLevel bool, occ consent.OccurrenceID) bool {
 
 // laterYes is the "yes" in force at the entry's level that the person gave
 // after the held entry was made (it must not be revoked by it; m1). "After"
-// is decided by the stream's order, never by clocks (PR 81 round 3 m1:
-// instances' clocks may be skewed): the yes is later only if its position
-// (generation, Seq) is past the stream state the entry's failed attempt had
-// read (BasedOnGen, BasedOnSeq). When that state is unknown (BasedOnSeq -1:
-// the attempt failed before it read the stream) no yes counts as later and
-// the reduction is applied: fail closed (a lost withdrawal is worse than
-// asking again).
+// needs BOTH the stream's order and the server clock (PR 81 round 3 m1:
+// instances' clocks may be skewed; round 4 m1: a yes that committed during
+// the failed attempt is past what that attempt read): the yes's position
+// (generation, Seq) is past the stream head the hold recorded (BasedOnGen,
+// BasedOnSeq, read when the hold was written) AND it was claimed after the
+// entry was made (At). When they disagree, or the head is unknown
+// (BasedOnSeq -1), no yes counts as later and the reduction is applied: fail
+// closed (a lost withdrawal is worse than asking again).
 func (w *writer) laterYes(seriesLevel bool, occ consent.OccurrenceID, e HoldEntry) *consent.Event {
 	d := w.decisive(seriesLevel, occ)
-	if d == nil || d.Type != consent.EventAnswered || d.Answer != consent.AnswerYes || e.BasedOnSeq < 0 {
+	if d == nil || d.Type != consent.EventAnswered || d.Answer != consent.AnswerYes || e.BasedOnSeq < 0 || !d.ClaimedAt.After(e.At) {
 		return nil
 	}
 	if g := w.gen(); g > e.BasedOnGen || g == e.BasedOnGen && d.Seq > e.BasedOnSeq {
@@ -180,29 +182,43 @@ type heldOutcome struct {
 // transaction cannot store (a call of a meeting of unknown series) counts
 // as a series withdrawal (it blocks everything). An entry already stored,
 // already in force, or older than a "yes" in its scope given later, adds
-// nothing.
+// nothing when stored. A view (all) applies every relevant entry, the
+// audited and the stored ones included: while an entry is held it blocks
+// MayRecordNow, so the viewer's own state is the reduction, never the yes
+// it may later leave in force (the view matches the gate).
 func (w *writer) held(st *state, all bool, now time.Time) (heldOutcome, error) {
 	var out heldOutcome
+	here := string(st.occ.ID)
 	for _, e := range st.hold.Entries {
-		storable := e.storable(st.series, string(st.occ.ID))
-		if !e.relevant(st.series, string(st.occ.ID)) || !storable && !all {
+		storable := e.storable(st.series, here)
+		if !e.relevant(st.series, here) || !storable && !all {
 			out.remaining = append(out.remaining, e)
 			continue
 		}
 		choice := e.Choice
-		if !storable {
+		if e.elsewhere(here) && !e.seriesLevel() {
+			choice = WithdrawSeries // an unknown call blocks the series
+		}
+		switch {
+		case !storable:
 			out.remaining = append(out.remaining, e)
-			if !e.seriesLevel() {
-				choice = WithdrawSeries
-			}
-		} else {
+		case e.elsewhere(here):
+			// unresolved: stored here as a series withdrawal and kept for
+			// every other series (follow-up A3)
+			out.stored++
+			kept := e
+			kept.AppliedIn = append(slices.Clone(e.AppliedIn), st.series)
+			out.remaining = append(out.remaining, kept)
+		default:
 			out.stored++
 		}
 		level := choice == NoSeries || choice == WithdrawSeries
-		if _, ok := w.seen(e.CommandID); ok {
+		id := e.CommandID
+		if all {
+			id = w.unique(id) // a view applies it even when stored already
+		} else if _, ok := w.seen(id); ok {
 			continue // stored already
-		}
-		if y := w.laterYes(level, st.occ.ID, e); y != nil {
+		} else if y := w.laterYes(level, st.occ.ID, e); y != nil {
 			out.audits = append(out.audits, HoldAuditRecord{Product: string(st.key.Product), UserID: string(st.key.User), Series: st.series, Entry: e,
 				Gen: w.gen(), LaterYesSeq: y.Seq, DecidedAt: now})
 			continue
@@ -210,7 +226,7 @@ func (w *writer) held(st *state, all bool, now time.Time) (heldOutcome, error) {
 		if w.inForce(level, st.occ.ID) {
 			continue
 		}
-		if _, _, err := w.apply(reductionCommand(e.CommandID, choice, w.user, st.occ, e.At, consent.Disclosure{}),
+		if _, _, err := w.apply(reductionCommand(id, choice, w.user, st.occ, e.At, consent.Disclosure{}),
 			consentstore4meetingus.Annex{Choice: string(e.Choice), Held: true}); err != nil {
 			return heldOutcome{}, err
 		}

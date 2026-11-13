@@ -90,6 +90,26 @@ type RecordingPolicy interface {
 	RecordingRights(ctx context.Context, tx ReadTx, q RecordingQuery) (RecordingRights, error)
 }
 
+// SessionMember is one person of a session's roster for the per-member
+// consent status (follow-up A6): an expected member of the session, or its
+// mentor. ContactID is the Contactus contact id in the space; UserID is the
+// person's user id (their consent stream is keyed by it); Kind is member or
+// mentor.
+type SessionMember struct {
+	ContactID string
+	UserID    string
+	Kind      ParticipantKind
+}
+
+// SessionRosterSource is the product's port of a session's expected members
+// and its mentor (follow-up A6). Read-only, all reads through tx. The room
+// lists only these people, each as "agreed" or "not agreed" for the call,
+// and only when the product binding allows it (ConsentMemberStatusVisible).
+// An error grants nothing: the list is unavailable.
+type SessionRosterSource interface {
+	SessionRoster(ctx context.Context, tx ReadTx, s Subject) ([]SessionMember, error)
+}
+
 // PeerOrMentorRights is the founder's rule of 2026-11-12, for a product to
 // use in its RecordingPolicy: in a peer group any connected member, in a
 // mentor-led group the connected mentor, may ask for and control recording.

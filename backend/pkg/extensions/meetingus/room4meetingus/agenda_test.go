@@ -22,8 +22,14 @@ func TestAgendaSeams(t *testing.T) {
 	if b, ok := e.svc.Product(product); !ok || b.Authority != e.auth {
 		t.Fatal("product")
 	}
-	if _, ok := e.svc.Product("other"); ok || e.svc.HasAgenda() {
-		t.Fatal("unknown product, or an agenda without a plan source")
+	if _, ok := e.svc.Product("other"); ok || e.svc.HasAgenda() || e.svc.HasConsentMembers() {
+		t.Fatal("unknown product, or an agenda without a plan source, or member status by default")
+	}
+	members, err := New(WithClock(e.clk.Now), WithTransport("acct1", "test", e.tr), WithAliasKey(e.svc.cf.aliasKey), WithIntentRecovery(e.rec),
+		WithProduct(ProductBinding{Product: product, Authority: e.auth, Schedule: e.sched, Meetings: meetingFactory{ext: product},
+			Disclosure: roomtest.NewDisclosure(c.ConsentDisclosure{}), Roster: roomtest.NewRoster(), ConsentMemberStatusVisible: true}))
+	if err != nil || !members.HasConsentMembers() {
+		t.Fatal("member status", err)
 	}
 	for range DefaultRateLimits[OpAgenda].PerUser {
 		if err := e.svc.LimitUser(e.ctx, OpAgenda, "u1"); err != nil {

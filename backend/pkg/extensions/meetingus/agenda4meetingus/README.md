@@ -209,17 +209,25 @@ Rulings 2026-11-13, pending founder confirmation:
   members; `Speaker` is the topic's owner (or empty), connected or not.
 * `skip` and `extend` (+60 s once) by the master apply to a topic as to a turn: the first master skip
   moves it to the end (attempt 2), a second one drops it (`master`).
-* `done` on a topic: by its owner when connected; by the master when the topic has no owner or the
-  owner is not connected (otherwise `not_speaker`; a non-master on an ownerless or absent-owner topic
-  gets `not_master`).
+* `done` on a topic: by its owner; by the master when the topic has no owner or the owner has been
+  gone for Grace (`leave + Grace <= t`, as for the master seat; PR 80 m2: a blip or a reconnect
+  within Grace keeps the topic the owner's). Otherwise `not_speaker`; a non-master on an ownerless
+  topic, or on one whose owner has been gone for Grace, gets `not_master`. `Compute` and `Check`
+  apply the same rule (property-tested and vector `master-done-waits-for-the-owner-gone-longer-than-grace`).
 * `reorder` permutes turns only; topics keep their plan position. `Pending` (and `QueuedTurns`) list
   turns only; `Next` (wire `next`) is the first pending turn **or topic** (`kind` and `title` are set
   on the wire for a topic only).
-* `MinTurn` and `no_time` apply to topics exactly as to turns: a topic still running at the closing
-  anchor C is truncated; one that cannot get `MinTurn` before C does not start (the room waits,
-  `waitingReason: no_fit`, `waitingFor: []`) and is dropped `no_time` at C, as are topics still
-  queued then. The status stays visible so a product can carry the item over.
-* Mixed plans run strictly in plan order. A late joiner's turn and a re-queued (skipped) turn are
+* A topic's minimum is `min(MinTurn, its planned duration)` (PR 80 m1): a topic starts only when at
+  least that much remains before the closing anchor C, so a topic shorter than `MinTurn` that fits
+  whole is never dropped for `MinTurn`. A topic still running at C is truncated; one that cannot get
+  its minimum does not start (the room waits, `waitingReason: no_fit`; `waitingFor` lists the
+  connected owners of queued turns only, so `[]` when only topics wait) and is dropped `no_time` at
+  C, as is everything still queued then. The status stays visible so a product can carry the item
+  over. Turns keep `MinTurn` unchanged.
+* Plans run in plan order, with one exception: an item that cannot get its minimum is passed over,
+  and a later queued item that can get its own (a shorter topic) runs first (ruling 2026-11-13,
+  pending founder confirmation: the remaining time is used rather than lost; vector
+  `short-topic-fits-whole-under-min-turn`). A late joiner's turn and a re-queued (skipped) turn are
   placed after **every** plan turn and topic still queued, before the closing.
 * A plan may have zero turns (topics only); nothing assumes a turn.
 

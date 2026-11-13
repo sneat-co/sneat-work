@@ -15,7 +15,9 @@ The endpoints are in `api4meetingus`:
 
 - `room_consent` reads the view;
 - `room_consent_request` opens a request;
-- `room_consent_answer` records an answer.
+- `room_consent_answer` records an answer;
+- `room_consent_members` lists who agreed, only under the product's policy
+  (decision 16).
 
 `meetingus.ModuleWithRoom` mounts them when at least one product binding has
 a `Disclosure` source. They do not need a provider feed.
@@ -58,7 +60,14 @@ confirmation.
      its old call yes no longer counts and the person is asked again (round
      2 ruling; the domain sees only the start).
      A series prompt names no one call and its hash has no occurrence, so a
-     series "yes" survives a call being moved;
+     series "yes" survives a call being moved.
+     **No revision (follow-up A5, 2026-11-13).** A schedule with an empty
+     `OccurrenceRevision` cannot name its call, so only the call prompt is
+     unavailable: a call ask and a `yes_call` are refused
+     `consent_unavailable`, a stored call ask is not shown, and no call yes
+     counts; series consent (asks, yeses, the gate) keeps working, and call
+     refusals and withdrawals are still accepted. Golden
+     `testdata/consent-no-revision-wire.json`;
    - `textDigest` is present only when the product gives one
      (`ConsentDisclosure.TextDigests`, per locale, 64 lower-case hex);
    - every object's keys are sorted;
@@ -147,16 +156,17 @@ confirmation.
      **hold** in a transaction of its own:
      `recordingConsentHolds/{digest(product, user)}`, one per person in the
      space, keyed by the authenticated user. Each entry carries its scope,
-     the command id, the choice, when it was made and the stream state it
-     was based on (generation and head; −1 when unknown):
+     the command id, the choice, when it was made and the stream head when
+     the hold was written (generation and Seq; −1 when unknown):
      - **series** (a series "no" or withdrawal in a series the attempt
        could read): blocks `MayRecordNow` and the person's view in **every
        meeting of that series**;
      - **call** (a call "no" or withdrawal): blocks that call;
      - **unknown** (the attempt could not read the schedule or the
        authority, so the series is unknown): blocks the person in **every
-       meeting of the space**; a call entry of unknown scope counts as a
-       series withdrawal in every other meeting's view.
+       meeting of the space** (except the series it was stored in as in
+       7b); a call entry of unknown scope counts as a series withdrawal in
+       every other meeting's view.
 
      One entry per series, per call and per meeting of unknown scope (the
      newest wins within its key); series entries and entries of unknown
@@ -176,21 +186,55 @@ confirmation.
      "yes" the person gave later in the same scope does not revoke it**
      (round 2 m1): it is written to `recordingConsentHoldAudit` (the entry,
      the generation and the Seq of the later yes) and changes nothing in
-     force. "Later" is decided by the stream's order, never by clocks
-     (instances' clocks may be skewed; round 3 m1): the yes is later only if
-     its (generation, Seq) is past the stream state the entry's failed
-     attempt had read (`BasedOnGen`, `BasedOnSeq`). When that state is
-     unknown (`BasedOnSeq` −1: the authority or the schedule failed before
-     the stream was read) the entry is always applied: fail closed, a lost
-     withdrawal is worse than asking again. Entries of unknown scope of other meetings stay until an answer
-     in their own meeting stores them (the client retries the same body
-     there): until then they block every meeting of the space (fail closed).
+     force. "Later" needs **both** the stream's order and the server clock
+     (round 3 m1: instances' clocks may be skewed; round 4 m1: a yes that
+     commits while the failed attempt runs is past what that attempt read):
+     the yes's (generation, Seq) is past the stream head recorded with the
+     entry (`BasedOnGen`, `BasedOnSeq`) **and** the yes was claimed after the
+     entry was made (`At`). `hold()` reads that head, best effort, in the
+     transaction that writes the hold, so a yes committed before the hold
+     is never "later" and one committed after it conflicts with the hold's
+     transaction or passes `held()` first. When the two disagree, or the
+     head is unknown (`BasedOnSeq` −1: the series was unknown or the head
+     could not be read), the entry is always applied: fail closed, a lost
+     withdrawal is worse than asking again. Entries of unknown scope of
+     other meetings are repaired as in 7b.
    - The error is a `*NotPersistedError` (it wraps
      `ErrBlockingNotPersisted`): HTTP 503
      `{"error":"not_persisted","held":true|false}` with `Retry-After: 2`.
      `held` false means no hold could be written (the database is down, or
      no room knows the person): nothing on the server protects the person.
      See "Obligations of the recording interlock (F25)".
+
+   **7b. Repair path for entries of unknown scope (follow-up A3,
+   2026-11-13; ruling pending confirmation).** An entry of unknown scope
+   names only its meeting. When the person next reads (`room_consent`) or
+   answers in **another** meeting of the space, the room reads that
+   meeting's schedule (at most `maxResolve` = 4 per request; a read makes
+   this one write, in a transaction of its own, only when the hold has such
+   an entry and something resolved):
+   - the schedule names the meeting: the entry is re-scoped to the series
+     it now determines (a series "no" or withdrawal) or to its call (a call
+     "no" or withdrawal), `BasedOnSeq` −1 (always applied), and is stored by
+     the person's next answer there like any other entry;
+   - the meeting is cancelled: a call entry becomes a **series withdrawal**
+     of its series (the widest reduction it could have meant; a series "no"
+     stays one);
+   - the schedule fails or names another meeting (the meeting is gone, or
+     unreadable now; the room cannot tell which), or names a series the
+     store cannot key: the entry stays unknown and keeps blocking. The view
+     sets `mineHeld: true` in every meeting it blocks, so the UI can ask the
+     person to confirm their choice. The person's next answer in a meeting
+     stores the entry there first, as a **series withdrawal of that
+     meeting's series**, and then their answer (a yes after it is their
+     confirmed choice there). The entry stays in the hold with that series
+     in `appliedIn`: it no longer blocks that series (its stream does) and
+     still blocks every other series, until it resolves or the person
+     answers there too. Past `MaxAppliedSeries` = 32 series it is not stored
+     any more and keeps blocking (fail closed). It is never dropped; an
+     answer in its own meeting stores it with its own scope, as before.
+   Within one key the newest entry still wins (a resolved entry older than
+   an entry of the same series or call is superseded by that one).
 
    **7a. Generations: no permanent lockout (round 2 M3c).** A stream's
    generation holds `consentstore4meetingus.MaxEvents` = 1000 events. An
@@ -229,8 +273,15 @@ confirmation.
     - A participant's view of a room where someone refused is byte-identical
       to the view where they did not answer (tested).
     - `recording` is `waiting` exactly when a request is open and the room
-      may not record now. Otherwise it is `off`. An empty safety set (a room
-      not open yet) never records, so it shows `waiting`.
+      may not record now (`MayRecordNow`'s answer: a cancelled meeting, a
+      held entry or an unsafe gate included). Otherwise it is `off`. An
+      empty safety set (a room not open yet) never records, so it shows
+      `waiting`.
+    - **The view matches the gate for held entries** (follow-up, 2026-11-13).
+      While a held entry blocks the meeting (decision 7), the person's own
+      `mine` is that reduction, never the yes it may later leave in force:
+      the view applies every relevant held entry, the ones that will be
+      audited and ones already stored included.
 11. **The safety set (`MayRecordNow`).** It covers:
     - every unretired credential, superseded ones included;
     - every open admission;
@@ -276,20 +327,57 @@ confirmation.
     withdrawals from anyone with a stream, or withdraw on rejoin. The host
     must call `Withdraw`/`WithdrawInTx` when membership ends.
 14. **Rate limits** (per user, per minute): `consent` 60,
-    `consent_request` 6, `consent_answer` 30 (yes only)
+    `consent_request` 6, `consent_answer` 30 (yes only), `consent_members`
+    12
     (`room4meetingus.DefaultRateLimits`). Refusals and withdrawals are never
     limited (decision 7).
 15. **Logs.** A reduction that cannot be stored is logged by a digest of its
     command id, never with the person or the choice (PR 81 m3). An invalid
     disclosure is logged at most once per `LogInterval` = 1 min per room
     (per process), with the count held back.
-16. **Per-member status, later (design note).** The product owner is likely
-    to want a per-member "agreed / not agreed" list visible to group
-    members, and a door check "no consent, cannot enter" for groups that
-    require recording. The view stays neutral per viewer (decision 10);
-    such a list would be a separate, policy-gated field (for example
-    `members`), filled only under that policy, without changing any field
-    here. Not built.
+16. **Per-member status (follow-up A6, product-owner decision 2026-11-13).**
+    Verbatim: "We don't need to show on screen who consented and who not
+    but it can be on member profile or behind tooltip on consent/recording
+    status." / "Should not be in face but should be available". It is a
+    separate read, `room_consent_members` (below); the per-viewer view
+    (`room_consent`) is unchanged, and decision 10 still holds for it
+    (tested: its bytes are the same with the policy on and off).
+    - **Policy.** `ProductBinding.ConsentMemberStatusVisible` (default
+      false) with `ProductBinding.Roster` (`contract4meetingus.SessionRosterSource`:
+      the session's expected members and its mentor, each with contact id,
+      user id and kind; required with the flag, `room4meetingus.New` refuses
+      the binding otherwise). The endpoint is mounted only when some binding
+      sets the flag; for every other product it answers `not_found`.
+    - **Who may read it.** A person the entry authority admits to the
+      session **and** who is on that roster with the same contact id and
+      kind (members and the mentor); everyone else gets the same
+      `not_found`.
+    - **What it says.** For every roster person, in contact-id order,
+      `agreed` exactly when `MayRecordNow` would count them for this call
+      (a series or call yes under a current disclosure, no held reduction
+      that blocks the meeting, a stream that is not closed, a meeting that
+      is not cancelled), else `not_agreed`. Two states only: refused,
+      unanswered, withdrawn, stale and held are indistinguishable (tested:
+      byte-identical lists and etags). No counts, no reasons, no times.
+    - **Bounds.** It reads, per person, three small documents (the stream
+      head, the call summary and the hold: the hold is needed for "not
+      held"), never an event; the roster is capped at `MaxListedMembers` =
+      64. A roster that is too long or invalid (bad or duplicate ids, a kind
+      other than member or mentor), or no valid disclosure, is
+      `consent_unavailable`; a roster, schedule or authority failure is 503
+      `service_unavailable`. Rate limit `consent_members` 12/min per user. An
+      `etag` and `notModified` as for the view. It never writes.
+    - Rulings pending confirmation: the three reads per person (the brief
+      said two; fail closed needs the hold), the cap of 64, the rate limit,
+      and that a cancelled meeting lists everyone as `not_agreed`.
+
+    **Planned, not built (attorney-gated).** Product decisions 2026-11-13,
+    all pending legal review: a group may require recording as a join
+    condition; a person without consent is not admitted to the call; at the
+    door the person chooses "this session", "permanently" or "refuse"; a
+    withdrawal applies from the next session not yet committed that is
+    more than 24 h away. None of this is implemented; the room's entry does
+    not consult consent.
 
 ## Wire (UI ↔ server)
 
@@ -315,6 +403,8 @@ The goldens are `testdata/consent-view-wire.json` and
 | `recording` `unknown` | never sent | The server sends `off`, `waiting`, `starting`, `recording`, `stopping` or `failed`. Only `off` and `waiting` are produced until F25. |
 | `canControlRecording` | `canControlRecording` | Same. |
 | (none) | `canRequest`, `locales`, `reason`, `basedOnSeq`, `etag`, `notModified` | **Added.** |
+| (none) | `disclosure.textDigest`, `request.disclosure.textDigest` (omitted when the product gives no `TextDigests`) | **Added** (A7): the product's digest for the object's locale. The hash covers it, so a client recomputes every hash from the view alone (plus the view's `occurrence` for a call request's). Golden `testdata/consent-view-text-digest-wire.json`; `testdata/consent-view-hash-vectors.json` is computed by node (`testdata/gen_view_hash_vectors.mjs`) from that golden alone and checked against the Go encoding. An answer's `disclosure` needs no `textDigest`: the server compares the hash. |
+| (none) | `mineHeld` (omitted when false) | **Added** (7b): a choice made in another meeting could not be stored and its series is unknown; ask the person to confirm their choice here. `mine` already shows it. The brief named it `mine.held`; `mine` is a string on the wire, so it is a sibling field (ruling, pending confirmation). |
 | `IMeetingConsentAnswer {answer, scope{kind, occurrenceId}, occurrenceStart, disclosure}` and `IMeetingConsentWithdrawal` | `room_consent_answer {requestId, choice, basedOnSeq, disclosure, occurrence{id, revision, start}}` | **Differs.** `choice` is flat. |
 | Choice ids (yes, series scope) `series` / `call` | `yes_series` / `yes_call` | **Mapping.** |
 | `no` | `no_series` (series request) or `no_call` (call request) | **Mapping.** |
@@ -323,6 +413,29 @@ The goldens are `testdata/consent-view-wire.json` and
 The server takes the occurrence from the room, never from the body: the
 body's `occurrence` is only checked against it (a `yes_call` whose echo
 differs is `state_changed`).
+
+**Client behaviours the server keeps accepting (A7).** Pinned by
+`testdata/consent-client-wire.json` (`TestWireClientBehavioursGolden`);
+changing either is a wire break:
+
+- A `withdraw_call` (or `no_call`) sent while no request is open, echoing
+  the view's top-level (series) disclosure. A refusal or withdrawal is never
+  refused for its disclosure: it is stored and in force. A blocking answer
+  matches either the series hash or the call hash of its locale, so this
+  body is recorded **without** `mismatch` (`mismatch` is set only when the
+  echo matches neither, or no disclosure is current; the client's echo is
+  then stored in the annex). The coordinator's note said "stored with
+  `mismatch`"; the code and the golden say otherwise, and this paragraph
+  records what the code does.
+- A `yes_call` answered to a **series** request, echoing that request's
+  (series) disclosure and the view's `occurrence`. It is recorded as a call
+  yes (`mine: yes_call`); the series request's hash is the one it must
+  echo (a series request has no call hash).
+
+The same golden carries an ask with a `locale` (`de`; the view's
+disclosure is in that locale) and a `recordedAs` answer (a call refusal
+without a known call is recorded as `no_series`; the endpoints always know
+their call, so the HTTP path sends it only in that case).
 
 ### Bodies
 
@@ -335,6 +448,11 @@ differs is `state_changed`).
   basedOnSeq, disclosure{wordingId, locale, version, hash, kind},
   occurrence{id, revision, start}}`. Answers with `{outcome: recorded|replayed|refused,
   reason?, recordedAs?, mismatch?, view}`.
+- `room_consent_members`: `{product, spaceID, meetingID, etag?}`. Answers
+  with `{members: [{contactId, status: agreed|not_agreed}], etag}` (the
+  `ETag` header is set), `{"notModified":true}`, or
+  `{"reason":"not_found"|"consent_unavailable"}`. Golden
+  `testdata/consent-members-wire.json`.
 - Errors:
   - 400 `invalid_request`;
   - 429 `rate_limited`, with `Retry-After` (never for a refusal or
@@ -382,18 +500,10 @@ what the consent service cannot do on its own (PR 81 round 2 m6):
 
 ## Before F25 ships (PR 81 round 3 m2)
 
-Tracked, no code yet; both are availability problems, never a wrong yes:
+Both items are done (follow-ups 2026-11-13):
 
-- **The view must match the gate for held entries.** A held entry that a
-  later yes will not be revoked by (or an entry of unknown scope from
-  another meeting) blocks the gate while the person's view can say they
-  agreed. The view must say what the gate does (for example "a refusal you
-  made in another call is still being stored: open it to retry").
-- **A repair path for unknown-scope holds whose meeting no longer exists
-  (or is cancelled).** Today such an entry is stored only by an answer in
-  its own meeting, so it blocks the person in every meeting of the space
-  for good. Resolve its series from the meeting record, or give operators
-  a repair command.
+- The view matches the gate for held entries (decision 10).
+- A repair path for entries of unknown scope (decision 7b).
 
 ## Not here yet
 

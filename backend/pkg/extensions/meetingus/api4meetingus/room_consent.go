@@ -16,7 +16,43 @@ const (
 	RoomConsentPath        = "/v0/meetingus/room_consent"
 	RoomConsentRequestPath = "/v0/meetingus/room_consent_request"
 	RoomConsentAnswerPath  = "/v0/meetingus/room_consent_answer"
+	// RoomConsentMembersPath is the policy-gated per-member status read
+	// (follow-up A6), mounted only when some product binding sets
+	// ConsentMemberStatusVisible.
+	RoomConsentMembersPath = "/v0/meetingus/room_consent_members"
 )
+
+// ConsentMembersService is the per-member status core used by
+// room_consent_members (*roomconsent4meetingus.Service).
+type ConsentMembersService interface {
+	Members(ctx context.Context, req roomconsent4meetingus.MembersRequest) (roomconsent4meetingus.MembersView, error)
+}
+
+// RegisterConsentMembersRoute mounts room_consent_members.
+func RegisterConsentMembersRoute(handle extension.HTTPHandleFunc, svc ConsentMembersService) {
+	handle(http.MethodPost, RoomConsentMembersPath, roomConsentMembers(svc))
+}
+
+// RoomConsentMembersRequest is the room_consent_members body. ETag is the
+// etag of the list the client holds (when current, the answer is
+// {"notModified":true}).
+type RoomConsentMembersRequest struct {
+	RoomRequest
+	ETag string `json:"etag,omitempty"`
+}
+
+func roomConsentMembers(svc ConsentMembersService) http.HandlerFunc {
+	return roomEndpoint(func(ctx context.Context, w http.ResponseWriter, userID string, req RoomConsentMembersRequest) (any, error) {
+		v, err := svc.Members(ctx, roomconsent4meetingus.MembersRequest{UserID: userID, Location: req.location(), ETag: req.ETag})
+		if err != nil {
+			return nil, err
+		}
+		if v.ETag != "" {
+			w.Header().Set("ETag", `"`+v.ETag+`"`)
+		}
+		return v, nil
+	})
+}
 
 // ConsentService is the consent core used by the endpoints
 // (*roomconsent4meetingus.Service).

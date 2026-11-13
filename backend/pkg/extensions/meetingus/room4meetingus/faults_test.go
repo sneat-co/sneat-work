@@ -174,6 +174,10 @@ func TestConfigValidation(t *testing.T) {
 		"freshness":           WithPresenceFreshness(0),
 		"claim ttl":           WithClaimTTL(time.Second),
 		"poll":                WithPollInterval(10 * time.Second),
+		"member status without a roster": WithProduct(ProductBinding{Product: "other", Authority: auth, Schedule: sched, Meetings: meetingFactory{ext: "other"},
+			Disclosure: roomtest.NewDisclosure(c.ConsentDisclosure{}), ConsentMemberStatusVisible: true}),
+		"member status without a disclosure": WithProduct(ProductBinding{Product: "other", Authority: auth, Schedule: sched, Meetings: meetingFactory{ext: "other"},
+			Roster: roomtest.NewRoster(), ConsentMemberStatusVisible: true}),
 	}
 	for name, o := range bad {
 		if _, err := New(append(validOpts(), o)...); !errors.Is(err, ErrInvalidConfig) {

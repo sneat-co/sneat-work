@@ -210,9 +210,6 @@ func (s *Service) answerInTx(ctx context.Context, tx dal.ReadwriteTransaction, b
 	if st.series != "" && !st.badKey {
 		seen.series = st.series
 	}
-	if st.summaryRead {
-		seen.gen, seen.seq, seen.read = st.own.Gen, st.own.Seq, true
-	}
 	if err != nil {
 		return decision{}, err
 	}
@@ -221,6 +218,10 @@ func (s *Service) answerInTx(ctx context.Context, tx dal.ReadwriteTransaction, b
 			return decision{reason: ReasonConsentUnavailable}, nil
 		}
 		return decision{}, ErrInvalidSeries // held: consent is unavailable for the series anyway
+	}
+	resolved := false
+	if st.hold.unresolved(req.MeetingID) {
+		st.hold, resolved = s.resolveUnknown(ctx, tx, b, req.Location, st.hold)
 	}
 	user := consent.UserID(req.UserID)
 	run := func(w *writer) (decision, heldOutcome, error) {
@@ -256,7 +257,8 @@ func (s *Service) answerInTx(ctx context.Context, tx dal.ReadwriteTransaction, b
 		a := &h.audits[i]
 		writes = append(writes, record.NewRecordWithData(HoldAuditKey(req.Location, req.UserID, a.Entry.CommandID), a))
 	}
-	if h.stored > 0 && len(h.remaining) > 0 {
+	rewrite := h.stored > 0 || resolved
+	if rewrite && len(h.remaining) > 0 {
 		writes = append(writes, record.NewRecordWithData(HoldKey(req.Location, req.UserID),
 			&HoldRecord{Product: st.hold.Product, UserID: st.hold.UserID, Entries: h.remaining}))
 	}
@@ -265,7 +267,7 @@ func (s *Service) answerInTx(ctx context.Context, tx dal.ReadwriteTransaction, b
 			return decision{}, err
 		}
 	}
-	if h.stored > 0 && len(h.remaining) == 0 {
+	if rewrite && len(h.remaining) == 0 {
 		return d, tx.Delete(ctx, HoldKey(req.Location, req.UserID))
 	}
 	return d, nil
@@ -315,8 +317,8 @@ func decideYes(st *state, w *writer, req AnswerRequest, now time.Time) (decision
 		}
 	}
 	yesID = w.unique(yesID)
-	if cur == nil || highest(w.base) > cur.version {
-		return decision{reason: ReasonConsentUnavailable}, nil
+	if cur == nil || highest(w.base) > cur.version || req.Choice == YesCall && !cur.callable() {
+		return decision{reason: ReasonConsentUnavailable}, nil // no call prompt without the call's revision (A5)
 	}
 	occ := st.occurrence()
 	if req.Choice == YesCall && (req.OccurrenceID != occ.ID || req.OccurrenceRevision != occ.Revision || req.OccurrenceStart != occ.startString()) {
@@ -328,7 +330,7 @@ func decideYes(st *state, w *writer, req AnswerRequest, now time.Time) (decision
 	}
 	ask := st.reqs.byID(req.RequestID, req.MeetingID, occ, now)
 	disc := cur.disclosure(locale, ask != nil && ask.Scope == ScopeCall)
-	hashOK := req.Hash == disc.Hash || ask == nil && req.Hash == cur.disclosure(locale, true).Hash
+	hashOK := req.Hash == disc.Hash || ask == nil && cur.callable() && req.Hash == cur.disclosure(locale, true).Hash
 	if req.WordingID != cur.wordingID || req.Locale != locale || req.Version != cur.version || !hashOK || req.Kind != string(cur.kind) {
 		return decision{reason: ReasonStaleDisclosure}, nil
 	}
@@ -392,7 +394,7 @@ func decideBlocking(st *state, w *writer, req AnswerRequest, now time.Time) (dec
 		locale, _ := NormalizeLocale(req.Locale)
 		_, has := st.cur.byLocale[locale]
 		mismatch = !has || req.WordingID != st.cur.wordingID || req.Locale != locale || req.Version != st.cur.version ||
-			req.Hash != st.cur.byLocale[locale] && req.Hash != st.cur.call[locale] || req.Kind != string(st.cur.kind)
+			req.Hash != st.cur.byLocale[locale] && (!st.cur.callable() || req.Hash != st.cur.call[locale]) || req.Kind != string(st.cur.kind)
 	}
 	annex := consentstore4meetingus.Annex{RequestID: req.RequestID, Choice: string(req.Choice), Mismatch: mismatch}
 	if st.cur != nil {

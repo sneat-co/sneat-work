@@ -26,6 +26,9 @@ const (
 	OpConsent        Op = "consent"
 	OpConsentRequest Op = "consent_request"
 	OpConsentAnswer  Op = "consent_answer"
+	// OpConsentMembers: the per-member consent status read (follow-up A6),
+	// per user only.
+	OpConsentMembers Op = "consent_members"
 )
 
 // RateLimiter is the room's request-rate port, in two scopes.
@@ -61,7 +64,8 @@ type RateLimit struct {
 // values are this task's choice, for confirmation). F16b adds, per user,
 // agenda 60/min (a client polls every 5 s: 12/min, with room for refetches)
 // and agenda_adjust 30/min; F24, per user, consent 60/min, consent_request
-// 6/min and consent_answer 30/min. A host-injected RateLimiter that has no limit for
+// 6/min and consent_answer 30/min; follow-up A6, per user, consent_members
+// 12/min. A host-injected RateLimiter that has no limit for
 // these ops refuses them (fail closed).
 var DefaultRateLimits = map[Op]RateLimit{
 	OpEnter:        {PerUser: 10, PerRoom: 120, Window: time.Minute},
@@ -74,6 +78,9 @@ var DefaultRateLimits = map[Op]RateLimit{
 	OpConsent:        {PerUser: 60, Window: time.Minute},
 	OpConsentRequest: {PerUser: 6, Window: time.Minute},
 	OpConsentAnswer:  {PerUser: 30, Window: time.Minute},
+	// follow-up A6: consent_members 12/min (read on a tooltip or profile
+	// open, never polled).
+	OpConsentMembers: {PerUser: 12, Window: time.Minute},
 }
 
 const maxIdleBuckets = 4096 // above this many buckets, full (idle) ones are evicted

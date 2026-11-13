@@ -148,8 +148,9 @@ func TestTopicStartIndependentOfOwnerPresence(t *testing.T) {
 // TestTopicsOnlyPlanRunsAtCumulativeOffsets: with no adjustments a topics-only plan (an optional
 // opening, topics, an optional closing) gives slots exactly at the cumulative planned offsets until
 // the closing anchor C, whatever the evidence: a topic running at C is truncated, one that would get
-// less than MinTurn before C waits and is dropped no_time at C, as are those after it; the closing
-// starts when the queue is empty, at C at the latest.
+// less than min(MinTurn, its planned duration) before C (PR 80 m1) waits and is dropped no_time at
+// C, while a later topic that does fit still runs; the closing starts when the queue is empty, at C at
+// the latest.
 func TestTopicsOnlyPlanRunsAtCumulativeOffsets(t *testing.T) {
 	r := rand.New(rand.NewSource(20261113))
 	for n := 0; n < 3000; n++ {
@@ -188,25 +189,23 @@ func TestTopicsOnlyPlanRunsAtCumulativeOffsets(t *testing.T) {
 		}
 		c := end - closeDur
 		tt, minTurn := 0.0, in.Plan.MinTurn.Seconds()
-		var exp []want
-		stopped := false
+		var exp, dropped []want
 		for _, p := range in.Plan.Slots {
 			if p.Kind == KindClosing {
 				continue
 			}
 			d := p.Duration.Seconds()
 			left := c - tt
-			if stopped || p.Kind == KindTopic && (left <= 0 || left < minTurn) {
-				stopped = true
-				exp = append(exp, want{id: p.ID, start: c, end: c, status: "dropped"})
+			if p.Kind == KindTopic && (left <= 0 || left < min(minTurn, d)) {
+				dropped = append(dropped, want{id: p.ID, start: c, end: c, status: "dropped"})
 				continue
 			}
 			e := min(tt+d, c)
 			exp = append(exp, want{id: p.ID, start: tt, end: e, status: "ran", truncated: tt+d > c})
 			tt = e
 		}
-		if stopped {
-			tt = c
+		if len(dropped) > 0 {
+			exp, tt = append(exp, dropped...), c
 		}
 		if closeDur > 0 {
 			exp = append(exp, want{id: "close", start: tt, end: tt + closeDur, status: "ran"})
@@ -231,6 +230,29 @@ func TestTopicsOnlyPlanRunsAtCumulativeOffsets(t *testing.T) {
 			if s.Kind == KindTopic && !strings.HasPrefix(s.Title, "Item ") {
 				t.Fatalf("title not passed through: %+v", s)
 			}
+		}
+	}
+}
+
+// PR 80 m2 in Check: the master may close an owner's topic only once the
+// owner has been gone for Grace; a reconnect within Grace keeps it theirs.
+func TestCheckMasterDoneNeedsOwnerGoneForGrace(t *testing.T) {
+	base := func(m []Interval, now float64) Result {
+		in := Input{Start: at(0), End: at(1200), Now: at(now),
+			Plan:        Plan{Slots: []PlanSlot{{ID: "open", Kind: KindOpening, Duration: dur(60)}, {ID: "k1", Kind: KindTopic, Duration: dur(300), OwnerID: "M"}}},
+			Connections: map[string][]Interval{"P": {{Start: at(-60)}}, "M": m},
+			Adjustments: []Adjustment{{Seq: 1, Kind: AdjMasterSet, By: "P", At: at(10)}}}
+		return mustCompute(t, in)
+	}
+	left := []Interval{{Start: at(-60), End: atp(100)}}
+	back := []Interval{{Start: at(-60), End: atp(100)}, {Start: at(120)}}
+	for _, c := range []struct {
+		m    []Interval
+		now  float64
+		want Error
+	}{{left, 115, ErrNotSpeaker}, {left, 129, ErrNotSpeaker}, {left, 130, ""}, {left, 140, ""}, {back, 140, ErrNotSpeaker}} {
+		if got := base(c.m, c.now).Check(AdjDone, "P", nil); got != c.want {
+			t.Errorf("now %v reconnect %v: %q, want %q", c.now, len(c.m) == 2, got, c.want)
 		}
 	}
 }

@@ -9,6 +9,9 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
+	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/strongo/logus"
 
 	consent "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/consent4meetingus"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/consentstore4meetingus"
@@ -96,6 +99,11 @@ type DisclosureDTO struct {
 	Hash      string          `json:"hash"`
 	Kind      string          `json:"kind"`
 	Facts     json.RawMessage `json:"facts"`
+	// TextDigest is the product's digest of the wording text in this
+	// locale, when it supplies one (ConsentDisclosure.TextDigests): the hash
+	// covers it, so a client recomputes the hash from this object alone (and,
+	// for a call prompt, the view's occurrence). Omitted when none (A7).
+	TextDigest string `json:"textDigest,omitempty"`
 }
 
 // OccurrenceDTO is the room's call: its id, its revision (it changes on
@@ -123,9 +131,8 @@ type RequestDTO struct {
 // View is one viewer's consent. A view with Reason not_found or
 // consent_unavailable carries nothing else.
 //
-// Design note (do not paint into a corner): a per-member "agreed / not
-// agreed" list for groups whose policy allows it would be a NEW field,
-// filled only under that policy; the fields here stay neutral per viewer.
+// The per-member "agreed / not agreed" list is a separate, policy-gated read
+// (Members, follow-up A6); the fields here stay neutral per viewer.
 type View struct {
 	Reason     string         `json:"reason,omitempty"`
 	Disclosure *DisclosureDTO `json:"disclosure"`
@@ -133,6 +140,13 @@ type View struct {
 	Occurrence *OccurrenceDTO `json:"occurrence"`
 	Request    *RequestDTO    `json:"request"`
 	Mine       Mine           `json:"mine"`
+	// MineHeld: a refusal or withdrawal the viewer made in another meeting
+	// could not be stored, and its series cannot be determined (the meeting
+	// is gone or unreadable); it blocks this meeting (Mine shows it). The UI
+	// asks the viewer to confirm their choice here: their next answer here
+	// stores it as a series withdrawal first (follow-up A3). Omitted when
+	// false, so earlier views keep their bytes.
+	MineHeld bool `json:"mineHeld,omitempty"`
 	// BasedOnSeq is the viewer's consent state this view was computed from
 	// (their stream head plus the reductions the room holds for them); a
 	// yes must echo it (a withdrawal it did not see always wins).
@@ -167,7 +181,7 @@ func wire(t time.Time) string { return t.UTC().Format(wireTime) }
 // dto is the current disclosure in locale (call: of a call prompt).
 func (cur *current) dto(locale string, call bool) *DisclosureDTO {
 	return &DisclosureDTO{WordingID: cur.wordingID, Locale: locale, Version: cur.version, Hash: cur.disclosure(locale, call).Hash,
-		Kind: string(cur.kind), Facts: json.RawMessage(cur.facts)}
+		Kind: string(cur.kind), Facts: json.RawMessage(cur.facts), TextDigest: cur.digests[locale]}
 }
 
 // locale picks the viewer's locale: the requested one (normalised) when the
@@ -264,8 +278,11 @@ func (s *Service) view(ctx context.Context, tx dal.ReadTransaction, loc room4mee
 	locale, supported := cur.locale(asked)
 	occ := st.occurrence()
 	ask := st.reqs.open(occ, now)
+	if ask != nil && ask.Scope == ScopeCall && !cur.callable() {
+		ask = nil // no call prompt without the call's revision (A5)
+	}
 	v := View{Locales: cur.locales, Occurrence: &OccurrenceDTO{ID: occ.ID, Revision: occ.Revision, Start: occ.startString()}, Mine: mine(st, cur, ask != nil, now),
-		BasedOnSeq: basedOn(st), Recording: RecordingOff, CanRequest: st.rights.CanRequest, CanControlRecording: st.rights.CanControl}
+		MineHeld: st.hold.held(st.series, loc.MeetingID), BasedOnSeq: basedOn(st), Recording: RecordingOff, CanRequest: st.rights.CanRequest, CanControlRecording: st.rights.CanControl}
 	if supported {
 		v.Disclosure = cur.dto(locale, false)
 	} else {
@@ -285,7 +302,7 @@ func (s *Service) view(ctx context.Context, tx dal.ReadTransaction, loc room4mee
 		if err != nil {
 			return View{}, err
 		}
-		if !ok || unsafe {
+		if !ok || unsafe || st.sched.Cancelled { // MayRecordNow's answer: a cancelled meeting never records
 			v.Recording = RecordingWaiting
 		}
 	}
@@ -329,14 +346,22 @@ func (s *Service) fresh(ctx context.Context, loc room4meetingus.Location, userID
 	}
 	now := s.room.Now()
 	var v View
-	err := ro(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
-		st, err := s.read(ctx, tx, consentstore4meetingus.OnRead(tx), b, loc, userID, now)
-		if err != nil {
+	var unresolved bool
+	read := func() error {
+		return ro(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+			st, err := s.read(ctx, tx, consentstore4meetingus.OnRead(tx), b, loc, userID, now)
+			if err != nil {
+				return err
+			}
+			unresolved = st.hold.unresolved(loc.MeetingID)
+			v, err = s.view(ctx, tx, loc, st, locale, now)
 			return err
-		}
-		v, err = s.view(ctx, tx, loc, st, locale, now)
-		return err
-	})
+		})
+	}
+	err := read()
+	if err == nil && unresolved && s.repair(ctx, b, loc, userID) {
+		err = read() // the view of the repaired hold
+	}
 	switch {
 	case errors.Is(err, errNotMember):
 		return reasonView(string(c.ReasonNotFound)), nil
@@ -344,4 +369,34 @@ func (s *Service) fresh(ctx context.Context, loc room4meetingus.Location, userID
 		return View{}, unavailable(err)
 	}
 	return v, nil
+}
+
+// repair resolves the viewer's entries of unknown scope of other meetings
+// (resolveUnknown) in a read-write transaction of its own, the one write a
+// read can make, only when the view found such an entry (follow-up A3: the
+// person's next read in any meeting of the space repairs them). It reports
+// whether the hold changed; a failure changes nothing (the entries keep
+// blocking) and is logged without the person.
+func (s *Service) repair(ctx context.Context, b room4meetingus.ProductBinding, loc room4meetingus.Location, userID string) bool {
+	changed := false
+	err := facade.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		var h HoldRecord
+		rec := record.NewRecordWithData(HoldKey(loc, userID), &h)
+		if err := tx.GetMulti(ctx, []record.Record{rec}); err != nil {
+			return err
+		}
+		if !rec.Exists() || !h.of(loc, userID) {
+			return nil
+		}
+		h, changed = s.resolveUnknown(ctx, tx, b, loc, h)
+		if !changed {
+			return nil
+		}
+		return tx.SetMulti(ctx, []record.Record{record.NewRecordWithData(rec.Key(), &h)})
+	})
+	if err != nil {
+		logus.Errorf(ctx, "roomconsent4meetingus: hold repair failed: %s", redact(err, userID))
+		return false
+	}
+	return changed
 }

@@ -63,3 +63,16 @@ func TestConsentFakes(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRosterFake(t *testing.T) {
+	r := NewRoster(c.SessionMember{ContactID: "c1", UserID: "u1", Kind: c.KindMember})
+	got, err := r.SessionRoster(context.Background(), nil, c.Subject{})
+	if err != nil || len(got) != 1 || got[0].UserID != "u1" || r.Calls() != 1 {
+		t.Fatal(got, err)
+	}
+	got[0].UserID = "changed"
+	r.Set(nil, errors.New("down"))
+	if got, err := r.SessionRoster(context.Background(), nil, c.Subject{}); err == nil || len(got) != 0 || r.Calls() != 2 {
+		t.Fatal(got, err)
+	}
+}

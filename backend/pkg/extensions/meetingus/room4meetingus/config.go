@@ -81,6 +81,15 @@ type ProductBinding struct {
 	// Recording is who may ask for and control recording (F24). Optional:
 	// without it nobody may (fail closed).
 	Recording c.RecordingPolicy
+	// ConsentMemberStatusVisible is the product's policy that members of a
+	// session may see, behind a tooltip or on a member profile, who has
+	// agreed to recording this call (room_consent_members, follow-up A6).
+	// Default false: the endpoint answers not_found for the product. It
+	// needs Disclosure and Roster.
+	ConsentMemberStatusVisible bool
+	// Roster is the session's expected members and mentor for that list
+	// (required when ConsentMemberStatusVisible, unused otherwise).
+	Roster c.SessionRosterSource
 }
 
 // IntentFailure describes an entry whose intent could not be written.
@@ -277,7 +286,7 @@ func (cf *config) validate() error {
 		within(cf.confirm, max(5*time.Second, cf.readback), 5*time.Minute) && within(cf.settle, time.Second, time.Minute) && cf.limiter != nil
 	for id, b := range cf.products {
 		ok = ok && productPattern.MatchString(string(id)) && b.Authority != nil && b.Schedule != nil && b.Meetings != nil &&
-			b.Meetings.ExtensionID() == id
+			b.Meetings.ExtensionID() == id && (!b.ConsentMemberStatusVisible || b.Disclosure != nil && b.Roster != nil)
 	}
 	if !ok {
 		return ErrInvalidConfig

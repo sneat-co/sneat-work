@@ -209,3 +209,25 @@ func TestPlanReadOnlyForAdmittedRequesters(t *testing.T) {
 		t.Fatalf("%+v", pin)
 	}
 }
+
+// B1: a plan without items keeps its encoding and its hash byte for byte
+// (pinned: computed before AgendaPlan.Items existed); items change both.
+func TestPlanHashWithoutItemsUnchanged(t *testing.T) {
+	const want = `{"MeetingID":"sess1","StartsAt":"2027-01-15T09:00:00Z","EndsAt":"2027-01-15T09:20:00Z","Extension":0,"Opening":60000000000,` +
+		`"Closing":120000000000,"TurnDuration":240000000000,"LateTurnDuration":0,"MinTurn":0,"MaxPause":0,"Roster":["c-u1","c-u2"],` +
+		`"SpeakingOrder":null,"MasterEligible":null,"Voters":[]}`
+	const hash = "966b71601138a652135473e2eebe72096b631032db4b064562f6a29e8bca2abd"
+	p := pinPlan()
+	if string(encodePlan(p)) != want || PlanHash(p) != hash {
+		t.Fatalf("%s %s", encodePlan(p), PlanHash(p))
+	}
+	p.Items = []c.AgendaItem{}
+	if PlanHash(p) != hash {
+		t.Fatal("an empty item list is no items")
+	}
+	p.Items = []c.AgendaItem{{ID: "budget", Title: "Budget", OwnerID: "c-u1", Duration: time.Minute}}
+	got, err := PinPlan(p, tStart).Plan()
+	if PlanHash(p) == hash || err != nil || len(got.Items) != 1 || got.Items[0] != p.Items[0] {
+		t.Fatal("items are part of the plan", got, err)
+	}
+}

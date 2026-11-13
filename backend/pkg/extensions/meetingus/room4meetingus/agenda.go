@@ -52,6 +52,18 @@ func (s *Service) HasAgenda() bool {
 	return false
 }
 
+// HasConsentMembers reports whether some product binding shows the
+// per-member consent status (ConsentMemberStatusVisible; meetingus.ModuleWithRoom
+// mounts room_consent_members only then).
+func (s *Service) HasConsentMembers() bool {
+	for _, b := range s.cf.products {
+		if b.ConsentMemberStatusVisible {
+			return true
+		}
+	}
+	return false
+}
+
 // HasConsent reports whether some product binding has a disclosure source
 // (meetingus.ModuleWithRoom mounts the consent endpoints only then).
 func (s *Service) HasConsent() bool {
