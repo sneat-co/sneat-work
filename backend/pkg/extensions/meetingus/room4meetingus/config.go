@@ -29,6 +29,14 @@ const (
 	// readbacks at least this far apart that both leave the slot out
 	// (ruling R2-M1).
 	DefaultConfirmInterval = 20 * time.Second
+	// PresenceDepartureLag is how long the provider's presence may still list
+	// a connection after it ended. Measured against real Daily on
+	// 2026-11-13: a departure (exit, tab closed, offline) stayed listed for
+	// 28.8-33.6 s, while a join showed within 0.4-0.8 s. Presence is
+	// therefore conservative: a connection it leaves out is gone, but one it
+	// shows may have ended up to this long ago. No rule may read "shown" as
+	// "still connected" within this lag (ban confirmation, device slots).
+	PresenceDepartureLag = 35 * time.Second
 	// MaxGateEntries caps participants + open admissions + live credentials +
 	// connections of one epoch gate. At the largest field sizes an entry is
 	// under 700 B, so the gate stays far below the 1 MiB document limit; at the

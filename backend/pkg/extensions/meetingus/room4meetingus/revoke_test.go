@@ -79,10 +79,11 @@ func TestRevokeBeforeTheSession(t *testing.T) {
 	e.mustAdmit("u3", 3)
 }
 
-// pg-room-departed-during-session: M (u1) departed the group at 19:10 but
-// keeps the session (the product keeps allowing them until the end); X (u2)
-// is revoked for misconduct at 19:06: disconnected through the provider and
-// refused. At 19:21 the product refuses M (ended): the room refuses too.
+// pg-room-departed-during-session: M (u1) departs the group at 19:10. A
+// departure is not a revocation (D-310): the product's entry authority
+// answers M's NEW entries, and M is never banned or ejected: still
+// connected until they leave. X (u2) is removed by an admin for misconduct
+// at 19:06: banned, disconnected and refused.
 func TestRoomDepartedDuringSession(t *testing.T) {
 	e, sess, _ := twoConnected(t)
 	room := e.gate(1).RoomName
@@ -102,12 +103,16 @@ func TestRoomDepartedDuringSession(t *testing.T) {
 	if _, err := e.fake.Join(room, fresh.Credential.Reveal()); !errors.Is(err, dailyfake.ErrBanned) {
 		t.Fatal("the old token rejoined", err)
 	}
-	// a readback after the ban confirms it; X's credentials retire
-	e.clk.Add(DefaultReadbackInterval)
-	if r := e.tick(); r.Ejected != 1 {
-		t.Fatalf("%+v", r)
+	// a readback that leaves X out confirms it once X's fresh token can no
+	// longer be used to join; X's credentials retire
+	for range 20 {
+		if e.ejection("u2").ConfirmedAt != nil {
+			break
+		}
+		e.clk.Add(DefaultReadbackInterval)
+		e.tick()
 	}
-	if ej := e.ejection("u2"); ej.ConfirmedAt == nil {
+	if ej := e.ejection("u2"); ej.ConfirmedAt == nil || ej.ConfirmedAt.Before(e.gate(1).usableUntil("u2")) {
 		t.Fatalf("%+v", ej)
 	}
 	if cr, ok := e.logged("u2", 9); !ok || cr.RetiredBy != retiredRevoked {
@@ -116,23 +121,34 @@ func TestRoomDepartedDuringSession(t *testing.T) {
 	if g := e.gate(1); eventTypes(g) != "opened:,revoked:revoked_misconduct" {
 		t.Fatal(eventTypes(g))
 	}
-	// M is never disconnected and gets a token at 19:12
-	e.clk.Set(tStart.Add(12 * time.Minute))
-	e.leave(sess[0])
-	e.join(e.mustAdmit("u1", 4))
-	// at 19:21 the product refuses M (the scheduled end passed)
-	e.clk.Set(tStart.Add(21 * time.Minute))
+	// 19:10: M departs the group. The product does not revoke; its entry
+	// authority refuses M's new entries from now on.
+	e.clk.Set(tStart.Add(10 * time.Minute))
 	e.auth.Decide(func(q c.EntryQuery) (c.EntryDecision, error) {
 		if q.UserID == "u1" {
-			return c.EntryDecision{Reason: c.ReasonEnded}, nil
+			return c.EntryDecision{Reason: c.ReasonNotFound}, nil
 		}
 		return allow(q.UserID, q.At), nil
 	})
-	if res := e.enter("u1", 5); res.Reason != c.ReasonEnded {
-		t.Fatalf("%+v", res)
+	bans := e.tr.bans.Load()
+	if res := e.enter("u1", 4); res.Reason != c.ReasonNotFound || res.Credential.Reveal() != "" {
+		t.Fatalf("a departed member's new entry: %+v", res)
+	}
+	// still connected through the rest of the session: no ban, no ejection
+	for at := 11 * time.Minute; at <= 19*time.Minute; at += time.Minute {
+		e.clk.Set(tStart.Add(at))
+		e.tick()
+	}
+	if e.present(room) != 1 || e.tr.bans.Load() != bans || func() bool { g := e.gate(1); return g.ejectionOf("u1") >= 0 }() {
+		t.Fatal("a departed member was put out", e.present(room), e.tr.bans.Load())
+	}
+	e.leave(sess[0]) // M leaves when they choose
+	// a funding refusal or a departure cannot be sent as a revocation
+	if err := e.svc.Revoke(e.ctx, revocationOf("u1", c.ReasonSuspendedForFunding)); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatal(err)
 	}
 	// a second revocation keeps the first
-	e.revoke("u2", c.ReasonSuspendedForFunding)
+	e.revoke("u2", "")
 	var rv RevocationRecord
 	if !e.get(RevocationKey(loc, "u2"), &rv) || rv.Reason != c.ReasonRevokedMisconduct || !rv.RevokedAt.Equal(tStart.Add(6*time.Minute)) {
 		t.Fatal(rv)
@@ -176,15 +192,29 @@ func TestRevokeBanFailuresAreRetried(t *testing.T) {
 	}
 }
 
-// A provider that reports a ban it did not apply: the readback after it
-// still shows the person, so the room bans again after a backoff.
+// A provider that reports a ban it did not apply: presence lags departures
+// (PresenceDepartureLag), so a readback that still shows the person soon
+// after the ban proves nothing; one PresenceDepartureLag after it does, and
+// the room bans again after a backoff (never in a hot loop).
 func TestRevokeStillConnectedIsBannedAgain(t *testing.T) {
 	e, _, _ := twoConnected(t)
 	e.clk.Set(tStart.Add(6 * time.Minute))
+	banned := e.clk.Now()
 	e.tr.banNoop.Store(true)
 	e.revoke("u2", c.ReasonRevokedMisconduct)
 	e.clk.Add(DefaultReadbackInterval)
+	bans := e.tr.bans.Load()
 	e.tick()
+	if ej := e.ejection("u2"); ej.BannedAt == nil || !ej.NextAt.Equal(banned.Add(PresenceDepartureLag)) || e.tr.bans.Load() != bans {
+		t.Fatalf("still shown within the lag is not a failed ban: %+v", ej)
+	}
+	for e.clk.Now().Before(banned.Add(PresenceDepartureLag)) { // nothing happens within the lag
+		e.clk.Add(time.Second)
+		e.tick()
+	}
+	if e.tr.bans.Load() != bans {
+		t.Fatal("re-banned within the presence lag")
+	}
 	ej := e.ejection("u2")
 	if ej.BannedAt != nil || ej.ConfirmedAt != nil || !ej.NextAt.Equal(e.clk.Now().Add(5*time.Second)) {
 		t.Fatalf("%+v", ej)
@@ -199,15 +229,85 @@ func TestRevokeStillConnectedIsBannedAgain(t *testing.T) {
 	}
 }
 
-// A ban the provider answers "no such room" for counts as done: nobody can
-// join a room the provider does not have.
-func TestRevokeRoomGoneAtProvider(t *testing.T) {
+// A ban answered 404 (Daily: no call in progress; nothing is recorded, the
+// banned user could join afterwards) is neither done nor a failure: the
+// person is watched. A readback that leaves them out once their credentials
+// are unusable confirms it; one that shows them bans them.
+func TestRevokeBanFindsNoCall(t *testing.T) {
 	e, _, _ := twoConnected(t)
 	e.clk.Set(tStart.Add(6 * time.Minute))
 	e.tr.banErr.Store(p.NewError(p.KindNotFound, "ban", 404))
 	e.revoke("u2", c.ReasonRevokedMisconduct)
-	if ej := e.ejection("u2"); ej.BannedAt == nil {
+	ej := e.ejection("u2")
+	if ej.BannedAt != nil || ej.IdleAt == nil || ej.ConfirmedAt != nil || !ej.NextAt.Equal(e.clk.Now().Add(DefaultReadbackInterval)) {
 		t.Fatalf("%+v", ej)
+	}
+	// still connected (the 404 was wrong about the call): banned at once
+	e.clk.Set(ej.NextAt)
+	clearErr(&e.tr.banErr)
+	if r := e.tick(); r.Failures != 0 || e.ejection("u2").IdleAt != nil || e.ejection("u2").BannedAt != nil {
+		t.Fatalf("%+v %+v", r, e.ejection("u2"))
+	}
+	bans := e.tr.bans.Load()
+	e.clk.Add(DefaultReadbackInterval)
+	e.tick()
+	if e.tr.bans.Load() != bans+1 || e.ejection("u2").BannedAt == nil {
+		t.Fatalf("%+v", e.ejection("u2"))
+	}
+	e.clk.Add(DefaultReadbackInterval)
+	if r := e.tick(); r.Ejected != 1 {
+		t.Fatalf("%+v %+v", r, e.ejection("u2"))
+	}
+	// gone, and their credentials unusable: confirmed without a ban
+	e2, sess, _ := twoConnected(t)
+	e2.clk.Set(tStart.Add(6 * time.Minute))
+	e2.leave(sess[1])
+	e2.tr.banErr.Store(p.NewError(p.KindNotFound, "ban", 404))
+	e2.revoke("u2", c.ReasonRevokedMisconduct)
+	e2.clk.Add(DefaultReadbackInterval)
+	if r := e2.tick(); r.Ejected != 1 {
+		t.Fatalf("%+v %+v", r, e2.ejection("u2"))
+	}
+	// and refused at entry: the room never relied on the provider's ban
+	if res := e2.enter("u2", 7); res.Reason != c.ReasonRevokedMisconduct {
+		t.Fatalf("%+v", res)
+	}
+}
+
+// The ejection steps that need a synthetic readback: a confirmation due
+// with no readback is re-dated (throttle wait, or backoff on a failure),
+// never left due "now"; a readback older than the ban decides nothing; a
+// confirmed ejection whose alias a later readback shows is reopened.
+func TestApplyEjectionReadbacks(t *testing.T) {
+	s := newEnv(t).svc
+	now := tStart.Add(time.Hour)
+	banned := now.Add(-10 * time.Second)
+	alias := "PjKDKBiF3t8bY3gS8NUKzzYXxP8OZ7fN"
+	a, _ := p.ParseAlias(alias)
+	shown := &presenceSnapshot{At: now, Present: []p.PresentParticipant{{UserID: p.UserID(a, 1)}}}
+	run := func(ej EjectionEntry, w providerWork) EjectionEntry {
+		w.probed = true
+		g := &GateRecord{Ejections: []EjectionEntry{ej}}
+		n := 0
+		s.applyEjection(g, &g.Ejections[0], w, now, &n)
+		return g.Ejections[0]
+	}
+	due := EjectionEntry{UserID: "u1", Alias: alias, BannedAt: &banned, NextAt: now}
+	if ej := run(due, providerWork{throttled: 3 * time.Second}); !ej.NextAt.Equal(now.Add(3*time.Second)) || ej.Attempts != 0 {
+		t.Fatalf("throttled: %+v", ej)
+	}
+	if ej := run(due, providerWork{failed: true}); !ej.NextAt.Equal(now.Add(5*time.Second)) || ej.Attempts != 1 {
+		t.Fatalf("failed: %+v", ej)
+	}
+	if ej := run(due, providerWork{snap: &presenceSnapshot{At: banned}}); !ej.NextAt.Equal(now.Add(DefaultReadbackInterval)) || ej.ConfirmedAt != nil {
+		t.Fatalf("stale readback: %+v", ej)
+	}
+	confirmed := EjectionEntry{UserID: "u1", Alias: alias, ConfirmedAt: &banned, NextAt: banned}
+	if ej := run(confirmed, providerWork{snap: shown}); ej.ConfirmedAt != nil || !ej.NextAt.Equal(now) {
+		t.Fatalf("reopen: %+v", ej)
+	}
+	if ej := run(confirmed, providerWork{snap: &presenceSnapshot{At: now}}); ej.ConfirmedAt == nil {
+		t.Fatalf("left out: %+v", ej)
 	}
 }
 

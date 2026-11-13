@@ -49,13 +49,15 @@ func TestPeerOrMentorRights(t *testing.T) {
 
 func TestRevocationReason(t *testing.T) {
 	for r, want := range map[Reason]Reason{"": ReasonNotFound, ReasonRevokedMisconduct: ReasonRevokedMisconduct,
-		ReasonSuspendedForFunding: ReasonSuspendedForFunding, ReasonNotFound: ReasonNotFound} {
+		ReasonNotFound: ReasonNotFound} {
 		if got, ok := RevocationReason(r); !ok || got != want {
 			t.Fatal(r, got, ok)
 		}
 	}
-	for _, r := range []Reason{ReasonOpensLater, ReasonEnded, ReasonMoved, ReasonCancelled, ReasonAuthorityUnavailable,
-		ReasonTooManyDevices, "unknown"} {
+	// departure, a removal vote and a funding refusal are the entry
+	// authority's answers, never revocations (D-310)
+	for _, r := range []Reason{ReasonSuspendedForFunding, ReasonNotBooked, ReasonAcceptanceRequired, ReasonOpensLater, ReasonEnded,
+		ReasonMoved, ReasonCancelled, ReasonAuthorityUnavailable, ReasonTooManyDevices, "unknown"} {
 		if _, ok := RevocationReason(r); ok {
 			t.Fatal(r)
 		}

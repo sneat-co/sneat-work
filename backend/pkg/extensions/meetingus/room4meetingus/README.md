@@ -20,15 +20,20 @@ by `meetingus.ModuleWithRoom(...)`; `meetingus.Module()` is unchanged.
 | `ext/meetingus/entryAttempts/{userID~requestID}` | `AttemptRecord`: the intent, written first, with the room it names (product, space, meeting) as data |
 | `ext/meetingus/roomLocators/{digest(account,mode,room)}` | `LocatorRecord`: provider room name back to room and epoch |
 | `ext/meetingus/roomSweeps/{digest(product,space,meeting,epoch)}` | `SweepRecord`: the lifecycle work queue, one per epoch with work due (F11) |
+| `ext/meetingus/roomSweepsParked/{same id}` | `SweepRecord` with `parkedAt`: a queue row Tick gave up on (invalid, unbound, or `MaxSweepAttempts` failed sweeps) |
 
 The canonical `Meeting` (`spaces/{s}/ext/{product}/meetings/{meetingID}`) is
 created through the product's factory when absent, with the session roster's
 contact ids (`*` plus `{space}_{contactID}` per roster entry).
 
-`ext/meetingus/entryAttempts` is a new root path; it needs a client-deny rule
-in the Firestore rules (the deny-rules task, sneat-firebase).
-`ext/meetingus/roomSweeps` sits under the same `ext/meetingus/**` parent and
-needs the same rule.
+The root paths `ext/meetingus/entryAttempts`, `ext/meetingus/roomSweeps` and
+`ext/meetingus/roomSweepsParked` are client-denied by the deployed rules
+(sneat-firebase `firebase/firestore.rules:276-278`,
+`/ext/{extension}/{collection}/{document=**}` with `meetingus` in the deny
+list), and `spaces/{s}/ext/meetingus/rooms/{id}/revocations/**` by the
+`module != "meetingus"` rule (`:168-178`); both verified by the PR 83
+review on origin/main. The rules TEST (`firebase/tests/meetingus-private-paths.test.mjs`)
+does not exercise these paths yet (sneat-firebase follow-up).
 
 ## Enter
 
@@ -451,7 +456,7 @@ a voter list) used to rewrite the past: final slots changed and
 
 ## Lifecycle (F11; rulings 2026-11-13, pending founder confirmation)
 
-The lifecycle runs only when called: the host calls `Service.Tick(ctx, now)`
+The lifecycle runs only when called: the host calls `Service.Tick(ctx)`
 (no timers, no goroutines), and every entry and status call evaluates it
 lazily. Gate states: `open` -> `closing` -> `closed`; the close reasons are
 `ended`, `emptied`, `cancelled`, `moved`, `provider_failed`. Every transition
@@ -463,18 +468,34 @@ reason and the instant).
   session nobody enters makes zero provider calls and stores no room
   (`pg-empty-session-no-room`).
 - **Work queue.** Each open or closing epoch has a `SweepRecord` whose `due`
-  string (`UTC instant ~ id`) orders the queue. `Tick` sweeps up to
-  `TickBatch` (50) epochs due at `now` and returns counts, `More` (a full
-  batch) and `NextDueAt` (the earliest remaining due instant, zero when
-  nothing is queued). The host should call `Tick` again at `NextDueAt`, at
-  once when `More`, and at least every minute. An open epoch is due at least
+  string (`UTC instant ~ id`) orders the queue. `Tick` sweeps, by the room
+  clock, up to `TickBatch` (50) epochs that are due, within `TickBudget`
+  (20 s; no sweep starts after it), and returns counts, `More` (work is
+  already due again) and `NextDueAt` (the earliest remaining due instant,
+  zero when nothing is queued). The host should call `Tick` again at
+  `NextDueAt`, at once when `More`, and at least every minute.
+  **Fairness (review M1):** a row that cannot be swept never blocks the
+  queue. An invalid row, or one for a product this service has no binding
+  for, is parked at once (moved to `ext/meetingus/roomSweepsParked/{id}`,
+  ERROR log). A sweep that fails re-dates its row with backoff
+  (`SweepRecord.Attempts`, 5 s doubling, 5 min cap) and after
+  `MaxSweepAttempts` (8) parks it. Failed sweeps have their own allowance
+  per Tick (another 50), so they cannot take a real room's place. A swept
+  row is never due again at once (at least `ReadbackInterval` later for an
+  open epoch, a second for a closing one), so `NextDueAt` is never in the
+  past while `More` is false. `Service.ParkedSweeps(ctx)` counts the dead
+  letters for monitoring: any is an operational problem. An open epoch is due at least
   every `SweepInterval` (default 1 min, `WithSweepInterval`, 5 s..10 min), at
   `EndsAt`, at `ClosesAt`, when a credential becomes retirable, and during
   the extension every `max(ReadbackInterval, ConfirmInterval/2)`. A queue row
   whose gate is gone is dropped.
 - **Extension (`pg-extension-*`).** From `EndsAt` to `ClosesAt` only a
   participant of the epoch (someone who entered it) may enter, and only while
-  a presence snapshot shows another alias in the room. A throttled snapshot is
+  a presence snapshot shows another alias in the room (a revoked person never
+  counts). Presence lags departures by up to `PresenceDepartureLag` (below),
+  so "someone else is here" can stay true for about 30 s after the last
+  other person left: accepted (that window admits a reconnect, never a new
+  person). A throttled snapshot is
   `checking_devices` (retry later), a failed one `presence_unavailable`; a
   never-entered person or an empty room is `ended`. **Ruling:** the spec says
   "reconnect while another participant remains"; "participant" is read as
@@ -532,9 +553,30 @@ reason and the instant).
   or `ScheduleChanged(ctx, subject)` after the commit (sweeps at once).
   Without either, the change is found by the next sweep (at most
   `SweepInterval` later) or by the next entry.
-- **Revocation (C3, item 3).** The product reports that a person lost the
-  right to be in the session (left or removed from the group, a funding
-  refusal, misconduct) through `RoomLifecycle.RevokeInTx(ctx, tx,
+- **Presence is conservative (Daily, measured 2026-11-13).** A join shows in
+  presence within 0.4-0.8 s; a departure (exit, tab closed, offline) stays
+  listed for 28.8-33.6 s, and one user id can be listed up to 3 times
+  (rejoins, displacement). `PresenceDepartureLag` (35 s) is that bound. So a
+  readback that leaves a person out proves they are gone; one that shows
+  them proves nothing for 35 s. No rule reads presence as a live count.
+- **Credentials and the close (Daily, measured 2026-11-13).** A token's
+  `exp` is checked only at join: a production token (no
+  `eject_at_token_exp`) stays in the call past its `exp` (seen at +90 s);
+  an expired token is refused at join; a token can be reused in a second
+  tab before `exp`, which displaces the first (`enforce_unique_user_ids`).
+  So "no credential is usable after the close" holds because the close
+  DELETES the provider room (every connection gets `no-room`, and no token
+  can join a deleted room), not because tokens expire. The decision
+  horizon (`validUntil`) bounds when a token can be *used to join*, not how
+  long a joined call lasts. Setting `eject_at_token_exp` would cut calls at
+  token expiry (every 60 s token): not done; a question for the owner.
+- **Revocation (C3, item 3) is an admin misconduct removal only (spec
+  D-310; ruling 2026-11-13, pending owner confirmation).** Departure from
+  the group, a removal vote and a funding refusal are NOT revocations: they
+  are the `EntryAuthority`'s answer for NEW entries, and a member who
+  departs during a session is not ejected: they stay connected until they
+  leave (`pg-room-departed-during-session`). The product reports a
+  misconduct removal through `RoomLifecycle.RevokeInTx(ctx, tx,
   c.Revocation{Product, SpaceID, MeetingID, UserID, Reason})` inside its
   mutation (BEFORE its writes: it reads the room and the revocation), or
   `Revoke(ctx, r)` after its commit (which also sweeps the room at once,
@@ -546,10 +588,10 @@ reason and the instant).
     path: tx1, tx2 and tx3 of an entry (a token minted before the revocation
     is never revealed), entry status and `State` (the same answer as an
     authority refusal with that reason; `not_found` gives exactly the
-    non-member answer). Allowed: a product policy reason other than the
-    timing ones (`opens_later`, `ended`, `moved`, `cancelled`); empty is
-    `not_found`; anything else is `ErrInvalidRequest`. A stored reason no
-    product may give answers `not_found`. A second revocation keeps the
+    non-member answer). Allowed: `revoked_misconduct`, or empty /
+    `not_found` (the room does not say why); anything else (for example
+    `suspended_for_funding`) is `ErrInvalidRequest`. A stored reason outside
+    that set answers `not_found` (still refused). A second revocation keeps the
     first. **Ruling:** a revocation is permanent for the meeting (all
     epochs); there is no reinstatement in this package.
   - **Ejection.** Every sweep of an open epoch reads the revocations of its
@@ -557,10 +599,20 @@ reason and the instant).
     participant gets an `EjectionEntry` and a `revoked` event; the sweep's
     provider step bans the alias (`BanAlias`: every device slot, which also
     disconnects it). A ban that fails backs off (5 s doubling, 5 min cap)
-    and is retried by Tick; "no such room" counts as banned. A readback
-    taken after the ban that no longer shows the alias confirms the ejection
-    and retires the person's credentials (`revoked`); one that still shows
-    them bans again after a backoff. An epoch that never had a provider room
+    and is retried by Tick. A ban answered 404 means no call is in progress
+    (Daily records nothing then: the banned user joined normally
+    afterwards), so it is neither done nor a failure: the person is watched
+    (`IdleAt`) and banned as soon as a readback shows them. The provider's
+    ban is never relied on: every entry refuses a revoked person. A
+    readback taken after the ban (or the 404) that leaves the alias out
+    confirms the ejection once no credential of theirs can still be used to
+    join (expiry + skew), and retires their credentials (`revoked`). A
+    readback that still shows them within `PresenceDepartureLag` of the ban
+    proves nothing (presence lags); one after it bans again after a
+    backoff. A confirmation due when the readback is throttled or failed is
+    re-dated to the throttle wait or a backoff, never "now" (review M2). A
+    confirmed ejection whose alias a later readback shows again is reopened
+    and banned again. An epoch that never had a provider room
     confirms at once with no provider call. A close confirms every pending
     ejection (the room is deleted). A revoked person who never entered the
     epoch needs no ejection.
@@ -595,16 +647,18 @@ reason and the instant).
 | Who | Calls | Contract |
 |---|---|---|
 | Host (sneat-go) | `meetingus.NewRoomModule(opts...)` | Additive: `.Config` is exactly `ModuleWithRoom(opts...)`; `.Room` is the `*room4meetingus.Service` |
-| Host | `Room.Tick(ctx, now) (TickResult, error)` | Sweeps up to 50 due epochs; call again at `NextDueAt`, at once while `More`, and at least every minute (cron or delayed task; the test clock calls it after travelling) |
+| Host | `Room.Tick(ctx) (TickResult, error)` | Sweeps up to 50 due epochs by the room clock (within 20 s); call again at `NextDueAt`, at once while `More`, and at least every minute (cron or delayed task; the test clock calls it after travelling) |
+| Host | `Room.ParkedSweeps(ctx) (int, error)` | Alert when non-zero: queue rows Tick gave up on (`TickResult.Parked` counts this Tick's) |
 | Host | `Room.SweepRoom(ctx, loc) (SweepOutcome, error)` | One room now (optional) |
 | Host | give `Room` to the product as `contract4meetingus.RoomLifecycle` | |
 | Product (CommittedMe) | `RoomLifecycle.ScheduleChangedInTx(ctx, tx, c.Subject)` / `ScheduleChanged(ctx, c.Subject)` | In (before its writes) or after the move or cancel mutation |
-| Product | `RoomLifecycle.RevokeInTx(ctx, tx, c.Revocation)` / `Revoke(ctx, c.Revocation)` | In (before its writes) or after the membership-loss, removal, funding-refusal or misconduct mutation |
-| Product | `EntryAuthority` refuses `ended` after the scheduled end for a member who departed during the session | `pg-room-departed-during-session`: the room admits whoever the authority allows |
-| Rules (sneat-firebase) | client-deny for `ext/meetingus/roomSweeps/**` and `spaces/{s}/ext/meetingus/rooms/{id}/revocations/**` | The first needs the same root rule as `entryAttempts` (`ext/meetingus/**`); the second falls under the `spaces/{s}/ext/meetingus/**` deny. Not verified against the deployed rules here |
+| Product | `RoomLifecycle.RevokeInTx(ctx, tx, c.Revocation)` / `Revoke(ctx, c.Revocation)` | ONLY for an admin misconduct removal (D-310), with `Reason: revoked_misconduct` (or empty / `not_found` to not say why); in (before its writes) or after that mutation |
+| Product | `EntryAuthority` refuses the person's NEW entries from the moment they departed, were voted out or were refused funding | Never a revocation; the room never ejects them (`pg-room-departed-during-session`) |
+| Rules (sneat-firebase) | client-deny for `ext/meetingus/roomSweeps/**`, `ext/meetingus/roomSweepsParked/**` and `spaces/{s}/ext/meetingus/rooms/{id}/revocations/**` | Denied by the deployed rules (`firestore.rules:276-278` and `:168-178`); the rules test should name these paths (follow-up in sneat-firebase) |
 
 `TickResult`: `swept`, `transitions`, `closed`, `ejected`, `retired`,
-`failures`, `nextDueAt` (zero: nothing queued), `more`.
+`failures`, `deferred` (failed sweeps re-dated), `parked`, `nextDueAt`
+(zero: nothing queued), `more`.
 
 `room_state` additions (all `omitempty`, earlier fields unchanged; golden
 `api4meetingus/testdata/room-state-lifecycle-wire.json`):

@@ -267,7 +267,15 @@ type providerWork struct {
 	// it confirms them.
 	bannedAt  time.Time
 	banned    []string          // open: user ids whose alias ban was confirmed by the provider
+	idle      []string          // open: user ids whose ban found no call in progress (nothing recorded)
 	banFailed map[string]string // open: user id -> the kind of the failed ban
+	// probed: the open provider step ran (bans and a readback attempt); the
+	// first transaction of a sweep has no provider step and decides nothing
+	// that waits on one.
+	probed bool
+	// throttled: the readback was not repeated (another one is younger than
+	// ReadbackInterval); the next one is possible after this wait.
+	throttled time.Duration
 }
 
 // SweepRoom sweeps the room's current epoch now: lifecycle transitions,
@@ -501,12 +509,14 @@ func (s *Service) maintainOpen(ctx context.Context, loc Location, epoch int, g *
 		return providerWork{snap: &presenceSnapshot{At: now}, noRoom: true}
 	}
 	work := s.ban(ctx, g.RoomName, bans)
+	work.probed = true
 	if work.banFailed != nil {
 		out.Failed = true
 	}
 	sn, err := s.snapshot(ctx, loc, epoch, g.RoomName)
 	switch {
 	case errors.Is(err, errReadbackThrottled):
+		work.throttled = max(s.readbacks.wait(roomReadbackKey(loc, epoch), s.now(), s.cf.readback), time.Second)
 		return work
 	case errors.Is(err, p.ErrNotFound): // the provider has no such room: nobody is in it
 		sn = presenceSnapshot{At: s.now()}

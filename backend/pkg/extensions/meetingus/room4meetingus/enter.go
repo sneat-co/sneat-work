@@ -344,7 +344,7 @@ func (e *entry) run(ctx context.Context) EnterResult {
 		if s1.checkPeers {
 			// the extension admits a reconnect only while another participant
 			// remains (REQ:informal-extension)
-			if e.reconnect = sn.showsOther(s1.alias); !e.reconnect {
+			if e.reconnect = sn.showsOther(s1.alias, s1.gate.revokedAliases()); !e.reconnect {
 				return e.abandon(ctx, s1.epoch, c.ReasonEnded, false)
 			}
 		}

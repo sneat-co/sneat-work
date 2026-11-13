@@ -1,6 +1,9 @@
 package room4meetingus
 
 import (
+	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
+	p "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/provider4meetingus"
+
 	"errors"
 	"fmt"
 	"strings"
@@ -73,5 +76,42 @@ func TestTickBudget(t *testing.T) {
 	e.db.fault = nil
 	if r.Swept != 2 || !r.More {
 		t.Fatalf("%+v", r)
+	}
+}
+
+// Review M2: a readback that fails or is throttled re-dates the work to the
+// throttle or backoff time, never "now": Ticks every 100 ms for 10 s run a
+// bounded number of transactions, both for a ban awaiting confirmation and
+// for after-end emptiness.
+func TestFailedReadbacksDoNotHotLoop(t *testing.T) {
+	for name, setup := range map[string]func(e *env){
+		"ban confirmation": func(e *env) {
+			e.clk.Set(tStart.Add(6 * time.Minute))
+			e.revoke("u2", c.ReasonRevokedMisconduct)
+		},
+		"after-end emptiness": func(e *env) { e.clk.Set(tStart.Add(21 * time.Minute)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, _, _ := twoConnected(t)
+			setup(e)
+			e.tr.presenceErr.Store(p.NewError(p.KindUnavailable, "presence", 503))
+			e.db.mu.Lock()
+			before := e.db.rwTx
+			e.db.mu.Unlock()
+			presences := e.tr.presences.Load()
+			for range 100 {
+				e.clk.Add(100 * time.Millisecond)
+				if r := e.tick(); r.More || (!r.NextDueAt.IsZero() && !r.NextDueAt.After(e.clk.Now())) {
+					t.Fatalf("%+v", r)
+				}
+			}
+			e.db.mu.Lock()
+			n := e.db.rwTx - before
+			e.db.mu.Unlock()
+			// at most one sweep (two transactions) per readback interval
+			if n > 2*int(10*time.Second/DefaultReadbackInterval+1) || e.tr.presences.Load()-presences > 3 {
+				t.Fatalf("%d transactions, %d readbacks in 10s", n, e.tr.presences.Load()-presences)
+			}
+		})
 	}
 }

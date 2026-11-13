@@ -165,7 +165,7 @@ func (g *GateRecord) ejectionsDue(now time.Time) (bans []EjectionEntry, confirmi
 	for _, ej := range g.Ejections {
 		switch {
 		case ej.ConfirmedAt != nil || ej.NextAt.After(now):
-		case ej.BannedAt == nil:
+		case ej.BannedAt == nil && ej.IdleAt == nil:
 			bans = append(bans, ej)
 		default:
 			confirming = true
@@ -174,8 +174,10 @@ func (g *GateRecord) ejectionsDue(now time.Time) (bans []EjectionEntry, confirmi
 	return bans, confirming
 }
 
-// ban bans each due alias through the provider (every device slot). A room
-// the provider no longer has counts as banned: nobody can join it.
+// ban bans each due alias through the provider (every device slot). A 404
+// means the provider hosts no call in the room right now (or has no room):
+// nothing is banned and nothing is recorded, so the person is watched
+// (idle), not counted as banned and not as a failure.
 func (s *Service) ban(ctx context.Context, room string, due []EjectionEntry) providerWork {
 	var work providerWork
 	for _, ej := range due {
@@ -184,8 +186,10 @@ func (s *Service) ban(ctx context.Context, room string, due []EjectionEntry) pro
 			_, err = s.cf.transport.BanAlias(ctx, room, alias)
 		}
 		switch {
-		case err == nil, errors.Is(err, p.ErrNotFound):
+		case err == nil:
 			work.banned = append(work.banned, ej.UserID)
+		case errors.Is(err, p.ErrNotFound):
+			work.idle = append(work.idle, ej.UserID)
 		default:
 			if work.banFailed == nil {
 				work.banFailed = map[string]string{}
@@ -198,11 +202,37 @@ func (s *Service) ban(ctx context.Context, room string, due []EjectionEntry) pro
 	return work
 }
 
+// usableUntil is when the person's last unretired credential stops being
+// usable to join (its expiry plus the token skew). The provider checks a
+// token's exp only at join (Daily, 2026-11-13: still in the call at
+// exp+90s), so a person connected before it stays connected: presence, not
+// expiry, says they are gone.
+func (g GateRecord) usableUntil(userID string) time.Time {
+	var at time.Time
+	for _, cr := range g.Credentials {
+		if cr.UserID == userID && cr.RetiredAt == nil {
+			if t := cr.expiry().Add(p.TokenSkew); t.After(at) {
+				at = t
+			}
+		}
+	}
+	return at
+}
+
 // applyEjections records an ejection for each newly revoked participant and
-// applies the provider step: a ban done (wait for a readback after it), a
-// ban failed (back off), and a readback taken after the ban that no longer
-// shows the alias (confirmed: the person's credentials retire). A readback
-// that still shows them bans again after a backoff.
+// applies the provider step. Presence lags departures by up to
+// PresenceDepartureLag but shows joins at once, so:
+//   - a ban done waits PresenceDepartureLag before a readback that still
+//     shows the alias counts as a failed ban (then it bans again, backed off);
+//   - a ban that found no call in progress (idle) is watched: banned as soon
+//     as a readback shows the alias;
+//   - a readback after the ban (or idle) that leaves the alias out confirms
+//     the ejection once no credential of theirs can still be used to join
+//     (their credentials retire); until then it is due again at that time;
+//   - a confirmation due with no readback (throttled or failed) is re-dated
+//     to the throttle wait or a backoff, never "now";
+//   - a confirmed ejection whose alias a later readback shows again is
+//     reopened (banned again).
 func (s *Service) applyEjections(g *GateRecord, in lifecycleInput, now time.Time, ejected *int) bool {
 	changed := false
 	for _, rv := range in.revoked { // readRevocations read only those without an ejection
@@ -214,34 +244,79 @@ func (s *Service) applyEjections(g *GateRecord, in lifecycleInput, now time.Time
 	}
 	w := in.work
 	for i := range g.Ejections {
-		ej := &g.Ejections[i]
-		if ej.ConfirmedAt != nil {
-			continue
+		if s.applyEjection(g, &g.Ejections[i], w, now, ejected) {
+			changed = true
 		}
-		_, failed := w.banFailed[ej.UserID]
-		switch {
-		case w.noRoom:
-			g.confirmEjection(ej, now)
-			*ejected++
-		case slices.Contains(w.banned, ej.UserID):
-			at := w.bannedAt
-			ej.BannedAt, ej.Attempts, ej.NextAt = &at, ej.Attempts+1, at.Add(s.cf.readback)
-		case failed:
-			ej.Attempts++
-			ej.NextAt = now.Add(cleanupBackoff(ej.Attempts))
-		case ej.BannedAt != nil && w.snap != nil && w.snap.At.After(*ej.BannedAt):
-			if len(w.snap.shownSlots(ej.Alias)) > 0 { // still connected after the ban: ban again
-				ej.BannedAt, ej.NextAt = nil, now.Add(cleanupBackoff(ej.Attempts))
-				break
-			}
-			g.confirmEjection(ej, now)
-			*ejected++
-		default:
-			continue
-		}
-		changed = true
 	}
 	return changed
+}
+
+func (s *Service) applyEjection(g *GateRecord, ej *EjectionEntry, w providerWork, now time.Time, ejected *int) bool {
+	shown := w.snap != nil && len(w.snap.shownSlots(ej.Alias)) > 0
+	if ej.ConfirmedAt != nil {
+		if !shown || w.noRoom || !w.snap.At.After(*ej.ConfirmedAt) {
+			return false
+		}
+		ej.ConfirmedAt, ej.BannedAt, ej.IdleAt, ej.NextAt = nil, nil, nil, now // seen again: ban again
+		return true
+	}
+	_, failed := w.banFailed[ej.UserID]
+	since := ej.BannedAt
+	if since == nil {
+		since = ej.IdleAt
+	}
+	switch {
+	case w.noRoom:
+		g.confirmEjection(ej, now)
+		*ejected++
+	case slices.Contains(w.banned, ej.UserID):
+		at := w.bannedAt
+		ej.BannedAt, ej.IdleAt, ej.Attempts, ej.NextAt = &at, nil, ej.Attempts+1, s.confirmAt(g, ej, at)
+	case slices.Contains(w.idle, ej.UserID):
+		at := w.bannedAt
+		ej.IdleAt, ej.BannedAt, ej.Attempts = &at, nil, ej.Attempts+1
+		ej.NextAt = s.confirmAt(g, ej, at)
+	case failed:
+		ej.Attempts++
+		ej.NextAt = now.Add(cleanupBackoff(ej.Attempts))
+	case since == nil || ej.NextAt.After(now):
+		return false // the ban is not due yet, or nothing to confirm yet
+	case !w.probed && !w.noRoom:
+		return false // no provider step in this transaction
+	case w.snap == nil: // the confirmation is due but no readback was taken
+		wait := w.throttled
+		if w.failed || wait == 0 {
+			ej.Attempts++
+			wait = cleanupBackoff(ej.Attempts)
+		}
+		ej.NextAt = now.Add(wait)
+	case !w.snap.At.After(*since):
+		ej.NextAt = now.Add(s.cf.readback)
+	case shown && ej.BannedAt != nil && w.snap.At.Before(ej.BannedAt.Add(PresenceDepartureLag)):
+		ej.NextAt = ej.BannedAt.Add(PresenceDepartureLag) // presence lags: not yet evidence the ban failed
+	case shown: // still connected after the lag, or connected while idle: ban (again)
+		next := now
+		if ej.BannedAt != nil {
+			next = now.Add(cleanupBackoff(ej.Attempts))
+		}
+		ej.BannedAt, ej.IdleAt, ej.NextAt = nil, nil, next
+	case w.snap.At.Before(g.usableUntil(ej.UserID)):
+		ej.NextAt = s.confirmAt(g, ej, now) // left out, but a credential could still join: watch until it cannot
+	default:
+		g.confirmEjection(ej, now)
+		*ejected++
+	}
+	return true
+}
+
+// confirmAt is when an ejection is next checked: when the person's last
+// credential stops being usable, but at least a readback interval later.
+func (s *Service) confirmAt(g *GateRecord, ej *EjectionEntry, now time.Time) time.Time {
+	at := g.usableUntil(ej.UserID)
+	if floor := now.Add(s.cf.readback); at.Before(floor) {
+		return floor
+	}
+	return at
 }
 
 // confirmEjection marks the ejection confirmed and retires the person's

@@ -63,14 +63,26 @@ func (sn presenceSnapshot) shownSlots(alias string) []int {
 	return shown
 }
 
-// showsOther reports a connection of anyone but alias.
-func (sn presenceSnapshot) showsOther(alias string) bool {
+// showsOther reports a connection of anyone but alias and the excluded
+// aliases. Presence lags departures (PresenceDepartureLag), so it may still
+// be true up to that long after the last other person left.
+func (sn presenceSnapshot) showsOther(alias string, exclude []string) bool {
 	for _, pp := range sn.Present {
-		if a, _, ok := p.SplitUserID(pp.UserID); ok && a.String() != alias {
+		if a, _, ok := p.SplitUserID(pp.UserID); ok && a.String() != alias && !slices.Contains(exclude, a.String()) {
 			return true
 		}
 	}
 	return false
+}
+
+// revokedAliases lists the aliases of everyone revoked from the epoch: they
+// are never "another participant" (review minor 10).
+func (g *GateRecord) revokedAliases() []string {
+	out := make([]string, 0, len(g.Ejections))
+	for _, ej := range g.Ejections {
+		out = append(out, ej.Alias)
+	}
+	return out
 }
 
 func (sn presenceSnapshot) shows(alias string, slot int) bool {

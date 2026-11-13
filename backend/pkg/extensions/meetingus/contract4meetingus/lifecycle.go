@@ -7,36 +7,38 @@ import (
 	"github.com/sneat-co/sneat-go-core/coretypes"
 )
 
-// Revocation reports that a person lost the right to be in a meeting's room
-// (left or was removed from the group, a funding refusal, misconduct): the
-// room retires their credentials, ejects them through the provider and
-// refuses them from now on (contract C3). It is permanent for the meeting.
+// Revocation reports that an admin removed a person from a meeting for
+// misconduct (spec D-310), and ONLY that: the room bans and ejects them
+// through the provider, retires their credentials and refuses them from now
+// on (contract C3). It is permanent for the meeting.
+//
+// Departure from the group, a removal vote and a funding refusal are NOT
+// revocations: they are the EntryAuthority's answer to NEW entries (refuse
+// from the moment the product no longer allows the person). A member who
+// departs during a session is not ejected: they stay connected until they
+// leave (AC pg-room-departed-during-session). Pending owner confirmation.
 type Revocation struct {
 	Product   coretypes.ExtID
 	SpaceID   coretypes.SpaceID
 	MeetingID string
 	UserID    string
 	// Reason is what the room answers the person from now on, on every path
-	// (entry, entry status and room state): a product policy reason other
-	// than the timing ones (opens_later, ended, moved, cancelled). Empty is
-	// not_found (the room does not say why).
+	// (entry, entry status and room state): revoked_misconduct, or empty /
+	// not_found when the product does not tell the person why. Any other
+	// reason is refused (ErrInvalidRequest).
 	Reason Reason
 }
 
 // RevocationReason is the reason a revocation is answered with, and whether
-// a product may revoke with r at all.
+// a product may revoke with r at all: only the misconduct set.
 func RevocationReason(r Reason) (Reason, bool) {
-	switch {
-	case r == "":
-		return ReasonNotFound, true
-	case !r.FromProduct() || r.Class() != ClassPolicy:
-		return "", false
-	}
 	switch r {
-	case ReasonOpensLater, ReasonEnded, ReasonMoved, ReasonCancelled:
-		return "", false
+	case "", ReasonNotFound:
+		return ReasonNotFound, true
+	case ReasonRevokedMisconduct:
+		return r, true
 	}
-	return r, true
+	return "", false
 }
 
 // RoomLifecycle is the room's port for the product's mutations (C3): the
@@ -51,9 +53,10 @@ type RoomLifecycle interface {
 	ScheduleChangedInTx(ctx context.Context, tx dal.ReadwriteTransaction, s Subject) error
 	// ScheduleChanged sweeps the meeting's room now, after the change committed.
 	ScheduleChanged(ctx context.Context, s Subject) error
-	// RevokeInTx records the revocation and queues the room for an immediate
-	// sweep (which bans and ejects the person). A second revocation of the
-	// same person keeps the first.
+	// RevokeInTx records an admin misconduct removal (see Revocation) and
+	// queues the room for an immediate sweep (which bans and ejects the
+	// person). A second revocation of the same person keeps the first. Never
+	// call it for a departure, a removal vote or a funding refusal.
 	RevokeInTx(ctx context.Context, tx dal.ReadwriteTransaction, r Revocation) error
 	// Revoke records the revocation in its own transaction and sweeps the
 	// room at once (best effort: a failed provider step is retried by Tick).

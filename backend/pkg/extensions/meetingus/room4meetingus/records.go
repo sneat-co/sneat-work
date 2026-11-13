@@ -379,6 +379,12 @@ type EjectionEntry struct {
 	Reason      c.Reason   `json:"reason" firestore:"reason"`
 	RevokedAt   time.Time  `json:"revokedAt" firestore:"revokedAt"`
 	BannedAt    *time.Time `json:"bannedAt,omitempty" firestore:"bannedAt,omitempty"`
+	// IdleAt: the provider answered the ban with "no call in progress"
+	// (404). A ban is then NOT recorded (Daily, 2026-11-13: the banned user
+	// joined normally afterwards), so the person is watched: banned as soon
+	// as a readback shows them, confirmed once their credentials can no
+	// longer be used and a readback leaves them out.
+	IdleAt *time.Time `json:"idleAt,omitempty" firestore:"idleAt,omitempty"`
 	ConfirmedAt *time.Time `json:"confirmedAt,omitempty" firestore:"confirmedAt,omitempty"`
 	Attempts    int        `json:"attempts" firestore:"attempts"`
 	NextAt      time.Time  `json:"nextAt" firestore:"nextAt"`
