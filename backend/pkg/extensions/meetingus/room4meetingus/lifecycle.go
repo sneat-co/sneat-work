@@ -93,6 +93,16 @@ func (g *GateRecord) closedRefusal() c.Reason {
 	return c.ReasonEnded
 }
 
+// rollsOver is the close reason that sends an entry to a new epoch: the
+// occurrence revision changed (moved), or the epoch was closed for a move.
+// "" for none.
+func (g *GateRecord) rollsOver(sched c.Schedule) CloseReason {
+	if g.OccurrenceRevision != sched.OccurrenceRevision || g.State != GateOpen && g.CloseReason == CloseMoved {
+		return CloseMoved
+	}
+	return ""
+}
+
 // entering reports an entry still under way at `at`: an open admission, or an
 // unretired credential whose token could still admit a join a readback does
 // not show yet (expiry plus the token skew plus F after at).
@@ -317,6 +327,9 @@ func (s *Service) advance(ctx context.Context, b ProductBinding, loc Location, e
 		}
 		now := s.now()
 		in := lifecycleInput{work: work}
+		if gate.State == GateOpen {
+			in.sched = s.lifecycleSchedule(ctx, tx, b, loc)
+		}
 		before := gate.State
 		changed := s.applyLifecycle(gate, in, now, &ejected)
 		if gate.State != before {
@@ -352,7 +365,32 @@ func (s *Service) advance(ctx context.Context, b ProductBinding, loc Location, e
 
 // lifecycleInput is everything advance decides an open gate's transitions from.
 type lifecycleInput struct {
-	work providerWork
+	work  providerWork
+	sched *c.Schedule // the product's schedule now; nil: unavailable or invalid (no schedule transition)
+}
+
+// lifecycleSchedule reads the product's schedule through the read-only view
+// of tx. A failed read or an invalid schedule changes nothing (the next sweep
+// reads again): a schedule outage never closes a room.
+func (s *Service) lifecycleSchedule(ctx context.Context, tx dal.ReadTransaction, b ProductBinding, loc Location) *c.Schedule {
+	sched, err := b.Schedule.Schedule(ctx, readOnly{tx: tx}, c.Subject{Product: loc.Product, SpaceID: loc.SpaceID, MeetingID: loc.MeetingID})
+	if err != nil || !validSchedule(sched, loc) {
+		logus.Warningf(ctx, "meetingus room: sweep schedule unavailable: session=%s", loc.MeetingID)
+		return nil
+	}
+	return &sched
+}
+
+// scheduleClose is the close a schedule change requires of an open gate:
+// cancelled, or moved when the occurrence revision changed; "" for none.
+func (g *GateRecord) scheduleClose(sched c.Schedule) CloseReason {
+	switch {
+	case sched.Cancelled:
+		return CloseCancelled
+	case sched.OccurrenceRevision != g.OccurrenceRevision:
+		return CloseMoved
+	}
+	return ""
 }
 
 // applyLifecycle applies the transitions due at now to gate and reports
@@ -361,6 +399,8 @@ func (s *Service) applyLifecycle(g *GateRecord, in lifecycleInput, now time.Time
 	changed := false
 	if g.State == GateOpen {
 		switch {
+		case in.sched != nil && g.scheduleClose(*in.sched) != "":
+			changed = g.beginClose(g.scheduleClose(*in.sched), now)
 		case g.Provider.State == ProviderFailed:
 			changed = g.beginClose(CloseProviderFailed, now)
 		case !now.Before(g.ClosesAt):
@@ -564,4 +604,36 @@ func querySweeps(ctx context.Context, rs dal.ReadSession, where dal.Condition, l
 		out = append(out, *r.Data().(*SweepRecord)) // SelectIntoRecord above makes every row one
 	}
 	return out, nil
+}
+
+// ScheduleChangedInTx queues the room's current epoch for an immediate sweep
+// through the caller's transaction, so a product's schedule change (a move
+// or a cancellation) and the poke commit together. Call it BEFORE any write
+// in tx: it reads the room record (reads before writes). A room nobody
+// entered is nothing to poke (no write). The sweep itself (Tick, or
+// ScheduleChanged) reads the schedule and closes the epoch.
+func (s *Service) ScheduleChangedInTx(ctx context.Context, tx dal.ReadwriteTransaction, loc Location) error {
+	if !loc.valid() {
+		return ErrInvalidRequest
+	}
+	if _, ok := s.cf.products[loc.Product]; !ok {
+		return ErrInvalidRequest
+	}
+	room := &RoomRecord{}
+	rec := record.NewRecordWithData(RoomKey(loc), room)
+	if err := tx.GetMulti(ctx, []record.Record{rec}); err != nil {
+		return err
+	}
+	if !rec.Exists() || room.CurrentEpoch < 1 {
+		return nil
+	}
+	return tx.Set(ctx, sweepRecord(loc, room.CurrentEpoch, s.now()))
+}
+
+// ScheduleChanged sweeps the room now, after the product changed its
+// schedule (committed): an open epoch of a cancelled occurrence closes
+// cancelled, one of a moved occurrence closes moved, and the provider
+// cleanup runs at once. Safe to call for any change and any number of times.
+func (s *Service) ScheduleChanged(ctx context.Context, loc Location) (SweepOutcome, error) {
+	return s.SweepRoom(ctx, loc)
 }

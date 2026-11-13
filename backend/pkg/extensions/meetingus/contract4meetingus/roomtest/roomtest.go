@@ -11,6 +11,7 @@ package roomtest
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/dal-go/record"
 	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
@@ -107,6 +108,22 @@ func (f *Schedule) Get() c.Schedule {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.s
+}
+
+// Move reschedules the occurrence by d (every instant shifts) under a new
+// occurrence revision, as a product's move does.
+func (f *Schedule) Move(revision string, d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.s.OccurrenceRevision = revision
+	f.s.OpensAt, f.s.StartsAt, f.s.EndsAt = f.s.OpensAt.Add(d), f.s.StartsAt.Add(d), f.s.EndsAt.Add(d)
+}
+
+// Cancel marks the occurrence cancelled.
+func (f *Schedule) Cancel() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.s.Cancelled = true
 }
 
 // ReadThrough makes every call read keys through the transaction first.

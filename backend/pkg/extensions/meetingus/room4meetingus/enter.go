@@ -433,9 +433,9 @@ func (e *entry) tx1(ctx context.Context) (st step, err error) {
 				st.done, st.res = true, refused(c.ReasonEnded, time.Time{})
 				return putAttempt(ctx, tx, att, attRec, attemptStateFor(c.ReasonEnded), c.ReasonEnded, now)
 			}
-			return e.createEpoch(ctx, tx, &st, v, meetingRec, att, attRec, now)
+			return e.createEpoch(ctx, tx, &st, v, meetingRec, att, attRec, now, nil)
 		}
-		return e.joinEpoch(ctx, tx, &st, v, room.CurrentEpoch, att, attRec, now)
+		return e.joinEpoch(ctx, tx, &st, v, room, meetingRec, att, attRec, now)
 	})
 	return st, err
 }
@@ -456,8 +456,17 @@ func canonicalMeeting(rec record.Record, space string, roster []string) {
 	}
 }
 
+// rollover is the room an entry rolls over to a new epoch: its record, and
+// the writes that close the previous epoch.
+type rollover struct {
+	room   *RoomRecord
+	closes []record.Record
+}
+
+// createEpoch creates epoch 1 of a new room, or (with prior) the next epoch
+// of an existing one (a rollover: a new provider room under a new name).
 func (e *entry) createEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st *step, v verdict, meetingRec record.Record,
-	att *AttemptRecord, attRec record.Record, now time.Time) error {
+	att *AttemptRecord, attRec record.Record, now time.Time, prior *rollover) error {
 	cf := &e.s.cf
 	name, err := p.GroupRoomName(cf.mode, e.s.entropy)
 	if err != nil {
@@ -471,7 +480,10 @@ func (e *entry) createEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st
 	if locRec.Exists() {
 		return errStorage // a locator collision is an operational error, never a priority rule
 	}
-	const epoch = 1
+	epoch, created := 1, now
+	if prior != nil {
+		epoch, created = prior.room.CurrentEpoch+1, prior.room.CreatedAt
+	}
 	adm := e.newAdmission(v, epoch, now)
 	meetingKey := meetingRec.Key().String()
 	gate := &GateRecord{Epoch: epoch, MeetingKey: meetingKey, Product: string(e.loc.Product), SpaceID: string(e.loc.SpaceID),
@@ -484,14 +496,18 @@ func (e *entry) createEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st
 	*loc = LocatorRecord{Account: cf.account, Mode: string(cf.mode), RoomName: name, Product: string(e.loc.Product),
 		SpaceID: string(e.loc.SpaceID), MeetingID: e.loc.MeetingID, Epoch: epoch, CreatedAt: now}
 	room := &RoomRecord{Product: string(e.loc.Product), SpaceID: string(e.loc.SpaceID), MeetingID: e.loc.MeetingID,
-		MeetingKey: meetingKey, CurrentEpoch: epoch, CreatedAt: now}
-	writes := []record.Record{
+		MeetingKey: meetingKey, CurrentEpoch: epoch, CreatedAt: created}
+	var writes []record.Record
+	if prior != nil {
+		writes = prior.closes
+	}
+	writes = append(writes,
 		record.NewRecordWithData(RoomKey(e.loc), room),
 		record.NewRecordWithData(EpochKey(e.loc, epoch), gate),
 		locRec,
 		record.NewRecordWithData(AdmissionKey(e.loc, epoch, adm.ID), &adm),
 		sweepRecord(e.loc, epoch, gate.dueAt(now, cf)), // the lifecycle work queue (Tick)
-	}
+	)
 	if !meetingRec.Exists() {
 		canonicalMeeting(meetingRec, string(e.loc.SpaceID), v.sched.RosterContactIDs)
 		writes = append(writes, meetingRec) // the canonical meeting: identity and roster only, never sensitive state
@@ -504,8 +520,9 @@ func (e *entry) createEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st
 	return putAttempt(ctx, tx, att, attRec, AttemptReceived, "", now)
 }
 
-func (e *entry) joinEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st *step, v verdict, epoch int,
-	att *AttemptRecord, attRec record.Record, now time.Time) error {
+func (e *entry) joinEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st *step, v verdict, room *RoomRecord,
+	meetingRec record.Record, att *AttemptRecord, attRec record.Record, now time.Time) error {
+	epoch := room.CurrentEpoch
 	gate, adm := &GateRecord{}, &AdmissionRecord{}
 	gateRec := record.NewRecordWithData(EpochKey(e.loc, epoch), gate)
 	admRec := record.NewRecordWithData(AdmissionKey(e.loc, epoch, e.id), adm)
@@ -526,9 +543,23 @@ func (e *entry) joinEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st *
 	var wait time.Duration
 	pe, known := gate.participant(e.req.UserID)
 	var lazy []record.Record // a lifecycle transition this entry found due (F11)
+	if roll := gate.rollsOver(v.sched); roll != "" {
+		// the occurrence moved: the old epoch closes (moved) and, outside the
+		// extension, this entry opens the next epoch under a new room name
+		if gate.beginClose(roll, now) {
+			lazy = append(w.records(e.loc, now), sweepRecord(e.loc, epoch, now))
+		}
+		switch {
+		case v.extension:
+			r = c.ReasonEnded // nobody entered the new epoch: nobody reconnects to it
+		case epoch >= MaxEpochs:
+			r = c.ReasonProviderUnavailable // fail closed: a room never rolls over without bound
+		default:
+			return e.createEpoch(ctx, tx, st, v, meetingRec, att, attRec, now, &rollover{room: room, closes: lazy})
+		}
+	}
 	switch {
-	case gate.OccurrenceRevision != v.sched.OccurrenceRevision:
-		r = c.ReasonMoved // a moved occurrence never enters the old epoch; epoch rollover is the lifecycle task's
+	case r != "":
 	case gate.State != GateOpen:
 		r = gate.closedRefusal()
 	case gate.Provider.State == ProviderFailed:

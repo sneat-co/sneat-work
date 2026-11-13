@@ -125,7 +125,8 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
     transaction): admission deadline (`AdmissionTTL`, default 60 s, from tx1)
     -> `admission_expired`; earliest `validUntil` of all decisions ->
     `decision_expired`; contact or kind changed -> `not_found`; occurrence
-    revision changed -> `moved`; gate not open -> `ended`; provider not ready
+    revision changed -> `moved`; gate not open -> its close reason (`ended`,
+    `cancelled`, `moved`, `provider_unavailable`); provider not ready
     -> `provider_unavailable`. tx3 also re-checks a lowered `maxDevices`: with
     more live credentials than min(`maxDevices` at tx1, tx2, tx3) the token is
     not revealed (`too_many_devices`) and stays counted.
@@ -499,6 +500,32 @@ reason and the instant).
   creation claim still held delays the cleanup to the claim's end. An epoch
   whose provider room was never claimed closes without a provider call. A
   closed epoch is never re-entered.
+- **Moved or cancelled (item 2).** Before the room opens (no epoch) it
+  follows the schedule: entry and `State` answer from the current schedule
+  (`opens_later` with the new opening, or `cancelled`). After opening, every
+  sweep of an open epoch reads the product's schedule in its transaction: a
+  cancelled occurrence closes the epoch `cancelled`; a changed occurrence
+  revision closes it `moved`. A schedule that cannot be read, or is invalid,
+  changes nothing (a schedule outage never closes a room). Until the new
+  opening, entry answers the retryable `opens_later` with the new `opensAt`,
+  and `State` answers `state: moved` with `retryAfter` (**ruling, fail
+  closed:** the old epoch is never re-entered, even when its provider room
+  still exists). From the new opening, the next entry rolls the room over:
+  in one transaction it closes the old epoch (if no sweep did) with a
+  queue row due now, and creates epoch N+1 with a new provider room name
+  (`RoomRecord.CurrentEpoch` = N+1; the old locator stays for late provider
+  events). A closed `moved` epoch also rolls over when the occurrence went
+  back to its old revision. Bounds (fail closed): no rollover into the new
+  occurrence's extension (`ended`: nobody entered the new epoch), and at most
+  `MaxEpochs` (8) epochs per room (beyond that `provider_unavailable`). A
+  cancelled epoch is never re-opened, even if the occurrence is
+  un-cancelled.
+  **Product port:** the product calls `Service.ScheduleChangedInTx(ctx, tx,
+  loc)` in the transaction that moves or cancels the occurrence (BEFORE its
+  own writes: it reads the room record, then queues the current epoch due
+  now), or `Service.ScheduleChanged(ctx, loc)` after the commit (sweeps at
+  once). Without either, the change is found by the next sweep (at most
+  `SweepInterval` later) or by the next entry.
 - **Concurrency.** Every lifecycle change is one read-write transaction on
   the gate and its queue row (all reads first, whole-document writes);
   concurrent ticks, sweeps and entries agree on exactly one `closing` and one

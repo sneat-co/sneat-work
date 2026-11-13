@@ -158,3 +158,18 @@ func TestGuardDetectsViolation(t *testing.T) {
 		t.Fatal(bad)
 	}
 }
+
+func TestScheduleMoveAndCancel(t *testing.T) {
+	at := time.Unix(1000, 0)
+	s := NewSchedule(c.Schedule{OccurrenceRevision: "r1", OpensAt: at, StartsAt: at, EndsAt: at})
+	s.Move("r2", time.Hour)
+	got := s.Get()
+	if got.OccurrenceRevision != "r2" || !got.OpensAt.Equal(at.Add(time.Hour)) || !got.StartsAt.Equal(at.Add(time.Hour)) ||
+		!got.EndsAt.Equal(at.Add(time.Hour)) || got.Cancelled {
+		t.Fatalf("%+v", got)
+	}
+	s.Cancel()
+	if !s.Get().Cancelled {
+		t.Fatal("not cancelled")
+	}
+}

@@ -632,9 +632,8 @@ func TestJoinEpochRefusals(t *testing.T) {
 		edit func(g *GateRecord, e *env)
 		want c.Reason
 	}{
-		"moved after the room exists": {func(_ *GateRecord, e *env) { schedMod(func(s *c.Schedule) { s.OccurrenceRevision = "rev2" })(e) }, c.ReasonMoved},
-		"closed epoch":                {func(g *GateRecord, _ *env) { g.State = GateClosed }, c.ReasonEnded},
-		"failed provider room":        {func(g *GateRecord, _ *env) { g.Provider.State = ProviderFailed }, c.ReasonProviderUnavailable},
+		"closed epoch":         {func(g *GateRecord, _ *env) { g.State = GateClosed }, c.ReasonEnded},
+		"failed provider room": {func(g *GateRecord, _ *env) { g.Provider.State = ProviderFailed }, c.ReasonProviderUnavailable},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t)
