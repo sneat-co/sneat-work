@@ -899,3 +899,35 @@ func TestMinorClaimLostAfterThePoll(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
+// P8: concurrent entries of one user never exceed the device limit or share a slot.
+func TestConcurrentSameUserSlots(t *testing.T) {
+	for round := 0; round < 5; round++ {
+		e := newEnv(t)
+		e.mustAdmit("u9", 999)
+		var wg sync.WaitGroup
+		res := make([]EnterResult, 10)
+		for i := 0; i < 10; i++ {
+			wg.Add(1)
+			go func(i int) { defer wg.Done(); res[i] = e.enter("u1", i) }(i)
+		}
+		wg.Wait()
+		admitted, slots := 0, map[int]int{}
+		for _, r := range res {
+			if r.Outcome == OutcomeAdmitted {
+				admitted++
+			} else if r.Outcome != OutcomeRefused {
+				t.Fatalf("round %d: %+v", round, r)
+			}
+		}
+		g := e.gate(1)
+		for _, cr := range g.Credentials {
+			if cr.UserID == "u1" {
+				slots[cr.Slot]++
+			}
+		}
+		if admitted < 1 || admitted > 2 || g.liveCredentials("u1") > 2 || slots[1] > 1 || slots[2] > 1 || len(slots) > 2 {
+			t.Fatalf("round %d: admitted=%d slots=%v", round, admitted, slots)
+		}
+	}
+}
