@@ -1,0 +1,88 @@
+{
+ "cancelled": {
+  "reason": "cancelled",
+  "class": "policy",
+  "opensAt": "2027-01-15T07:55:00Z",
+  "startsAt": "2027-01-15T08:00:00Z",
+  "closesAt": "2027-01-15T08:30:00Z",
+  "open": false,
+  "present": 0,
+  "presenceKnown": false,
+  "label": "none",
+  "state": "cancelled",
+  "endsAt": "2027-01-15T08:20:00Z"
+ },
+ "closed": {
+  "reason": "ended",
+  "class": "policy",
+  "opensAt": "2027-01-15T07:55:00Z",
+  "startsAt": "2027-01-15T08:00:00Z",
+  "closesAt": "2027-01-15T08:30:00Z",
+  "open": false,
+  "present": 0,
+  "presenceKnown": false,
+  "label": "none",
+  "state": "closed",
+  "endsAt": "2027-01-15T08:20:00Z"
+ },
+ "closing": {
+  "reason": "ended",
+  "class": "policy",
+  "opensAt": "2027-01-15T07:55:00Z",
+  "startsAt": "2027-01-15T08:00:00Z",
+  "closesAt": "2027-01-15T08:30:00Z",
+  "open": false,
+  "present": 0,
+  "presenceKnown": false,
+  "label": "none",
+  "state": "closing",
+  "endsAt": "2027-01-15T08:20:00Z"
+ },
+ "moved": {
+  "reason": "opens_later",
+  "class": "policy",
+  "opensAt": "2027-01-15T07:55:00Z",
+  "startsAt": "2027-01-15T08:00:00Z",
+  "closesAt": "2027-01-15T08:30:00Z",
+  "open": false,
+  "present": 0,
+  "presenceKnown": false,
+  "label": "none",
+  "state": "moved",
+  "endsAt": "2027-01-15T08:20:00Z",
+  "retryAfter": 3600
+ },
+ "not_open": {
+  "reason": "opens_later",
+  "class": "policy",
+  "opensAt": "2027-01-15T07:55:00Z",
+  "startsAt": "2027-01-15T08:00:00Z",
+  "closesAt": "2027-01-15T08:30:00Z",
+  "open": false,
+  "present": 0,
+  "presenceKnown": false,
+  "label": "none",
+  "state": "not_open",
+  "endsAt": "2027-01-15T08:20:00Z",
+  "retryAfter": 91
+ },
+ "open": {
+  "opensAt": "2027-01-15T07:55:00Z",
+  "startsAt": "2027-01-15T08:00:00Z",
+  "closesAt": "2027-01-15T08:30:00Z",
+  "open": true,
+  "present": 1,
+  "presenceKnown": true,
+  "label": "join",
+  "state": "open",
+  "endsAt": "2027-01-15T08:20:00Z"
+ },
+ "revoked": {
+  "reason": "revoked_misconduct",
+  "class": "policy",
+  "open": false,
+  "present": 0,
+  "presenceKnown": false,
+  "label": "none"
+ }
+}

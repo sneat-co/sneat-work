@@ -1,0 +1,171 @@
+# Provider fixtures (PROVISIONAL)
+
+No Daily account existed when these were written. Every fixture is marked
+`"provisional": true`: it was built from the frozen `daily4commitius` seed code
+and its tests plus Daily's public documentation as remembered, NOT captured
+from the live API. Secrets are stripped (the key is never in a fixture; the token
+is the fake's JWT-shaped `fake.{payload}.sig-1`). Real captures from the live verification task
+replace these files; until then they pin only what the client sends and the
+fake serves.
+
+Format: `{provisional, name, request{method,path,body}, response{status,body}}`.
+Paths are under the base URL (`http://127.0.0.1/v1` in tests; production is `https://api.daily.co/v1`).
+Room URLs use the test room host `fake.daily.test` (production: the account's `*.daily.co`).
+
+## PROVISIONAL assumptions (each is a question for live verification)
+
+Rooms
+1. Create-room body: are `name`, `privacy`, `properties.{exp, max_participants,
+   eject_at_room_exp, enforce_unique_user_ids, enable_recording,
+   enable_transcription_storage, permissions}` the accepted names, and is a JSON
+   boolean `false` accepted for `enable_recording` (documented values are strings)?
+2. Does GET room echo `config.enable_recording` as `""` (or `false`) when disabled,
+   or omit it? The client fails closed: absent, null or anything else reads as
+   recording ON, so `EnsureRoom` would report a mismatch.
+3. Does GET room always include `exp`, `max_participants` and `eject_at_room_exp`,
+   and omit `enforce_unique_user_ids` when false (read as false)?
+4. When `permissions` is absent from GET room config, are Daily's defaults
+   presence on, send on, receive base on, and NO admin right for participants?
+   The client accepts absent `permissions` but rejects a present object with any
+   admin right (`canAdmin` true or a non-empty array), or presence/send/receive.base
+   not true. Is `canAdmin` a boolean or an array, and is `canReceive` `{base: bool}`?
+5. Is `enable_transcription_storage` echoed (false/absent) on GET room?
+6. Is a duplicate room name answered with 400 or 409 (client reads both back)?
+7. Is the room URL exactly `https://{account}.daily.co/{name}` (host pinned by
+   configuration, no query)?
+8. Does an update (`POST /rooms/:name` with only `properties.exp`) change just the
+   expiry and keep every other property, or must the full property set be sent?
+   Is there an upper bound on `exp`? (We refuse more than 24 h ahead ourselves.)
+9. Does `exp` with `eject_at_room_exp: true` eject everyone at the instant, does an
+   updated `exp` move that instant, and does an expired room disappear (404 on GET
+   and DELETE) or PERSIST (fake knob `WithExpiredRoomsRetained`)? If it persists,
+   does a `POST /rooms/:name` with a new `exp` reopen it? The client reads the room
+   before extending and refuses an expired one either way, but the answer decides
+   whether a closed epoch can ever be resurrected by anything else.
+10. Does `DELETE /rooms/:name` answer 200 `{deleted, name}`, and 404 when absent?
+
+Tokens and devices
+11. Meeting token body: are `room_name`, `user_id`, `nbf`, `exp`,
+    `is_owner`, `enable_recording`, `enable_recording_ui`, `start_cloud_recording`,
+    `auto_start_transcription`, `permissions` accepted, and is the reply
+    `{"token": ...}`? We send NO `user_name` (the app labels tiles from its own
+    roster keyed by alias): is a token without a display name accepted, and what
+    does Daily show for such a participant? What is the `user_id` length/charset
+    limit? We send `{alias}-{slot}` = 32 + 1 + up to 2 = 35 chars of `[A-Za-z0-9_-]`
+    and pin `MaxProviderUserIDLen = 36` (PROVISIONAL guess).
+    Does a token with `hasPresence:false` hide the participant from presence (the
+    client never asks for it; the fake refuses it)?
+12. Is a token valid only in `[nbf, exp)` at join, and is omitting
+    `eject_at_token_exp` / `eject_after_elapsed` correct so token expiry does not
+    eject a connected participant? Can a token be reused for reconnects until `exp`?
+13. Is a token minted for a room that does not exist accepted, and is a token for
+    another room refused at join?
+14. DEVICE IDENTITY (fake knob `WithDuplicateUserBehaviour`, default refused): with
+    `enforce_unique_user_ids: true`, what does a SECOND join with the same
+    `user_id` do: is it refused, or does it displace (eject) the earlier session?
+    Does it count against `max_participants` once or twice? The plan's fallback
+    (unique ids off, count presence against leases) applies if neither works.
+15. Is `max_participants: 12` enforced per connection so a 13th is refused?
+
+Presence, eject, ban
+16. Does `GET /rooms/:name/presence` return `{total_count, data: [{id, userId,
+    userName, room, joinTime (ISO-8601), mtgSessionId}]}`? Does it page (the client
+    refuses a page whose `total_count` differs or that exceeds 24 entries), and does
+    `room` appear in each entry? What does it answer for a room that does not exist
+    (the fake answers 404)?
+17. Eject: does `POST /rooms/:name/eject` with `{"ids": [session ids]}` end exactly
+    those sessions and answer `{"ejectedIds": [...]}`? Does a plain eject allow an
+    immediate SDK auto-reconnect?
+18. Ban: does `POST /rooms/:name/eject` with `{"user_ids": [id], "ban": true}` eject
+    the user and refuse every later join of that `user_id`, including with a freshly
+    minted token and including SDK auto-reconnect with the old token? How long does
+    a ban last, and does it survive a room expiry update?
+
+Errors
+19. Is 429 accompanied by an integer-seconds `Retry-After` header?
+20. Do 401 and 403 both mean a bad key? Which statuses besides 408 and 5xx signal an
+    unknown outcome for a mutation?
+
+Hard-wired choices to confirm (not questions of shape)
+21. Room names `grpl-`/`grpt-` + 40 base64url chars (45) are accepted by Daily
+    (the seed's mentorship names are 32 chars). One client per mode only touches
+    names of its own mode.
+22. Does the recording lifecycle (start, stop, in-flight states, failed stop) have an
+    observable provider state separate from `enable_recording` room config? The fake
+    keeps an explicit recording state machine (off, starting, recording, stopping,
+    unknown) that is never reflected in room config, presence or tokens; the port
+    has no recording method yet.
+23. `BanAlias` bans slots 1..99 in three requests of 33 `user_ids` each: is that
+    batch size accepted, and is a ban idempotent?
+24. Is the meeting token a JWT whose payload (unpadded base64url JSON) carries the
+    standard `exp` claim in Unix seconds, equal to the `exp` we sent? The client
+    reads the ISSUED expiry from that claim (the room's credential ledger keys
+    retirement on it) and treats a token without a decodable `exp` as an
+    unknown outcome: it is never revealed and stays counted.
+
+Webhooks (seeded from the legacy `daily4commitius/webhook.go`, not captured;
+fixtures `webhook_*.json`, implementation `../webhook.go`)
+25. Signing: is `X-Webhook-Signature` the standard base64 of HMAC-SHA256 keyed
+    with the base64-DECODED webhook secret, over `X-Webhook-Timestamp` + "." +
+    the compact JSON body? Is the timestamp Unix milliseconds? Is the compact
+    form exactly Go's `json.Compact` of the bytes sent (key order and number
+    formatting preserved)?
+26. Verification: is the envelope sent when a webhook is created exactly
+    `{"test":"test"}`, and is it signed like every other delivery?
+27. Envelope: is every event `{"version":"1.0.0","type","id","event_ts",
+    "payload"}` with `event_ts` in Unix seconds (with a fraction)? Is `id`
+    stable across retries of one event (the inbox deduplicates on it)?
+28. `participant.joined`/`participant.left`: is the room in `payload.room`,
+    the token's `user_id` echoed unchanged, `session_id` the presence session
+    id, `joined_at` Unix seconds, and `duration` (left only) seconds since
+    `joined_at`? Is `joined_at` present on every left event? The parser treats
+    a missing `joined_at` as malformed and a missing `duration` as an unknown
+    leave instant.
+29. Does an ejection, a displacement by a duplicate `user_id`, and a room
+    expiry each produce a `participant.left`? (The fake emits one for each.)
+30. Recording: which event types end a recording? The parser maps
+    `recording.ready-to-download` to "stopped" and reads
+    `payload.recording_id`; is `recording.stopped` a separate type?
+31. Meetings: `meeting.started`/`meeting.ended` carry `payload.meeting_id`
+    and `payload.room`?
+32. Retries: how often and for how long does Daily retry a delivery after a
+    non-2xx, and does it disable a webhook that keeps failing (the endpoint
+    answers 200 to everything verified it will never accept)?
+33. Accounts: is one webhook (one secret) configured per Daily domain, and
+    can two secrets be active during a rotation? The verifier accepts several
+    secrets per account.
+
+## Answered by the first real Daily run (2026-11-13)
+
+Source: the qualification run report
+(`~/.wb/reports/cm-peer-groups-park/daily-qualification-20261113.md`,
+server-client section). `ban_no_call.json` and `eject_not_live.json` are
+built from the shapes it reports. They stay marked `provisional` because
+they are reconstructed from the report, not raw captures.
+
+- 2: `enable_recording: false` reads back as `""`; `enable_transcription_storage`
+  is absent; `permissions` comes back as sent (`EnsureRoom` passes).
+- 9: past `exp` (with `eject_at_room_exp`) everyone is ejected with the same
+  client error as a moderator eject; GET is then 404 but DELETE still 200
+  `{"deleted":true}` (the fake models both). A deleted room ends every
+  connection (`no-room`).
+- 13/14: `enforce_unique_user_ids` DISPLACES: the older connection of a user
+  id is ejected ("Duplicate user_id") when a newer one joins. The fake's
+  default is now `DuplicateDisplaces`.
+- 16: presence shape holds; a join shows within 0.4-0.8 s, but a departure
+  (exit, tab closed, offline) stays listed for 28.8-33.6 s, and one user id
+  can be listed up to 3 times. The client de-duplicates by user id (latest
+  join) and accepts 96 entries per page (more, or a total above the page,
+  is the partial list with `KindTruncated`); the fake lists an ended connection
+  for `DefaultPresenceLag` (34 s, just over the worst case).
+- 17: eject answers `{"ejectedIds":[...]}` with only the sessions it ejected:
+  a stale id gives 200 `{"ejectedIds":[]}` (`eject_not_live.json`). The
+  client returns `KindNotLive` when any id sent was not ejected.
+- 18: an in-call ban ejects and refuses a fresh-token rejoin; a ban while
+  no call is in progress is 404 ("does not seem to be hosting a call
+  currently", `ban_no_call.json`) and records nothing: the user then joined
+  normally. Whether a ban outlives the call session is not known; the fake
+  pessimistically forgets bans when the last connection ends.
+- Tokens: without `eject_at_token_exp` a connection stays past the token's
+  `exp` (seen at +90 s); an expired token is refused at join; a token can be
+  reused in a second tab before `exp` (the first is displaced).

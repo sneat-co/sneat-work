@@ -1,0 +1,390 @@
+{
+ "schema": "Cross-package early-end vectors. connections: id -> [{startSec,endSec|null,startRecvSec?,endRecvSec?}] (an omitted received time equals the provider time); instants are seconds from 2026-11-12T19:00:00Z, window [0,1200). The agenda package decides the outcome (D-155 option (a) with Grace: a voter who left less than Grace ago still votes; a pass at t is effective at t+Grace if, with the evidence received by then, everyone connected at t approved). For an approved request attendance gets At = approvedAt and the agenda's voters: no mismatch flag unless expect.mismatch, and unanimous; for a request that did not pass the attendance fact at the last approval instant must not be unanimous when someone connected there did not approve.",
+ "cases": [
+  {
+   "name": "voter-disconnects-and-stops-blocking-after-grace",
+   "note": "D-155 (a): C left at 245 and is dropped only after Grace (275); the pass is effective at 305",
+   "connections": {
+    "A": [
+     {
+      "startSec": -60,
+      "endSec": null
+     }
+    ],
+    "B": [
+     {
+      "startSec": -60,
+      "endSec": null
+     }
+    ],
+    "C": [
+     {
+      "startSec": -60,
+      "endSec": 245
+     }
+    ]
+   },
+   "requestAtSec": 240,
+   "requestBy": "A",
+   "approvals": [
+    {
+     "atSec": 250,
+     "by": "B"
+    }
+   ],
+   "expect": {
+    "outcome": "approved",
+    "approvedAtSec": 275,
+    "effectiveAtSec": 305,
+    "mismatch": false
+   }
+  },
+  {
+   "name": "newcomer-must-approve-lapses",
+   "note": "E connected at 245 never approved, so the agenda does not pass and attendance must not call the same moment unanimous",
+   "connections": {
+    "A": [
+     {
+      "startSec": -60,
+      "endSec": null
+     }
+    ],
+    "B": [
+     {
+      "startSec": -60,
+      "endSec": null
+     }
+    ],
+    "C": [
+     {
+      "startSec": -60,
+      "endSec": null
+     }
+    ],
+    "E": [
+     {
+      "startSec": 245,
+      "endSec": null
+     }
+    ]
+   },
+   "requestAtSec": 240,
+   "requestBy": "A",
+   "approvals": [
+    {
+     "atSec": 250,
+     "by": "B"
+    },
+    {
+     "atSec": 255,
+     "by": "C"
+    }
+   ],
+   "expect": {
+    "outcome": "lapsed",
+    "mismatch": false
+   }
+  },
+  {
+   "name": "newcomer-approves-passes",
+   "note": "C left at 245 (dropped only after Grace, at 275); E joined at 246 and approved",
+   "connections": {
+    "A": [
+     {
+      "startSec": -60,
+      "endSec": null
+     }
+    ],
+    "B": [
+     {
+      "startSec": -60,
+      "endSec": null
+     }
+    ],
+    "C": [
+     {
+      "startSec": -60,
+      "endSec": 245
+     }
+    ],
+    "E": [
+     {
+      "startSec": 246,
+      "endSec": null
+     }
+    ]
+   },
+   "requestAtSec": 240,
+   "requestBy": "A",
+   "approvals": [
+    {
+     "atSec": 250,
+     "by": "B"
+    },
+    {
+     "atSec": 255,
+     "by": "E"
+    }
+   ],
+   "expect": {
+    "outcome": "approved",
+    "approvedAtSec": 275,
+    "effectiveAtSec": 305,
+    "mismatch": false
+   }
+  },
+  {
+   "name": "everyone-approves",
+   "note": "",
+   "connections": {
+    "A": [
+     {
+      "startSec": -60,
+      "endSec": null
+     }
+    ],
+    "B": [
+     {
+      "startSec": -60,
+      "endSec": null
+     }
+    ],
+    "C": [
+     {
+      "startSec": -60,
+      "endSec": null
+     }
+    ]
+   },
+   "requestAtSec": 240,
+   "requestBy": "A",
+   "approvals": [
+    {
+     "atSec": 250,
+     "by": "B"
+    },
+    {
+     "atSec": 260,
+     "by": "C"
+    }
+   ],
+   "expect": {
+    "outcome": "approved",
+    "approvedAtSec": 260,
+    "effectiveAtSec": 290,
+    "mismatch": false
+   }
+  },
+  {
+   "name": "last-silent-voter-leaves",
+   "note": "",
+   "connections": {
+    "A": [
+     {
+      "startSec": -60,
+      "endSec": null
+     }
+    ],
+    "B": [
+     {
+      "startSec": -60,
+      "endSec": 250
+     }
+    ]
+   },
+   "requestAtSec": 240,
+   "requestBy": "A",
+   "approvals": [],
+   "expect": {
+    "outcome": "approved",
+    "approvedAtSec": 280,
+    "effectiveAtSec": 310,
+    "mismatch": false
+   }
+  },
+  {
+   "name": "silent-voter-stays-lapses",
+   "note": "",
+   "connections": {
+    "A": [
+     {
+      "startSec": -60,
+      "endSec": null
+     }
+    ],
+    "B": [
+     {
+      "startSec": -60,
+      "endSec": null
+     }
+    ]
+   },
+   "requestAtSec": 240,
+   "requestBy": "A",
+   "approvals": [],
+   "expect": {
+    "outcome": "lapsed",
+    "mismatch": false
+   }
+  },
+  {
+   "name": "delayed-newcomer-evidence-within-grace-must-approve",
+   "note": "review MA1: E joined at 245 but the join is received at 262: the provisional pass at 250 is re-checked at 280 with the evidence received by then, so E must approve",
+   "connections": {
+    "A": [
+     {
+      "startSec": -60,
+      "endSec": null
+     }
+    ],
+    "B": [
+     {
+      "startSec": -60,
+      "endSec": null
+     }
+    ],
+    "E": [
+     {
+      "startSec": 245,
+      "endSec": null,
+      "startRecvSec": 262
+     }
+    ]
+   },
+   "requestAtSec": 240,
+   "requestBy": "A",
+   "approvals": [
+    {
+     "atSec": 250,
+     "by": "B"
+    }
+   ],
+   "expect": {
+    "outcome": "lapsed",
+    "mismatch": false
+   }
+  },
+  {
+   "name": "delayed-newcomer-approves",
+   "note": "",
+   "connections": {
+    "A": [
+     {
+      "startSec": -60,
+      "endSec": null
+     }
+    ],
+    "B": [
+     {
+      "startSec": -60,
+      "endSec": null
+     }
+    ],
+    "E": [
+     {
+      "startSec": 245,
+      "endSec": null,
+      "startRecvSec": 262
+     }
+    ]
+   },
+   "requestAtSec": 240,
+   "requestBy": "A",
+   "approvals": [
+    {
+     "atSec": 250,
+     "by": "B"
+    },
+    {
+     "atSec": 270,
+     "by": "E"
+    }
+   ],
+   "expect": {
+    "outcome": "approved",
+    "approvedAtSec": 250,
+    "effectiveAtSec": 280,
+    "mismatch": false
+   }
+  },
+  {
+   "name": "one-second-blip-of-a-silent-voter-changes-nothing",
+   "note": "review MA1: C drops for one second while silent; nobody is dropped, the request does not pass",
+   "connections": {
+    "A": [
+     {
+      "startSec": -60,
+      "endSec": null
+     }
+    ],
+    "B": [
+     {
+      "startSec": -60,
+      "endSec": null
+     }
+    ],
+    "C": [
+     {
+      "startSec": -60,
+      "endSec": 270
+     },
+     {
+      "startSec": 271,
+      "endSec": null
+     }
+    ]
+   },
+   "requestAtSec": 240,
+   "requestBy": "A",
+   "approvals": [
+    {
+     "atSec": 250,
+     "by": "B"
+    }
+   ],
+   "expect": {
+    "outcome": "lapsed",
+    "mismatch": false
+   }
+  },
+  {
+   "name": "very-late-evidence-is-flagged-never-silent",
+   "note": "E's join is received at 400, long after the early end took effect: the agenda decided without E, and attendance flags early_end_mismatch",
+   "connections": {
+    "A": [
+     {
+      "startSec": -60,
+      "endSec": null
+     }
+    ],
+    "B": [
+     {
+      "startSec": -60,
+      "endSec": null
+     }
+    ],
+    "E": [
+     {
+      "startSec": 245,
+      "endSec": null,
+      "startRecvSec": 400
+     }
+    ]
+   },
+   "requestAtSec": 240,
+   "requestBy": "A",
+   "approvals": [
+    {
+     "atSec": 250,
+     "by": "B"
+    }
+   ],
+   "expect": {
+    "outcome": "approved",
+    "approvedAtSec": 250,
+    "effectiveAtSec": 280,
+    "mismatch": true
+   }
+  }
+ ]
+}

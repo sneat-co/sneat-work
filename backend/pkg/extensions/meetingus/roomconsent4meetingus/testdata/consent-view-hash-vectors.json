@@ -1,0 +1,29 @@
+{
+ "note": "computed by gen_view_hash_vectors.mjs (node) from consent-view-text-digest-wire.json alone",
+ "vectors": [
+  {
+   "view": "callRequest",
+   "object": "disclosure",
+   "canonical": "{\"facts\":{\"approver\":\"mentor\",\"company\":\"Petamatic Limited\",\"groupName\":\"Morning group\",\"missedMembersCanWatch\":true,\"moderators\":\"CommittedMe moderators\",\"oneToOne\":false,\"privacyEmail\":\"privacy@example.com\"},\"kind\":\"group\",\"locale\":\"en\",\"scheme\":\"meetingus.consent-disclosure.v1\",\"textDigest\":\"0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a\",\"version\":1,\"wordingId\":\"cm-recording-consent-v1-draft\"}",
+   "hash": "90819c2b21689a2c98d28c018c96077e7b5c3e8ff776efc54cd6e95e0485c8ef"
+  },
+  {
+   "view": "callRequest",
+   "object": "request.disclosure",
+   "canonical": "{\"facts\":{\"approver\":\"mentor\",\"company\":\"Petamatic Limited\",\"groupName\":\"Morning group\",\"missedMembersCanWatch\":true,\"moderators\":\"CommittedMe moderators\",\"oneToOne\":false,\"privacyEmail\":\"privacy@example.com\"},\"kind\":\"group\",\"locale\":\"en\",\"occurrence\":{\"id\":\"sess1\",\"revision\":\"rev1\",\"start\":\"2027-01-15T09:00:00.000000Z\"},\"scheme\":\"meetingus.consent-disclosure.v1\",\"textDigest\":\"0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a\",\"version\":1,\"wordingId\":\"cm-recording-consent-v1-draft\"}",
+   "hash": "e159503512d54eaa122c174351e90fd75bd21af0534f218d763b9f98d889a365"
+  },
+  {
+   "view": "seriesRequest",
+   "object": "disclosure",
+   "canonical": "{\"facts\":{\"approver\":\"mentor\",\"company\":\"Petamatic Limited\",\"groupName\":\"Morning group\",\"missedMembersCanWatch\":true,\"moderators\":\"CommittedMe moderators\",\"oneToOne\":false,\"privacyEmail\":\"privacy@example.com\"},\"kind\":\"group\",\"locale\":\"de\",\"scheme\":\"meetingus.consent-disclosure.v1\",\"textDigest\":\"1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b\",\"version\":1,\"wordingId\":\"cm-recording-consent-v1-draft\"}",
+   "hash": "6b146d826ffc8283ab2bb82ebbda16db1dcc12285229eb670e52aaf2f0c9f51a"
+  },
+  {
+   "view": "seriesRequest",
+   "object": "request.disclosure",
+   "canonical": "{\"facts\":{\"approver\":\"mentor\",\"company\":\"Petamatic Limited\",\"groupName\":\"Morning group\",\"missedMembersCanWatch\":true,\"moderators\":\"CommittedMe moderators\",\"oneToOne\":false,\"privacyEmail\":\"privacy@example.com\"},\"kind\":\"group\",\"locale\":\"de\",\"scheme\":\"meetingus.consent-disclosure.v1\",\"textDigest\":\"1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b\",\"version\":1,\"wordingId\":\"cm-recording-consent-v1-draft\"}",
+   "hash": "6b146d826ffc8283ab2bb82ebbda16db1dcc12285229eb670e52aaf2f0c9f51a"
+  }
+ ]
+}

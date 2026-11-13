@@ -1,0 +1,37 @@
+{
+  "provisional": true,
+  "name": "set_room_expiry",
+  "request": {
+    "method": "POST",
+    "path": "/v1/rooms/grpt-abcdefghijklmnopqrstuvwxyz0123456789ABCD",
+    "body": {
+      "properties": {
+        "exp": 1800007200
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "name": "grpt-abcdefghijklmnopqrstuvwxyz0123456789ABCD",
+      "privacy": "private",
+      "url": "https://fake.daily.test/grpt-abcdefghijklmnopqrstuvwxyz0123456789ABCD",
+      "config": {
+        "exp": 1800007200,
+        "max_participants": 12,
+        "eject_at_room_exp": true,
+        "enforce_unique_user_ids": true,
+        "enable_recording": "",
+        "enable_transcription_storage": false,
+        "permissions": {
+          "hasPresence": true,
+          "canSend": true,
+          "canReceive": {
+            "base": true
+          },
+          "canAdmin": false
+        }
+      }
+    }
+  }
+}

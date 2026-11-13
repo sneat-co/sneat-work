@@ -1,0 +1,124 @@
+{
+ "serverNow": "2026-11-12T19:01:40.000Z",
+ "effectiveNow": "2026-11-12T19:00:50.000Z",
+ "phase": "structured",
+ "provisional": false,
+ "timelineVersion": 14,
+ "needsReview": false,
+ "reviewReasons": [],
+ "paused": true,
+ "pausedAt": "2026-11-12T19:00:50.000Z",
+ "pauseEndsAt": "2026-11-12T19:05:50.000Z",
+ "master": "A",
+ "currentIndex": 1,
+ "speaker": "A",
+ "slotElapsedMs": 20000,
+ "slotRemainingMs": 180000,
+ "meetingElapsedMs": 100000,
+ "meetingRemainingMs": 500000,
+ "informal": false,
+ "structuredEnd": "2026-11-12T19:08:10.000Z",
+ "structuredEndedBy": "plan",
+ "extensionEnd": "2026-11-12T19:12:00.000Z",
+ "scheduledEnd": "2026-11-12T19:10:00.000Z",
+ "next": {
+  "slotId": "tB",
+  "ownerId": "B"
+ },
+ "slots": [
+  {
+   "id": "open",
+   "kind": "opening",
+   "ownerId": "",
+   "attempt": 1,
+   "late": false,
+   "plannedMs": 30000,
+   "extended": false,
+   "status": "done",
+   "start": "2026-11-12T19:00:00.000Z",
+   "end": "2026-11-12T19:00:30.000Z",
+   "truncated": false,
+   "skipReason": "",
+   "provisional": false,
+   "provisionalUntil": null,
+   "final": true
+  },
+  {
+   "id": "tA",
+   "kind": "turn",
+   "ownerId": "A",
+   "attempt": 1,
+   "late": false,
+   "plannedMs": 200000,
+   "extended": false,
+   "status": "current",
+   "start": "2026-11-12T19:00:30.000Z",
+   "end": "2026-11-12T19:03:50.000Z",
+   "truncated": false,
+   "skipReason": "",
+   "provisional": false,
+   "provisionalUntil": null,
+   "final": true
+  },
+  {
+   "id": "tB",
+   "kind": "turn",
+   "ownerId": "B",
+   "attempt": 1,
+   "late": false,
+   "plannedMs": 200000,
+   "extended": false,
+   "status": "pending",
+   "start": "2026-11-12T19:03:50.000Z",
+   "end": "2026-11-12T19:07:10.000Z",
+   "truncated": false,
+   "skipReason": "",
+   "provisional": false,
+   "provisionalUntil": null,
+   "final": false
+  },
+  {
+   "id": "close",
+   "kind": "closing",
+   "ownerId": "",
+   "attempt": 1,
+   "late": false,
+   "plannedMs": 60000,
+   "extended": false,
+   "status": "pending",
+   "start": "2026-11-12T19:07:10.000Z",
+   "end": "2026-11-12T19:08:10.000Z",
+   "truncated": false,
+   "skipReason": "",
+   "provisional": false,
+   "provisionalUntil": null,
+   "final": false
+  }
+ ],
+ "pending": [
+  {
+   "slotId": "tB",
+   "ownerId": "B"
+  }
+ ],
+ "earlyEnds": [],
+ "unscheduled": [],
+ "rejected": [],
+ "notYetEffective": [
+  2
+ ],
+ "waitingFor": [],
+ "waitingUntil": null,
+ "waitingReason": "",
+ "expected": [
+  {
+   "id": "A",
+   "state": "connected"
+  },
+  {
+   "id": "B",
+   "state": "connected"
+  }
+ ],
+ "observers": []
+}

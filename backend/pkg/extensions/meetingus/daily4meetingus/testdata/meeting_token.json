@@ -1,0 +1,35 @@
+{
+  "provisional": true,
+  "name": "meeting_token",
+  "request": {
+    "method": "POST",
+    "path": "/v1/meeting-tokens",
+    "body": {
+      "properties": {
+        "room_name": "grpt-abcdefghijklmnopqrstuvwxyz0123456789ABCD",
+        "user_id": "abcdefghijklmnopqrstuvwxyz012345-1",
+        "nbf": 1800000000,
+        "exp": 1800000060,
+        "is_owner": false,
+        "enable_recording": false,
+        "enable_recording_ui": false,
+        "start_cloud_recording": false,
+        "auto_start_transcription": false,
+        "permissions": {
+          "hasPresence": true,
+          "canSend": true,
+          "canReceive": {
+            "base": true
+          },
+          "canAdmin": false
+        }
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "token": "fake.eyJyIjoiZ3JwdC1hYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ejAxMjM0NTY3ODlBQkNEIiwidSI6ImFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6MDEyMzQ1LTEiLCJuYmYiOjE4MDAwMDAwMDAsImV4cCI6MTgwMDAwMDA2MCwianRpIjoxfQ.sig-1"
+    }
+  }
+}
