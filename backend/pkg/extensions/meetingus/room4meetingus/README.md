@@ -314,6 +314,42 @@ credential and never removes a device from the recording safety set.
   in the readback set (`unsettled`). The alternative ruling, unsafe for the
   rest of the session, is one line (never removing an alias from
   `LiveSuperseded`).
+- **A live contradiction clears only through `Cleared` (carry-over m2,
+  F16b).**
+  - A `retired_live` or `superseded_live` that is unresolved when a change
+    makes it underivable from its sources is kept in `Contradicted`, as the
+    latest instant per code and slot. Such a change is a newer confirmed
+    absence, or a pruned or widened supersession.
+  - It stays live, and `RecordingUnsafe()` stays true, until `Cleared`
+    passes that instant. A newer absence never resolves it.
+  - Omission readbacks of a slot taken at or before the slot's latest
+    contradiction (derived or kept) are dropped before runs are paired. A
+    readback taken before a device was shown to be live therefore never
+    confirms a newer absence together with a later readback.
+- **A retired device is not re-accepted within the limit (carry-over m3,
+  F16b: documented, not implemented; the stricter behaviour is kept).**
+  Re-instating a retired credential once a readback shows the member within
+  the limit cannot be done safely with the facts the room holds:
+  1. A retired credential has left the safety set, and its entry has moved
+     to the `credentialLog`. Re-instating it would put back a credential
+     whose expiry + F has passed, on evidence (point 3) that cannot tie the
+     shown session to it.
+  2. The device limit is the product's, given at each Enter and stored per
+     admission (`AdmissionRecord.MaxDevices`; it may be lowered between
+     Enters, and tx3 re-checks it). It is not on the gate. The readback path
+     therefore has no single current limit to test "within the limit"
+     against.
+  3. A slot freed by the retirement may have been re-issued. The provider
+     shows a slot id, not a device, so a shown session on that slot cannot
+     be attributed to the retired device rather than to the new one.
+  4. Presence lags by up to F. A readback that shows the member within the
+     limit does not prove that the device the room took for gone is the one
+     shown.
+
+  So a wrongly retired device stays `retired_live`: manual, unsafe to
+  record until `Cleared`, with the anomaly kept for good. The member's app
+  re-enters and gets a new credential within the limit as usual. This needs
+  a founder ruling to change.
 
 **Refusals (R2-M2).** When every slot looks busy, Enter decides at once on a
 presence snapshot of the room (no "wait until blockers are F old" rule):

@@ -203,9 +203,12 @@ func (f *Feed) Process(ctx context.Context, id string) (EventState, error) {
 			ev.State, ev.Pending, ev.Queue, ev.NextAttemptAt, ev.ScheduledFor, ev.UpdatedAt = StateExpiredUnmatched, false, "", nil, nil, now
 			state = ev.State
 			return tx.Set(ctx, evRec)
-		case ev.NextAttemptAt != nil && now.Before(*ev.NextAttemptAt):
+		case ev.NextAttemptAt != nil && now.Before(ev.NextAttemptAt.Add(-p.TokenSkew)):
 			// an early run (a sweeper pass, a duplicate task): the chain goes
-			// on at the due time (R2-M3), scheduled once (R3-M1)
+			// on at the due time (R2-M3), scheduled once (R3-M1). A run
+			// within TokenSkew of the due time is the scheduled retry itself
+			// firing a little early (host clock skew): it is due (carry-over
+			// m1), so it never ends the chain by finding its own key recorded
 			if retryAt = ev.schedule(*ev.NextAttemptAt, now); retryAt == nil {
 				return nil
 			}
@@ -261,9 +264,11 @@ func (f *Feed) Process(ctx context.Context, id string) (EventState, error) {
 // schedule records a retry due at `due` and returns it, unless one is already
 // scheduled at or before `due` and still ahead of now (then nil: that one
 // will run Process at or before the due time). A recorded retry at or before
-// now has fired, or is firing in this very run.
+// now + TokenSkew has fired, or is firing in this very run (carry-over m1: a
+// task that fires up to TokenSkew early is that retry, never a reason to
+// skip asking for the next one).
 func (ev *InboxRecord) schedule(due, now time.Time) *time.Time {
-	if s := ev.ScheduledFor; s != nil && s.After(now) && !s.After(due) {
+	if s := ev.ScheduledFor; s != nil && s.After(now.Add(p.TokenSkew)) && !s.After(due) {
 		return nil
 	}
 	ev.ScheduledFor = &due

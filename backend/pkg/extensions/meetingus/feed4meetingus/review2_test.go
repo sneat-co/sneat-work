@@ -146,7 +146,7 @@ func TestReview2EarlyRetryReschedules(t *testing.T) {
 	e.admitted("u1", 1)
 	r := e.deliver(e.signed(join("x", "grpt-"+strings.Repeat("Q", 40), e.userID("u1", 1), "s", e.clk.Now()).body()))
 	due := e.inbox(r.EventID).NextAttemptAt
-	e.clk.Add(59 * time.Second)
+	e.clk.Add(50 * time.Second) // 10 s early: outside TokenSkew (a run within it is due, carry-over m1)
 	if st, err := e.feed.Process(e.ctx, r.EventID); err != nil || st != StateUnmatched {
 		t.Fatal(st, err)
 	}
