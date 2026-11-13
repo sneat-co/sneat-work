@@ -274,27 +274,44 @@ type ConnectionsRecord struct {
 // GateRecord is .../rooms/{id}/epochs/{e}: the serialisation point of an
 // epoch. Every admission transition that allocates reads and writes it.
 type GateRecord struct {
-	Epoch              int                  `json:"epoch" firestore:"epoch"`
-	MeetingKey         string               `json:"meetingKey" firestore:"meetingKey"`
-	Product            string               `json:"product" firestore:"product"`
-	SpaceID            string               `json:"spaceID" firestore:"spaceID"`
-	MeetingID          string               `json:"meetingID" firestore:"meetingID"`
-	OccurrenceRevision string               `json:"occurrenceRevision" firestore:"occurrenceRevision"`
-	Account            string               `json:"account" firestore:"account"`
-	Mode               string               `json:"mode" firestore:"mode"`
-	RoomName           string               `json:"roomName" firestore:"roomName"`
-	State              GateState            `json:"state" firestore:"state"`
-	OpensAt            time.Time            `json:"opensAt" firestore:"opensAt"`
-	StartsAt           time.Time            `json:"startsAt" firestore:"startsAt"`
-	EndsAt             time.Time            `json:"endsAt" firestore:"endsAt"`
-	ClosesAt           time.Time            `json:"closesAt" firestore:"closesAt"`
-	Provider           ProviderRecord       `json:"provider" firestore:"provider"`
-	Participants       []ParticipantEntry   `json:"participants" firestore:"participants"`
-	OpenAdmissions     []OpenAdmissionEntry `json:"openAdmissions" firestore:"openAdmissions"`
-	Credentials        []CredentialEntry    `json:"credentials" firestore:"credentials"`
-	Connections        []ConnectionEntry    `json:"connections" firestore:"connections"`
-	Seq                int                  `json:"seq" firestore:"seq"`
-	CreatedAt          time.Time            `json:"createdAt" firestore:"createdAt"`
+	Epoch              int    `json:"epoch" firestore:"epoch"`
+	MeetingKey         string `json:"meetingKey" firestore:"meetingKey"`
+	Product            string `json:"product" firestore:"product"`
+	SpaceID            string `json:"spaceID" firestore:"spaceID"`
+	MeetingID          string `json:"meetingID" firestore:"meetingID"`
+	OccurrenceRevision string `json:"occurrenceRevision" firestore:"occurrenceRevision"`
+	// PendingRevision: the occurrence moved while this epoch was open. The
+	// epoch keeps its own times until it closes normally; the new revision
+	// then opens a new epoch (review M4, pending owner confirmation).
+	// Informational only (State, audit): no decision reads it; the rollover
+	// reads the schedule's current revision.
+	PendingRevision string               `json:"pendingRevision,omitempty" firestore:"pendingRevision,omitempty"`
+	Account         string               `json:"account" firestore:"account"`
+	Mode            string               `json:"mode" firestore:"mode"`
+	RoomName        string               `json:"roomName" firestore:"roomName"`
+	State           GateState            `json:"state" firestore:"state"`
+	OpensAt         time.Time            `json:"opensAt" firestore:"opensAt"`
+	StartsAt        time.Time            `json:"startsAt" firestore:"startsAt"`
+	EndsAt          time.Time            `json:"endsAt" firestore:"endsAt"`
+	ClosesAt        time.Time            `json:"closesAt" firestore:"closesAt"`
+	Provider        ProviderRecord       `json:"provider" firestore:"provider"`
+	Participants    []ParticipantEntry   `json:"participants" firestore:"participants"`
+	OpenAdmissions  []OpenAdmissionEntry `json:"openAdmissions" firestore:"openAdmissions"`
+	Credentials     []CredentialEntry    `json:"credentials" firestore:"credentials"`
+	Connections     []ConnectionEntry    `json:"connections" firestore:"connections"`
+	// Shown: per participant slot the latest readback applied showed, the
+	// provider session it showed, and whether a leave event for that session
+	// was recorded (such a listing never confirms the slot).
+	Shown []ShownSlot `json:"shown,omitempty" firestore:"shown,omitempty"`
+	// Challenges: per person, when their first checking_devices answer of
+	// the current attempt sequence was given (review 3 D1). A shown slot is
+	// confirmed for too_many_devices only by a readback at least
+	// PresenceDepartureLag after it (the device was connected after the
+	// person pressed Join elsewhere). Dropped on an admission of the person
+	// and ChallengeTTL after it was set; at most one per participant.
+	Challenges []DeviceChallenge `json:"challenges,omitempty" firestore:"challenges,omitempty"`
+	Seq        int               `json:"seq" firestore:"seq"`
+	CreatedAt  time.Time         `json:"createdAt" firestore:"createdAt"`
 	// Counters of what every gate write moves out of the gate: retired
 	// credentials (each kept as a credentialLog document) and open admissions
 	// dropped after their deadline (their admission documents stay pending
@@ -312,6 +329,129 @@ type GateRecord struct {
 	// B1): written by every entry that commits before StartsAt (latest
 	// wins) and frozen from StartsAt; nil until a pin (see PinnedPlan).
 	AgendaPlan *PinnedPlan `json:"agendaPlan,omitempty" firestore:"agendaPlan,omitempty"`
+
+	// Lifecycle (F11). CloseReason, ClosingAt and ClosedAt are set by the
+	// transitions open -> closing -> closed (see lifecycle.go); a closed
+	// epoch is never entered again.
+	CloseReason CloseReason `json:"closeReason,omitempty" firestore:"closeReason,omitempty"`
+	ClosingAt   *time.Time  `json:"closingAt,omitempty" firestore:"closingAt,omitempty"`
+	ClosedAt    *time.Time  `json:"closedAt,omitempty" firestore:"closedAt,omitempty"`
+	// Cleanup is the provider side of a closing epoch (eject, delete, readback).
+	Cleanup *CleanupRecord `json:"cleanup,omitempty" firestore:"cleanup,omitempty"`
+	// EmptySince is the first of the run of presence readbacks taken from
+	// EndsAt on that showed nobody in the room (the extension's emptiness
+	// rule); a readback that shows anyone clears it.
+	EmptySince *time.Time `json:"emptySince,omitempty" firestore:"emptySince,omitempty"`
+	// Ejections are the revoked participants of this epoch (C3) and how far
+	// their removal from the provider room has got.
+	Ejections []EjectionEntry `json:"ejections,omitempty" firestore:"ejections,omitempty"`
+	// Events are the epoch's lifecycle facts, in order: opened, closing,
+	// closed, and one revoked per revoked participant.
+	Events []LifecycleEvent `json:"events,omitempty" firestore:"events,omitempty"`
+}
+
+// CloseReason is why an epoch closed.
+type CloseReason string
+
+const (
+	CloseEnded          CloseReason = "ended"           // the deadline EndsAt + extension passed
+	CloseEmptied        CloseReason = "emptied"         // everyone left during the extension (confirmed by readbacks)
+	CloseCancelled      CloseReason = "cancelled"       // the product cancelled the occurrence
+	CloseMoved          CloseReason = "moved"           // the product moved the occurrence (new revision)
+	CloseProviderFailed CloseReason = "provider_failed" // the provider room under the epoch's name is unusable
+)
+
+// Lifecycle event types.
+const (
+	EventOpened  = "opened"  // the epoch was created by its first admitted entry
+	EventClosing = "closing" // new entries stop; the provider room is being ejected and deleted
+	EventClosed  = "closed"  // the provider room is confirmed gone and every credential retired
+	EventRevoked = "revoked" // the product revoked a participant (C3)
+)
+
+// LifecycleEvent is one lifecycle fact of an epoch.
+type LifecycleEvent struct {
+	Type   string    `json:"type" firestore:"type"`
+	Reason string    `json:"reason,omitempty" firestore:"reason,omitempty"`
+	UserID string    `json:"userID,omitempty" firestore:"userID,omitempty"`
+	At     time.Time `json:"at" firestore:"at"`
+}
+
+// CleanupRecord is the provider cleanup of a closing epoch.
+type CleanupRecord struct {
+	Attempts int       `json:"attempts" firestore:"attempts"`
+	NextAt   time.Time `json:"nextAt" firestore:"nextAt"`
+	// Ejected: the sessions a readback showed were ejected (best effort).
+	Ejected int `json:"ejected,omitempty" firestore:"ejected,omitempty"`
+	// LastFailure is the provider error kind of the last failed attempt.
+	LastFailure string `json:"lastFailure,omitempty" firestore:"lastFailure,omitempty"`
+	// GoneAt: when a readback first found no provider room; later sweeps
+	// of the close (credential retirement in batches) make no provider call.
+	GoneAt *time.Time `json:"goneAt,omitempty" firestore:"goneAt,omitempty"`
+}
+
+// EjectionEntry is one revoked participant of an epoch: banned from the
+// provider room (every device slot of the alias) and confirmed gone by a
+// readback taken after the ban.
+type EjectionEntry struct {
+	UserID    string     `json:"userID" firestore:"userID"`
+	Alias     string     `json:"alias" firestore:"alias"`
+	Reason    c.Reason   `json:"reason" firestore:"reason"`
+	RevokedAt time.Time  `json:"revokedAt" firestore:"revokedAt"`
+	BannedAt  *time.Time `json:"bannedAt,omitempty" firestore:"bannedAt,omitempty"`
+	// IdleAt: the provider answered the ban with "no call in progress"
+	// (404). A ban is then NOT recorded (Daily, 2026-11-13: the banned user
+	// joined normally afterwards), so the person is watched: banned as soon
+	// as a readback shows them, confirmed once their credentials can no
+	// longer be used and a readback leaves them out.
+	IdleAt      *time.Time `json:"idleAt,omitempty" firestore:"idleAt,omitempty"`
+	ConfirmedAt *time.Time `json:"confirmedAt,omitempty" firestore:"confirmedAt,omitempty"`
+	Attempts    int        `json:"attempts" firestore:"attempts"`
+	NextAt      time.Time  `json:"nextAt" firestore:"nextAt"`
+}
+
+// RevocationRecord is spaces/{s}/ext/meetingus/rooms/{id}/revocations/{userID}:
+// the product revoked the person's right to be in the session (C3). It
+// survives epochs; every entry transaction reads it.
+type RevocationRecord struct {
+	UserID    string    `json:"userID" firestore:"userID"`
+	Reason    c.Reason  `json:"reason" firestore:"reason"`
+	RevokedAt time.Time `json:"revokedAt" firestore:"revokedAt"`
+}
+
+// ShownSlot is one slot a presence readback showed connected (GateRecord.Shown).
+type ShownSlot struct {
+	Alias     string    `json:"alias" firestore:"alias"`
+	Slot      int       `json:"slot" firestore:"slot"`
+	SessionID string    `json:"sessionID" firestore:"sessionID"`
+	At        time.Time `json:"at" firestore:"at"` // the readback
+	// Left: a leave event for the session is recorded.
+	Left bool `json:"left,omitempty" firestore:"left,omitempty"`
+}
+
+// DeviceChallenge is a person's open device check (GateRecord.Challenges).
+type DeviceChallenge struct {
+	UserID string    `json:"userID" firestore:"userID"`
+	At     time.Time `json:"at" firestore:"at"`
+}
+
+// SweepRecord is ext/meetingus/roomSweeps/{digest(product, space, meeting,
+// epoch)}: an epoch with lifecycle work due at DueAt (Tick's work queue).
+// Due is the fixed-width DueAt plus "~" plus the id, for one ordered field.
+type SweepRecord struct {
+	Product   string    `json:"product" firestore:"product"`
+	SpaceID   string    `json:"spaceID" firestore:"spaceID"`
+	MeetingID string    `json:"meetingID" firestore:"meetingID"`
+	Epoch     int       `json:"epoch" firestore:"epoch"`
+	DueAt     time.Time `json:"dueAt" firestore:"dueAt"`
+	Due       string    `json:"due" firestore:"due"`
+	// Attempts counts consecutive failed sweeps of the row (reset by a
+	// successful one); past MaxSweepAttempts the row is parked.
+	Attempts int `json:"attempts,omitempty" firestore:"attempts,omitempty"`
+	// LastError is the class of the last failure ("sweep_failed", "invalid", "unbound").
+	LastError string `json:"lastError,omitempty" firestore:"lastError,omitempty"`
+	// ParkedAt is set on a parked row (ext/meetingus/roomSweepsParked).
+	ParkedAt *time.Time `json:"parkedAt,omitempty" firestore:"parkedAt,omitempty"`
 }
 
 // RecordingUnsafe reports a room where some person may now have more

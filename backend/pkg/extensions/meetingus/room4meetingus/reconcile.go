@@ -9,6 +9,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
+	"github.com/strongo/logus"
 
 	p "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/provider4meetingus"
 )
@@ -49,6 +50,11 @@ func readConnections(ctx context.Context, tx dal.ReadSession, loc Location, epoc
 type presenceSnapshot struct {
 	At      time.Time
 	Present []p.PresentParticipant
+	// Truncated: the provider listed more than one page (p.KindTruncated);
+	// Present is partial and the room reads as "everyone shown": no slot
+	// is freed or confirmed by it, it is never empty, nothing is retired
+	// on it, and another participant remains (review 2 minor 3).
+	Truncated bool
 }
 
 // shownSlots lists, sorted, the slots of alias the snapshot shows connected.
@@ -61,6 +67,165 @@ func (sn presenceSnapshot) shownSlots(alias string) []int {
 	}
 	slices.Sort(shown)
 	return shown
+}
+
+// othersRemain reports whether another participant remains in the room for
+// an extension reconnect of alias (REQ:informal-extension). Presence lists
+// a departed session for up to PresenceDepartureLag, so a listed session of
+// another person whose leave event has arrived (its SessionFact has a
+// LeaveAt) is not counted (review 2 minor 1). Without connection facts
+// (no webhooks) the listing is trusted: a reconnect can then be admitted up
+// to the lag after the last other person left (README ruling). An open
+// connection marker of a listed session counts at once, without a read.
+func (s *Service) othersRemain(ctx context.Context, loc Location, epoch int, g *GateRecord, sn presenceSnapshot, alias string) (bool, error) {
+	if sn.Truncated {
+		return true, nil
+	}
+	exclude := g.revokedAliases()
+	var listed []p.PresentParticipant
+	for _, pp := range sn.Present {
+		a, _, ok := p.SplitUserID(pp.UserID)
+		if !ok || a.String() == alias || slices.Contains(exclude, a.String()) {
+			continue
+		}
+		if slices.ContainsFunc(g.Connections, func(cn ConnectionEntry) bool { return cn.SessionID == pp.SessionID && cn.LeftAt == nil }) {
+			return true, nil
+		}
+		listed = append(listed, pp)
+	}
+	for _, pp := range listed {
+		left := false
+		err := s.ro(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+			a, _, _ := p.SplitUserID(pp.UserID)
+			doc, _, err := readConnections(ctx, tx, loc, epoch, a.String())
+			if err != nil {
+				return err
+			}
+			left = slices.ContainsFunc(doc.Sessions, func(f SessionFact) bool { return f.SessionID == pp.SessionID && f.LeaveAt != nil })
+			return nil
+		})
+		if err != nil {
+			return false, err
+		}
+		if !left {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// revokedAliases lists the aliases of everyone revoked from the epoch: they
+// are never "another participant" (review minor 10).
+func (g *GateRecord) revokedAliases() []string {
+	out := make([]string, 0, len(g.Ejections))
+	for _, ej := range g.Ejections {
+		out = append(out, ej.Alias)
+	}
+	return out
+}
+
+// sessionOf is the provider session the snapshot shows on the alias's slot
+// ("" for none; presence is de-duplicated by user id, so one at most).
+func (sn presenceSnapshot) sessionOf(alias string, slot int) string {
+	for _, pp := range sn.Present {
+		if a, sl, ok := p.SplitUserID(pp.UserID); ok && a.String() == alias && sl == slot {
+			return pp.SessionID
+		}
+	}
+	return ""
+}
+
+// observeShown records what sn shows of the alias's slots in g.Shown (the
+// session per slot, and whether d records a leave for it). An older
+// snapshot changes nothing. It reports whether the gate changed.
+func (g *GateRecord) observeShown(alias string, sn presenceSnapshot, d *ConnectionsRecord) bool {
+	var kept, cur []ShownSlot
+	for _, sh := range g.Shown {
+		if sh.Alias != alias {
+			kept = append(kept, sh)
+			continue
+		}
+		if sn.At.Before(sh.At) {
+			return false
+		}
+		cur = append(cur, sh)
+	}
+	var next []ShownSlot
+	for _, slot := range sn.shownSlots(alias) {
+		sid := sn.sessionOf(alias, slot)
+		next = append(next, ShownSlot{Alias: alias, Slot: slot, SessionID: sid, At: sn.At, Left: d.leftSession(sid)})
+	}
+	if slices.Equal(cur, next) {
+		return false
+	}
+	g.Shown = append(kept, next...)
+	return true
+}
+
+// noteLeaves marks the alias's shown sessions d records a leave for; it
+// reports whether the gate changed.
+func (g *GateRecord) noteLeaves(alias string, d *ConnectionsRecord) bool {
+	changed := false
+	for i := range g.Shown {
+		if sh := &g.Shown[i]; sh.Alias == alias && !sh.Left && d.leftSession(sh.SessionID) {
+			sh.Left, changed = true, true
+		}
+	}
+	return changed
+}
+
+// leftSession reports a recorded leave of the provider session.
+func (d *ConnectionsRecord) leftSession(sid string) bool {
+	return slices.ContainsFunc(d.Sessions, func(f SessionFact) bool { return f.SessionID == sid && f.LeaveAt != nil })
+}
+
+// slotProof is what a snapshot proves about one shown slot.
+type slotProof int
+
+const (
+	proofListed slotProof = iota // listed: connected at some time within the lag before the readback
+	proofOpen                    // an open connection marker (a join event, no leave event): connected
+	proofNone                    // never proof: a recorded leave, or a truncated listing naming no session
+)
+
+// proofOf classifies the snapshot's showing of the alias's slot.
+func (g *GateRecord) proofOf(alias string, slot int, sn presenceSnapshot) slotProof {
+	sid := sn.sessionOf(alias, slot)
+	if sid == "" || slices.ContainsFunc(g.Shown, func(sh ShownSlot) bool { return sh.Alias == alias && sh.SessionID == sid && sh.Left }) {
+		return proofNone
+	}
+	if slices.ContainsFunc(g.Connections, func(cn ConnectionEntry) bool {
+		return cn.Alias == alias && cn.Slot == slot && cn.LeftAt == nil && !cn.Unresolved && cn.SessionID == sid
+	}) {
+		return proofOpen
+	}
+	return proofListed
+}
+
+// challenge returns the person's open device challenge at now, or nil.
+func (g *GateRecord) challenge(userID string, now time.Time) *DeviceChallenge {
+	for i := range g.Challenges {
+		if ch := &g.Challenges[i]; ch.UserID == userID && now.Before(ch.At.Add(ChallengeTTL)) {
+			return ch
+		}
+	}
+	return nil
+}
+
+// challengeAt opens the person's device challenge at now (replacing an
+// expired one) and returns it.
+func (g *GateRecord) challengeAt(userID string, now time.Time) DeviceChallenge {
+	g.clearChallenge(userID)
+	ch := DeviceChallenge{UserID: userID, At: now}
+	g.Challenges = append(g.Challenges, ch)
+	return ch
+}
+
+// clearChallenge drops the person's device challenge; it reports whether there was one.
+func (g *GateRecord) clearChallenge(userID string) bool {
+	n := len(g.Challenges)
+	g.Challenges = slices.DeleteFunc(g.Challenges, func(ch DeviceChallenge) bool { return ch.UserID == userID })
+	return len(g.Challenges) != n
 }
 
 func (sn presenceSnapshot) shows(alias string, slot int) bool {
@@ -83,10 +248,14 @@ func (s *Service) snapshot(ctx context.Context, loc Location, epoch int, room st
 	}
 	defer release()
 	present, err := s.cf.transport.Presence(ctx, room)
-	if err != nil {
+	truncated := errors.Is(err, p.ErrTruncated)
+	if err != nil && !truncated {
 		return presenceSnapshot{}, err
 	}
-	sn := presenceSnapshot{At: now, Present: present}
+	if truncated {
+		logus.Warningf(ctx, "meetingus room: presence listed more than one page; reading the room as everyone shown: epoch=%d listed=%d", epoch, len(present))
+	}
+	sn := presenceSnapshot{At: now, Present: present, Truncated: truncated}
 	s.readbacks.store(key, sn)
 	return sn, nil
 }
@@ -132,7 +301,7 @@ func (g *GateRecord) checkSlots(userID, alias string, maxDevices int, sn presenc
 		if !g.slotBusy(userID, alias, slot) {
 			return slotCheck{slot: slot}
 		}
-		if slices.Contains(shown, slot) {
+		if slices.Contains(shown, slot) || sn.Truncated {
 			continue
 		}
 		out.allShown = false
@@ -521,6 +690,9 @@ func (g *GateRecord) unsettled(pe ParticipantEntry) bool {
 // what it confirms. One transaction: the gate, then the documents, then the
 // writes. It returns how many credentials it retired.
 func (s *Service) applyReadback(ctx context.Context, loc Location, epoch int, sn presenceSnapshot, userID string) (int, error) {
+	if sn.Truncated {
+		return 0, nil // a partial listing proves no absence and no session: nothing to record
+	}
 	n := 0
 	err := s.rw(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		n = 0
@@ -550,6 +722,7 @@ func (s *Service) applyReadback(ctx context.Context, loc Location, epoch int, sn
 				*d = ConnectionsRecord{Epoch: epoch, Alias: pe.Alias, Sessions: []SessionFact{}}
 			}
 			docChanged := false
+			changed = g.observeShown(pe.Alias, sn, d) || changed
 			stored := d.keepHistory(func() {
 				docChanged = d.observe(sn, pe.Alias, knownSlots(g, d, pe.UserID, pe.Alias), s.cf.confirm, s.cf.freshness)
 				changed = g.setMarkers(pe.Alias, d.Markers()) || changed

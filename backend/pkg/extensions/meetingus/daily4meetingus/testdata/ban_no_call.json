@@ -1,0 +1,21 @@
+{
+  "provisional": true,
+  "name": "ban_no_call",
+  "request": {
+    "method": "POST",
+    "path": "/v1/rooms/grpt-abcdefghijklmnopqrstuvwxyz0123456789ABCD/eject",
+    "body": {
+      "user_ids": [
+        "abcdefghijklmnopqrstuvwxyz012345-1"
+      ],
+      "ban": true
+    }
+  },
+  "response": {
+    "status": 404,
+    "body": {
+      "error": "not-found",
+      "info": "room grpt-abcdefghijklmnopqrstuvwxyz0123456789ABCD does not seem to be hosting a call currently"
+    }
+  }
+}

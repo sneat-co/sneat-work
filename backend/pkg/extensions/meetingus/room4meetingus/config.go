@@ -29,6 +29,19 @@ const (
 	// readbacks at least this far apart that both leave the slot out
 	// (ruling R2-M1).
 	DefaultConfirmInterval = 20 * time.Second
+	// PresenceDepartureLag is how long the provider's presence may still list
+	// a connection after it ended. Measured against real Daily on
+	// 2026-11-13: a departure (exit, tab closed, offline) stayed listed for
+	// 28.8-33.6 s, while a join showed within 0.4-0.8 s. Presence is
+	// therefore conservative: a connection it leaves out is gone, but one it
+	// shows may have ended up to this long ago. No rule may read "shown" as
+	// "still connected" within this lag (ban confirmation, device slots).
+	// 45 s leaves a 11.4 s margin over the worst measured case (review 2
+	// minor 2; the fake defaults to 34 s, just over it).
+	PresenceDepartureLag = 45 * time.Second
+	// ChallengeTTL is how long a device challenge (GateRecord.Challenges)
+	// stays open: a retry within it is judged against it.
+	ChallengeTTL = 2 * PresenceDepartureLag
 	// MaxGateEntries caps participants + open admissions + live credentials +
 	// connections of one epoch gate. At the largest field sizes an entry is
 	// under 700 B, so the gate stays far below the 1 MiB document limit; at the
@@ -36,6 +49,35 @@ const (
 	MaxGateEntries = 800
 	// DefaultSettleTimeout bounds a final settle transaction (WithSettleTimeout).
 	DefaultSettleTimeout = 10 * time.Second
+	// DefaultSweepInterval is the longest an open epoch goes without a
+	// lifecycle sweep (WithSweepInterval).
+	DefaultSweepInterval = time.Minute
+	// MaxEpochs bounds the epochs of one room (rollovers after a move or a
+	// failed provider room); beyond it an entry is provider_unavailable.
+	MaxEpochs = 8
+	// TickBatch is the most epochs one Tick sweeps.
+	TickBatch = 50
+	// maxCloseRetires bounds the credentials one closing transaction
+	// retires (each is a credentialLog write; Firestore allows 500).
+	maxCloseRetires = 400
+	// TickBudget bounds one Tick's wall time (the room clock): no sweep
+	// starts after it; More reports what is left.
+	TickBudget = 20 * time.Second
+	// MaxSweepAttempts is how many consecutive failed sweeps a queue row
+	// gets (re-dated with backoff each time) before it is parked.
+	MaxSweepAttempts = 8
+	// ParkedRetryAfter is how long a row parked after MaxSweepAttempts rests
+	// before Tick restores it for one more sweep (review N1): a gate that
+	// still fails is parked again at once, so a permanently broken one costs
+	// about three transactions an hour, and one that recovered (storage back,
+	// a configuration fixed) is swept, and closed if past its close, within
+	// the hour without an operator. RequeueParked does it at once.
+	ParkedRetryAfter = time.Hour
+	// parkedRestoreBatch bounds the parked rows one Tick restores.
+	parkedRestoreBatch = 10
+	// tickRounds bounds the queries of one Tick (rows that failed are
+	// re-dated out of the due window, so later rounds reach real rooms).
+	tickRounds = 4
 	// openAdmissionsSlack: one person may hold maxDevices+2 open admissions.
 	openAdmissionsSlack = 2
 	maxScheduleSpan     = 23 * time.Hour
@@ -136,6 +178,7 @@ type config struct {
 	readback     time.Duration
 	confirm      time.Duration
 	limiter      RateLimiter
+	sweep        time.Duration // the longest an open epoch goes without a lifecycle sweep (Tick)
 	feed         *ProviderFeed
 	bad          bool
 }
@@ -267,6 +310,11 @@ func WithSettleTimeout(d time.Duration) Option { return func(cf *config) { cf.se
 // WithRateLimiter replaces the default in-memory limiter (see DefaultRateLimits); nil keeps the default.
 func WithRateLimiter(l RateLimiter) Option { return func(cf *config) { cf.limiter = l } }
 
+// WithSweepInterval sets the longest an open epoch waits between two
+// lifecycle sweeps (Tick), the safety net for a missed schedule-change or
+// revocation trigger (5s..10min, default DefaultSweepInterval).
+func WithSweepInterval(d time.Duration) Option { return func(cf *config) { cf.sweep = d } }
+
 // WithSleep replaces the wait used between polls (tests).
 func WithSleep(f func(context.Context, time.Duration) error) Option {
 	return func(cf *config) { cf.sleep = f }
@@ -283,7 +331,8 @@ func (cf *config) validate() error {
 		within(cf.freshness, time.Second, time.Minute) && within(cf.claimTTL, 5*time.Second, 2*time.Minute) &&
 		within(cf.poll, time.Millisecond, 5*time.Second) && within(cf.work, 10*time.Second, 10*time.Minute) &&
 		within(cf.readback, time.Second, time.Minute) &&
-		within(cf.confirm, max(5*time.Second, cf.readback), 5*time.Minute) && within(cf.settle, time.Second, time.Minute) && cf.limiter != nil
+		within(cf.confirm, max(5*time.Second, cf.readback), 5*time.Minute) && within(cf.settle, time.Second, time.Minute) && cf.limiter != nil &&
+		within(cf.sweep, 5*time.Second, 10*time.Minute)
 	for id, b := range cf.products {
 		ok = ok && productPattern.MatchString(string(id)) && b.Authority != nil && b.Schedule != nil && b.Meetings != nil &&
 			b.Meetings.ExtensionID() == id && (!b.ConsentMemberStatusVisible || b.Disclosure != nil && b.Roster != nil)

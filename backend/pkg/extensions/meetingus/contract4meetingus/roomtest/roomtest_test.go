@@ -158,3 +158,60 @@ func TestGuardDetectsViolation(t *testing.T) {
 		t.Fatal(bad)
 	}
 }
+
+func TestScheduleMoveAndCancel(t *testing.T) {
+	at := time.Unix(1000, 0)
+	s := NewSchedule(c.Schedule{OccurrenceRevision: "r1", OpensAt: at, StartsAt: at, EndsAt: at})
+	s.Move("r2", time.Hour)
+	got := s.Get()
+	if got.OccurrenceRevision != "r2" || !got.OpensAt.Equal(at.Add(time.Hour)) || !got.StartsAt.Equal(at.Add(time.Hour)) ||
+		!got.EndsAt.Equal(at.Add(time.Hour)) || got.Cancelled {
+		t.Fatalf("%+v", got)
+	}
+	s.Cancel()
+	if !s.Get().Cancelled {
+		t.Fatal("not cancelled")
+	}
+}
+
+type failingRW struct{ dal.ReadwriteTransaction }
+
+func (failingRW) GetMulti(context.Context, []record.Record) error { return errors.New("read failed") }
+
+func TestLifecycleFake(t *testing.T) {
+	db := dalgo2memory.New(dalgo2memory.FirestoreProfile())
+	ctx := context.Background()
+	f := NewLifecycle()
+	sub := c.Subject{Product: "commitius", SpaceID: "s1", MeetingID: "m1"}
+	rev := c.Revocation{Product: "commitius", SpaceID: "s1", MeetingID: "m1", UserID: "u1", Reason: c.ReasonRevokedMisconduct}
+	err := db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		f.ReadThrough(record.NewKeyWithID("members", "u1"))
+		if err := f.ScheduleChangedInTx(ctx, tx, c.ScheduleChange{Subject: sub, Revision: "r2"}); err != nil {
+			return err
+		}
+		if err := f.RevokeInTx(ctx, tx, rev); err != nil {
+			return err
+		}
+		if err := f.RevokeInTx(ctx, failingRW{tx}, rev); err == nil {
+			t.Fatal("read error not returned")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ScheduleChanged(ctx, sub); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Revoke(ctx, rev); err != nil {
+		t.Fatal(err)
+	}
+	f.Fail(errors.New("down"))
+	if err := f.Revoke(ctx, rev); err == nil {
+		t.Fatal("no error")
+	}
+	if len(f.ScheduleChanges()) != 2 || len(f.Revocations()) != 2 || f.InTxCalls() != 2 || f.Revocations()[0] != rev {
+		t.Fatal(f.ScheduleChanges(), f.Revocations(), f.InTxCalls())
+	}
+	var _ c.RoomLifecycle = (*Lifecycle)(nil)
+}

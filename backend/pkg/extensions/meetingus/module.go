@@ -39,10 +39,43 @@ func Module() extension.Config {
 // interlock's read side are roomconsent4meetingus.New(room) (WithdrawInTx,
 // Withdraw, MayRecordNow), for hosts to wire.
 func ModuleWithRoom(opts ...room4meetingus.Option) (extension.Config, error) {
-	svc, err := room4meetingus.New(opts...)
+	m, err := NewRoomModule(opts...)
 	if err != nil {
 		return nil, err
 	}
+	return m.Config, nil
+}
+
+// RoomModule is ModuleWithRoom's extension together with the room service
+// it mounts, for a host that drives the room lifecycle (F11).
+type RoomModule struct {
+	// Config is the extension, exactly as ModuleWithRoom returns it.
+	Config extension.Config
+	// Room is the room service behind Config. The host calls Room.Tick(ctx)
+	// on its own schedule (again at the returned NextDueAt, at once while
+	// More, at least every minute), alerts on Room.ParkedSweeps(ctx) > 0
+	// (and calls Room.RequeueParked(ctx) once the cause is fixed),
+	// Room.InvalidSweeps(ctx) > 0 and Room.StaleSweeps(ctx) > 0, and
+	// gives Room to the product as its contract4meetingus.RoomLifecycle
+	// (schedule changes, misconduct revocations).
+	Room *room4meetingus.Service
+}
+
+// NewRoomModule is ModuleWithRoom that also returns the room service. It is
+// additive: ModuleWithRoom is unchanged.
+func NewRoomModule(opts ...room4meetingus.Option) (RoomModule, error) {
+	svc, err := room4meetingus.New(opts...)
+	if err != nil {
+		return RoomModule{}, err
+	}
+	cfg, err := moduleWithRoom(svc)
+	if err != nil {
+		return RoomModule{}, err
+	}
+	return RoomModule{Config: cfg, Room: svc}, nil
+}
+
+func moduleWithRoom(svc *room4meetingus.Service) (extension.Config, error) {
 	routes := []extension.Option{
 		extension.RegisterRoutes(registerAbout),
 		extension.RegisterRoutes(func(handle extension.HTTPHandleFunc) { api4meetingus.RegisterRoomRoutes(handle, svc) }),

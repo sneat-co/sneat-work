@@ -8,6 +8,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 
+	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
 	p "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/provider4meetingus"
 )
 
@@ -42,6 +43,12 @@ func (e *entry) ensureProvider(ctx context.Context, epoch int) (GateRecord, erro
 		})
 		if err != nil {
 			return gate, err
+		}
+		switch {
+		case gate.State != GateOpen:
+			return gate, &closedError{reason: gate.closedRefusal()} // never create a room for a closing epoch
+		case !e.s.now().Before(gate.ClosesAt):
+			return gate, &closedError{reason: c.ReasonEnded} // nor for one past its deadline (the sweep closes it)
 		}
 		claimed := false
 		if gate.Provider.State != ProviderReady && gate.Provider.State != ProviderFailed && claimable(gate.Provider, e.s.now()) {
@@ -78,7 +85,7 @@ func (e *entry) claim(ctx context.Context, epoch int) (gate GateRecord, claimed 
 			return err
 		}
 		gate = *g
-		if !claimable(g.Provider, now) {
+		if g.State != GateOpen || !claimable(g.Provider, now) {
 			return nil
 		}
 		g.Provider = ProviderRecord{State: ProviderCreating, ClaimID: e.claimID(), ClaimUntil: now.Add(e.s.cf.claimTTL), URL: g.Provider.URL,
@@ -124,6 +131,9 @@ func (e *entry) ensure(ctx context.Context, epoch int, gate GateRecord) (GateRec
 			return nil
 		}
 		g.Provider = ProviderRecord{State: next, URL: pr.URL, Attempts: pr.Attempts, UpdatedAt: now}
+		if next == ProviderUnknown {
+			g.Provider.ClaimUntil = pr.ClaimUntil // a create with an unknown outcome may still apply until then
+		}
 		if next == ProviderReady {
 			g.Provider.URL = room.URL
 		}
@@ -139,6 +149,13 @@ func (e *entry) ensure(ctx context.Context, epoch int, gate GateRecord) (GateRec
 		return gate, errProvider
 	}
 	return gate, nil
+}
+
+// closedError: the epoch closed while the entry was under way.
+type closedError struct{ reason c.Reason }
+
+func (e *closedError) Error() string {
+	return "room4meetingus: epoch closed (" + string(e.reason) + ")"
 }
 
 // claimID identifies the claimant: the admission (one owner per admission).

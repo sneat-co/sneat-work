@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -214,6 +215,19 @@ func TestContractExpiryEjectBan(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := mk(t, cfg(serving(t, loadFixture(t, "ban")))).Ban(ctx, room, aliasA+"-1"); err != nil {
+		t.Fatal(err)
+	}
+	// observed 2026-11-13: a stale session id is 200 with nothing ejected;
+	// a ban with nobody in the call is 404 (nothing recorded)
+	if err := mk(t, cfg(serving(t, loadFixture(t, "eject_not_live")))).Eject(ctx, room, "fake-session-1"); !errors.Is(err, p.ErrNotLive) ||
+		p.UnknownOutcome(err) || p.DefinitelyNotApplied(err) {
+		t.Fatal(err)
+	}
+	if err := mk(t, cfg(serving(t, loadFixture(t, "ban_no_call")))).Ban(ctx, room, aliasA+"-1"); !errors.Is(err, p.ErrNotFound) {
+		t.Fatal(err)
+	}
+	// a 200 without ejectedIds says nothing about what happened
+	if err := mk(t, cfg(rt(func(*http.Request) (*http.Response, error) { return resp(200, `{}`), nil }))).Eject(ctx, room, "fake-session-1"); !p.UnknownOutcome(err) {
 		t.Fatal(err)
 	}
 }
@@ -811,7 +825,7 @@ func joinSlots(t *testing.T, c *Client, f *dailyfake.Fake, n int) []string {
 }
 
 func TestPresenceAndCap(t *testing.T) {
-	c, f, _ := fakeClient(t)
+	c, f, now := fakeClient(t)
 	ctx := context.Background()
 	_, err := c.Presence(ctx, "bad")
 	wantKind(t, err, p.KindInvalidRequest)
@@ -832,13 +846,17 @@ func TestPresenceAndCap(t *testing.T) {
 	if _, err := f.Join(room, over.Reveal()); !errors.Is(err, dailyfake.ErrRoomFull) {
 		t.Fatal("13th connection", err)
 	}
+	// the same device slot again displaces the older connection (Daily,
+	// 2026-11-13); presence lists both for ~30 s, de-duplicated to the newest
+	*now = now.Add(time.Second)
 	dup, _ := c.IssueEntryToken(ctx, p.TokenRequest{Room: room, Alias: al(t, aliasA), Slot: 1, NotBefore: t0, Expires: t0.Add(time.Minute)})
-	if _, err := f.Join(room, dup.Reveal()); !errors.Is(err, dailyfake.ErrDuplicateUser) {
+	newest, err := f.Join(room, dup.Reveal())
+	if err != nil {
 		t.Fatal("same device slot twice", err)
 	}
 	list, err = c.Presence(ctx, room)
-	if err != nil || len(list) != 12 || list[0].Alias.String() != aliasA || list[0].Slot != 1 || list[11].Slot != 12 {
-		t.Fatal(len(list), err)
+	if err != nil || len(list) != 12 || list[0].Alias.String() != aliasA || list[0].Slot != 1 || list[0].SessionID != newest || list[11].Slot != 12 {
+		t.Fatal(len(list), err, list[0])
 	}
 	f.Inject("GET", "/v1/rooms/", dailyfake.Fault{Status: 401})
 	_, err = c.Presence(ctx, room)
@@ -858,14 +876,13 @@ func TestPresenceMismatches(t *testing.T) {
 	page := func(total string, entries ...string) string {
 		return `{"total_count":` + total + `,"data":[` + strings.Join(entries, ",") + `]}`
 	}
-	many := make([]string, 25)
+	many := make([]string, maxPresence+1)
 	for i := range many {
 		many[i] = entry(func(map[string]any) {})
 	}
 	for name, body := range map[string]string{
 		"no total":         `{"data":[]}`,
-		"total differs":    page("2", entry(func(map[string]any) {})),
-		"too many":         page("25", many...),
+		"total below data": page("0", entry(func(map[string]any) {})),
 		"other room":       page("1", entry(func(m map[string]any) { m["room"] = "other" })),
 		"empty id":         page("1", entry(func(m map[string]any) { m["id"] = "" })),
 		"bad id":           page("1", entry(func(m map[string]any) { m["id"] = "a b" })),
@@ -878,6 +895,31 @@ func TestPresenceMismatches(t *testing.T) {
 		_, err := serve(body).Presence(context.Background(), room)
 		if p.KindOf(err) != p.KindMismatch {
 			t.Fatalf("%s: %v", name, err)
+		}
+	}
+}
+
+// Review 2 minor 3: more listings than one page (our bound, or the
+// provider's total above the page) is not a failure: the de-duplicated
+// partial list with KindTruncated.
+func TestPresenceTruncated(t *testing.T) {
+	serve := func(body string) *Client {
+		return mk(t, cfg(rt(func(*http.Request) (*http.Response, error) { return resp(200, body), nil })))
+	}
+	entry := func(i int) string {
+		return `{"id":"s` + strconv.Itoa(i) + `","userId":"` + aliasA + `-1","room":"` + room + `","joinTime":"2027-01-15T08:00:` + fmt.Sprintf("%02d", i%60) + `Z"}`
+	}
+	many := make([]string, maxPresence+1)
+	for i := range many {
+		many[i] = entry(i)
+	}
+	for name, body := range map[string]string{
+		"over our bound":     `{"total_count":` + strconv.Itoa(len(many)) + `,"data":[` + strings.Join(many, ",") + `]}`,
+		"provider paginated": `{"total_count":500,"data":[` + entry(1) + `]}`,
+	} {
+		got, err := serve(body).Presence(context.Background(), room)
+		if !errors.Is(err, p.ErrTruncated) || len(got) != 1 {
+			t.Fatalf("%s: %v %d", name, err, len(got))
 		}
 	}
 }
@@ -977,7 +1019,7 @@ func TestSetRoomExpiryUnsafeReadback(t *testing.T) {
 }
 
 func TestEjectAndBan(t *testing.T) {
-	c, f, _ := fakeClient(t)
+	c, f, now := fakeClient(t)
 	ctx := context.Background()
 	if _, err := c.EnsureRoom(ctx, room, p.GroupProfile(roomEnd)); err != nil {
 		t.Fatal(err)
@@ -994,13 +1036,23 @@ func TestEjectAndBan(t *testing.T) {
 	if err := c.Eject(ctx, room, ids[0]); err != nil {
 		t.Fatal(err)
 	}
-	if list, _ := c.Presence(ctx, room); len(list) != 1 || list[0].SessionID != ids[1] {
-		t.Fatal("eject did not end exactly that session", list)
+	// the ejected session is no longer live (presence still lists it for
+	// ~30 s): ejecting it again is not_live, the live one is ejected
+	if err := c.Eject(ctx, room, ids[0], ids[1]); !errors.Is(err, p.ErrNotLive) {
+		t.Fatal(err)
+	}
+	if list, _ := c.Presence(ctx, room); len(list) != 2 {
+		t.Fatal("presence lags departures", list)
+	}
+	ids = joinSlots(t, c, f, 1)
+	*now = now.Add(dailyfake.DefaultPresenceLag)
+	if list, _ := c.Presence(ctx, room); len(list) != 1 || list[0].SessionID != ids[0] {
+		t.Fatal("eject did not end exactly those sessions", list)
 	}
 	if err := c.Eject(ctx, ghost, ids[0]); !errors.Is(err, p.ErrNotFound) {
 		t.Fatal(err)
 	}
-	// ban: the user is ejected and a FRESH token cannot rejoin
+	// ban in a call: a FRESH token cannot rejoin while the call lasts
 	if err := c.Ban(ctx, "bad", aliasA+"-2"); !errors.Is(err, p.ErrInvalidRequest) {
 		t.Fatal(err)
 	}
@@ -1010,12 +1062,20 @@ func TestEjectAndBan(t *testing.T) {
 	if err := c.Ban(ctx, room, aliasA+"-2"); err != nil {
 		t.Fatal(err)
 	}
-	if list, _ := c.Presence(ctx, room); len(list) != 0 {
-		t.Fatal("ban did not eject", list)
-	}
 	fresh, _ := c.IssueEntryToken(ctx, p.TokenRequest{Room: room, Alias: al(t, aliasA), Slot: 2, NotBefore: t0, Expires: t0.Add(time.Minute)})
 	if _, err := f.Join(room, fresh.Reveal()); !errors.Is(err, dailyfake.ErrBanned) {
 		t.Fatal(err)
+	}
+	// the last connection is banned out: the call ends; a ban with nobody in
+	// the call is 404 and records nothing (the user then joins normally)
+	if err := c.Ban(ctx, room, aliasA+"-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Ban(ctx, room, aliasA+"-2"); !errors.Is(err, p.ErrNotFound) {
+		t.Fatal(err)
+	}
+	if _, err := f.Join(room, fresh.Reveal()); err != nil {
+		t.Fatal("a 404 ban was recorded", err)
 	}
 	// lost response: unknown outcome, never "applied or not" guessed
 	f.Inject("POST", "/v1/rooms/", dailyfake.Fault{Drop: true})
@@ -1491,6 +1551,19 @@ func TestBanAlias(t *testing.T) {
 		}
 		creds = append(creds, cr)
 	}
+	// nobody in the call: every batch is 404, nothing is recorded
+	if res, err := c.BanAlias(ctx, room, alias); !errors.Is(err, p.ErrNotFound) || len(res.Unconfirmed) != p.MaxDeviceSlot {
+		t.Fatal(res, err)
+	}
+	// another alias keeps a call in progress from now on, and is untouched
+	other, _ := c.IssueEntryToken(ctx, p.TokenRequest{Room: room, Alias: al(t, aliasB), Slot: 1, NotBefore: t0, Expires: t0.Add(time.Minute)})
+	otherID, err := f.Join(room, other.Reveal())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Join(room, creds[0].Reveal()); err != nil {
+		t.Fatal(err)
+	}
 	res, err := c.BanAlias(ctx, room, alias)
 	if err != nil || len(res.Unconfirmed) != 0 {
 		t.Fatal(res, err)
@@ -1500,10 +1573,8 @@ func TestBanAlias(t *testing.T) {
 			t.Fatalf("slot token %d joined after BanAlias: %v", i, err)
 		}
 	}
-	// another alias is untouched
-	other, _ := c.IssueEntryToken(ctx, p.TokenRequest{Room: room, Alias: al(t, aliasB), Slot: 1, NotBefore: t0, Expires: t0.Add(time.Minute)})
-	if _, err := f.Join(room, other.Reveal()); err != nil {
-		t.Fatal(err)
+	if list, _ := c.Presence(ctx, room); !slices.ContainsFunc(list, func(pp p.PresentParticipant) bool { return pp.SessionID == otherID }) {
+		t.Fatal("another alias was ejected", list)
 	}
 	// partial failure: the middle batch (slots 34..66) is lost, the others confirmed
 	f.Inject("POST", "/v1/rooms/", dailyfake.Fault{Status: 200, Apply: true, Body: "{}"}, dailyfake.Fault{Drop: true}, dailyfake.Fault{Status: 200, Apply: true, Body: "{}"})

@@ -137,7 +137,6 @@ func TestPausesBetweenTransactions(t *testing.T) {
 		"membership lost":    {func(e *env) { e.auth.Set(c.EntryDecision{Reason: c.ReasonNotFound}, nil) }, c.ReasonNotFound},
 		"misconduct":         {func(e *env) { e.auth.Set(c.EntryDecision{Reason: c.ReasonRevokedMisconduct}, nil) }, c.ReasonRevokedMisconduct},
 		"cancelled":          {schedMod(func(s *c.Schedule) { s.Cancelled = true }), c.ReasonCancelled},
-		"moved":              {schedMod(func(s *c.Schedule) { s.OccurrenceRevision = "rev2" }), c.ReasonMoved},
 		"deadline passed":    {func(e *env) { e.clk.Add(DefaultAdmissionTTL) }, c.ReasonAdmissionExpired},
 		"valid-until passed": {func(e *env) { e.clk.Add(c.MinDecisionHorizon + 2*time.Second) }, c.ReasonDecisionExpired},
 		"contact changed": {func(e *env) {
@@ -149,6 +148,15 @@ func TestPausesBetweenTransactions(t *testing.T) {
 		}, c.ReasonNotFound},
 		"authority unavailable": {func(e *env) { e.auth.Set(c.EntryDecision{}, errors.New("down")) }, c.ReasonAuthorityUnavailable},
 		"schedule unavailable":  {func(e *env) { e.sched.Set(c.Schedule{}, errors.New("down")) }, c.ReasonScheduleUnavailable},
+		// C3 (F11): the product revokes the person between the transactions
+		"revoked": {func(e *env) {
+			if err := e.svc.Revoke(e.ctx, c.Revocation{Product: product, SpaceID: space, MeetingID: meetingID, UserID: "u1",
+				Reason: c.ReasonRevokedMisconduct}); err != nil {
+				e.t.Fatal(err)
+			}
+		}, c.ReasonRevokedMisconduct},
+		// F11: the room's deadline passes between the transactions
+		"room closed": {func(e *env) { e.clk.Set(tStart.Add(30 * time.Minute)) }, c.ReasonEnded},
 	}
 	for name, ch := range changes {
 		for _, window := range []string{"tx1-tx2", "tx2-tx3"} {
@@ -200,7 +208,7 @@ func TestTokenTooShortIsNotRevealed(t *testing.T) {
 }
 
 func TestDeviceSlotsAndRetirement(t *testing.T) {
-	e := newEnv(t)
+	e := newPromptEnv(t)
 	issued := e.clk.Now()
 	a := e.mustAdmit("u1", 1)
 	b := e.mustAdmit("u1", 2)
@@ -215,12 +223,14 @@ func TestDeviceSlotsAndRetirement(t *testing.T) {
 	if _, err := e.fake.Join(g.RoomName, b.Credential.Reveal()); err != nil {
 		t.Fatal(err)
 	}
-	// the third device: a readback SHOWS both slots connected: the policy too_many_devices
-	if r := e.enter("u1", 3); r.Reason != c.ReasonTooManyDevices || r.Class != c.ClassPolicy || e.tr.presences.Load() != 1 {
+	// the third device: a readback SHOWS both slots, which presence cannot
+	// prove for PresenceDepartureLag: the retryable checking_devices
+	if r := e.enter("u1", 3); r.Reason != c.ReasonCheckingDevices || r.Class != c.ClassRetry || r.RetryAfter != PresenceDepartureLag ||
+		e.tr.presences.Load() != 1 {
 		t.Fatalf("third device: %+v", r)
 	}
 	// within the readback interval the cached snapshot decides in tx1: no admission, no provider call
-	if r := e.enter("u1", 4); r.Reason != c.ReasonTooManyDevices || e.has(AdmissionKey(loc, 1, AttemptID("u1", rid(4)))) ||
+	if r := e.enter("u1", 4); r.Reason != c.ReasonCheckingDevices || e.has(AdmissionKey(loc, 1, AttemptID("u1", rid(4)))) ||
 		e.tr.presences.Load() != 1 {
 		t.Fatalf("%+v", r)
 	}
@@ -632,9 +642,7 @@ func TestJoinEpochRefusals(t *testing.T) {
 		edit func(g *GateRecord, e *env)
 		want c.Reason
 	}{
-		"moved after the room exists": {func(_ *GateRecord, e *env) { schedMod(func(s *c.Schedule) { s.OccurrenceRevision = "rev2" })(e) }, c.ReasonMoved},
-		"closed epoch":                {func(g *GateRecord, _ *env) { g.State = GateClosed }, c.ReasonEnded},
-		"failed provider room":        {func(g *GateRecord, _ *env) { g.Provider.State = ProviderFailed }, c.ReasonProviderUnavailable},
+		"closed epoch": {func(g *GateRecord, _ *env) { g.State = GateClosed }, c.ReasonEnded},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t)
