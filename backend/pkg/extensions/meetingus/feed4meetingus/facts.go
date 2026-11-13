@@ -113,6 +113,12 @@ func readSnapshot(ctx context.Context, tx dal.ReadTransaction, loc room4meetingu
 	if !gateRec.Exists() {
 		return snapshot{}, ErrUnknownEpoch
 	}
+	return readSnapshotOf(ctx, tx, loc, epoch, s)
+}
+
+// readSnapshotOf reads the connections and the blocking inbox of an epoch
+// whose gate s already holds.
+func readSnapshotOf(ctx context.Context, tx dal.ReadTransaction, loc room4meetingus.Location, epoch int, s snapshot) (snapshot, error) {
 	recs := make([]record.Record, len(s.gate.Participants))
 	docs := make([]room4meetingus.ConnectionsRecord, len(recs))
 	for i, pe := range s.gate.Participants {
@@ -143,6 +149,17 @@ func readSnapshot(ctx context.Context, tx dal.ReadTransaction, loc room4meetingu
 // ErrUnknownEpoch; other read errors are returned as they are.
 func (f *Feed) FactsIn(ctx context.Context, tx dal.ReadTransaction, loc room4meetingus.Location, epoch int, now time.Time) (Facts, error) {
 	s, err := readSnapshot(ctx, tx, loc, epoch)
+	if err != nil {
+		return Facts{}, err
+	}
+	return s.facts(now, f.cf.LeaveGrace, f.cf.UnmatchedRetention), nil
+}
+
+// FactsOf is FactsIn for a caller that has already read the epoch's gate
+// in tx (PR 79 m6: the agenda reads the gate once). gate must be the
+// epoch's gate as read in tx; it is not read again.
+func (f *Feed) FactsOf(ctx context.Context, tx dal.ReadTransaction, loc room4meetingus.Location, epoch int, gate room4meetingus.GateRecord, now time.Time) (Facts, error) {
+	s, err := readSnapshotOf(ctx, tx, loc, epoch, snapshot{gate: gate, docs: map[string]room4meetingus.ConnectionsRecord{}})
 	if err != nil {
 		return Facts{}, err
 	}

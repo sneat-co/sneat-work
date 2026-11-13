@@ -89,9 +89,13 @@ marked where it applies.
      same `RetryKey` is never asked for again. A run earlier than that is
      still an early no-op.
    - `FactsIn(ctx, tx, loc, epoch, now)` (F16b) reads the same snapshot as
-     `ConnectionFacts`, but through the caller's transaction. The agenda
-     adjustment transaction uses it so that its write is fenced by
-     everything it read.
+     `ConnectionFacts`, but through the caller's transaction (read-only).
+     `FactsOf(ctx, tx, loc, epoch, gate, now)` (PR 79 m6) is the same for a
+     caller that already read the epoch's gate in tx: the agenda's snapshot
+     load reads the gate once. The agenda adjustment transaction reads no
+     connection facts at all: it validates against the agenda's snapshot
+     facts (at most 1 s old), so it never contends with webhook writes
+     (see roomagenda4meetingus).
    - `ListUnprocessed(ctx, after, limit)` pages over the pending events in
      order of receipt, with a cursor (`queue`: fixed-width `receivedAt` + `~`
      + id, present only while pending) and a limit of 1..500. Old unmatched

@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/provider4meetingus"
+	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/room4meetingus"
 )
 
 // m1: a scheduled retry that fires within TokenSkew before its due time is
@@ -84,9 +86,23 @@ func TestReview4FactsInCallerTx(t *testing.T) {
 		if _, err := e.feed.FactsIn(ctx, tx, loc, 2, e.clk.Now()); !errors.Is(err, ErrUnknownEpoch) {
 			t.Fatal(err)
 		}
+		gate := room4meetingus.GateRecord{}
+		if err := tx.Get(ctx, record.NewRecordWithData(room4meetingus.EpochKey(loc, 1), &gate)); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := e.feed.FactsOf(ctx, tx, loc, 1, gate, e.clk.Now()); err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("FactsOf: %+v %v", got, err) // the gate is passed in (PR 79 m6)
+		}
+		if _, err := e.feed.FactsOf(ctx, failGetTx{tx}, loc, 1, gate, e.clk.Now()); !errors.Is(err, errFault) {
+			t.Fatal(err)
+		}
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 }
+
+type failGetTx struct{ dal.ReadTransaction }
+
+func (failGetTx) GetMulti(context.Context, []record.Record) error { return errFault }
