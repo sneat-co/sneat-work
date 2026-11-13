@@ -179,6 +179,7 @@ func retryDelay(n int) time.Duration {
 func (f *Feed) Process(ctx context.Context, id string) (EventState, error) {
 	var state EventState
 	var retryAt *time.Time
+	var received time.Time // zero until the event was read
 	err := rw(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		now := f.cf.Now()
 		retryAt = nil
@@ -190,7 +191,7 @@ func (f *Feed) Process(ctx context.Context, id string) (EventState, error) {
 		if !evRec.Exists() {
 			return ErrUnknownEvent
 		}
-		state = ev.State
+		state, received = ev.State, ev.ReceivedAt
 		switch {
 		case !ev.Pending:
 			return nil
@@ -199,7 +200,9 @@ func (f *Feed) Process(ctx context.Context, id string) (EventState, error) {
 			state = ev.State
 			return tx.Set(ctx, evRec)
 		case ev.NextAttemptAt != nil && now.Before(*ev.NextAttemptAt):
-			return nil // not due yet
+			at := *ev.NextAttemptAt
+			retryAt = &at // a retry that fired early: the chain goes on at the due time (R2-M3)
+			return nil
 		}
 		in := room4meetingus.ConnectionInput{Account: ev.Account, Mode: ev.Mode, RoomName: ev.RoomName, Left: ev.Kind == string(p.EventLeft),
 			ProviderUserID: ev.UserID, SessionID: ev.SessionID, DurationKnown: ev.DurationKnown, ReceivedAt: ev.ReceivedAt}
@@ -229,13 +232,24 @@ func (f *Feed) Process(ctx context.Context, id string) (EventState, error) {
 		state = ev.State
 		return tx.SetMulti(ctx, append(writes, evRec))
 	})
-	if err != nil && !errors.Is(err, ErrUnknownEvent) {
+	switch {
+	case errors.Is(err, ErrUnknownEvent):
+		return state, err
+	case err != nil:
+		// every failure reschedules itself, so no retry chain ends on a
+		// storage error (R2-M3): backoff by the event's age when it was read
+		// (each retry about doubles it), else the first delay
+		now := f.cf.Now()
+		delay := firstRetry
+		if !received.IsZero() {
+			delay = min(max(now.Sub(received), firstRetry), maxRetryDelay)
+		}
+		f.scheduleRetry(ctx, id, now.Add(delay))
 		return "", fmt.Errorf("%w: %w", ErrStorage, err)
-	}
-	if err == nil && retryAt != nil {
+	case retryAt != nil:
 		f.scheduleRetry(ctx, id, *retryAt)
 	}
-	return state, err
+	return state, nil
 }
 
 // inboxRow is one inbox record read by a query.
@@ -247,7 +261,11 @@ type inboxRow struct {
 // ListUnprocessed pages over the Pending events (received or unmatched) in
 // order of receipt: up to limit (1..500) ids after the cursor `after` ("" for
 // the start), and the cursor of the next page ("" when this is the last).
-// A sweeper calls Process on each; Process skips those not yet due.
+// A sweeper calls Process on each: Process skips (and reschedules) those not
+// yet due, and stores expired_unmatched for an unmatched event past the
+// retention horizon. Until it runs, ConnectionFacts already REPORTS such an
+// event as expired_unmatched (computed on read, ruling R2-M3), so expiry
+// never depends on a retry or sweeper running.
 func (f *Feed) ListUnprocessed(ctx context.Context, after string, limit int) ([]string, string, error) {
 	if limit < 1 || limit > 500 {
 		return nil, "", ErrInvalidConfig

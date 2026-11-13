@@ -188,9 +188,8 @@ func (f *Feed) Ingest(ctx context.Context, raw []byte, header http.Header) (Resu
 	if stored.Pending {
 		st, err := f.Process(ctx, id)
 		if err != nil {
-			// acknowledged anyway (the event is durable); a retry is scheduled
+			// acknowledged anyway (the event is durable); Process scheduled a retry
 			logus.Errorf(ctx, "meetingus feed: event stored, processing deferred: room=%s event=%s", ev.Room, id)
-			f.scheduleRetry(ctx, id, now.Add(firstRetry))
 		} else {
 			res.State = st
 		}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
+	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/internal/dailyfake"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/room4meetingus"
 )
 
@@ -117,21 +118,28 @@ func TestReviewLostLeaveLockout(t *testing.T) {
 	if res.Outcome != room4meetingus.OutcomeAdmitted || att.State != room4meetingus.AttemptAdmitted {
 		t.Fatalf("%+v %+v", res, att)
 	}
-	// the sessions the readback showed ended are lost leaves now (settleable)
+	// one readback settles nothing: still open sessions; a second one
+	// ConfirmInterval later shows them ended: lost leaves (settleable)
+	fs, _ = e.feed.ConnectionFacts(e.ctx, loc, 1)
+	if slices.ContainsFunc(fs.Gaps, func(g Gap) bool { return g.Code == room4meetingus.GapLostLeave }) {
+		t.Fatalf("%+v", fs.Gaps)
+	}
+	e.clk.Add(room4meetingus.DefaultConfirmInterval)
+	if _, err := e.svc.RetireCredentials(e.ctx, loc, 1); err != nil {
+		t.Fatal(err)
+	}
 	fs, _ = e.feed.ConnectionFacts(e.ctx, loc, 1)
 	if !slices.Contains(fs.Gaps, Gap{Code: room4meetingus.GapLostLeave, Class: room4meetingus.GapSettleable, ContactID: "c-u1"}) {
 		t.Fatalf("%+v", fs.Gaps)
 	}
-	// a readback that cannot be taken is a service refusal (counts toward review)
+	// a readback that fails is a service refusal (counts toward review)
 	e2 := newEnv(t)
 	e2.admitted("u1", 1)
 	e2.admitted("u1", 2)
 	e2.deliver(e2.signed(join("ja", e2.roomName(), e2.userID("u1", 1), "sa", e2.clk.Now()).body()))
 	e2.deliver(e2.signed(join("jb", e2.roomName(), e2.userID("u1", 2), "sb", e2.clk.Now()).body()))
-	e2.clk.Add(room4meetingus.DefaultTokenLifetime + room4meetingus.DefaultPresenceFreshness)
-	if _, err := e2.svc.RetireCredentials(e2.ctx, loc, 1); err != nil { // takes the room's readback for this interval
-		t.Fatal(err)
-	}
+	e2.clk.Add(2 * time.Minute)
+	e2.fake.Inject("GET", "/v1/rooms/"+e2.roomName()+"/presence", dailyfake.Fault{Status: 503})
 	if r := e2.enter("u1", 3); r.Reason != c.ReasonPresenceUnavailable || r.Class != c.ClassService {
 		t.Fatalf("%+v", r)
 	}
@@ -335,7 +343,7 @@ func TestReviewBacklogGap(t *testing.T) {
 	}
 	s.blocking = append(s.blocking[:1], inboxRow{ID: "odd", Rec: InboxRecord{State: StateProcessed}})
 	s.blocking = append(s.blocking, make([]inboxRow, maxBlockingRead)...)
-	fs := s.facts(time.Unix(0, 0), time.Minute)
+	fs := s.facts(time.Unix(0, 0), time.Minute, DefaultUnmatchedRetention)
 	if fs.Complete || fs.Participants["c-a"] || !slices.ContainsFunc(fs.Gaps, func(g Gap) bool { return g.Code == GapBacklog }) ||
 		!slices.ContainsFunc(fs.Gaps, func(g Gap) bool { return g.Code == GapMalformed && g.EventID == "odd" }) {
 		t.Fatalf("%+v", fs.Gaps)

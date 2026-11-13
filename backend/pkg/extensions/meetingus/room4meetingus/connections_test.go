@@ -556,7 +556,7 @@ func TestRetirementConsultsRecordedConnections(t *testing.T) {
 	_ = e.fake.Leave(s1)
 	_ = e.fake.Leave(s2)
 	e.mustApply(f2.leave(s2, 1, at, time.Minute))
-	e.clk.Add(DefaultTokenLifetime + DefaultPresenceFreshness)
+	e.clk.Add(reuseAfter)
 	n, err := e.svc.RetireCredentials(e.ctx, loc, 1)
 	if err != nil || n != 1 {
 		t.Fatal(n, err)

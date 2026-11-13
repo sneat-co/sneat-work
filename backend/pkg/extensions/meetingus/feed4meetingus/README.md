@@ -21,8 +21,9 @@ is mounted only by `meetingus.ModuleWithRoom` when the room options include
 
 ## Decisions (fail-closed where the documents are silent or conflict)
 
-Rulings M1–M3 and m1–m7 (review of PR 78, 2026-11-13) are **pending founder
-confirmation**; each is marked where it applies.
+Rulings M1–M3 and m1–m7 (review r1 of PR 78) and R2-M1–R2-M3, R2-m1–R2-m3
+(review r2), all of 2026-11-13, are **pending founder confirmation**; each is
+marked where it applies.
 
 1. **Daily format is provisional.** It is seeded from the legacy
    `daily4commitius/webhook.go`, not captured. Open questions 25–33 are in
@@ -61,6 +62,14 @@ confirmation**; each is marked where it applies.
      bound to a delayed task). The default port schedules nothing and logs
      ERROR. The event stays `received` and `pending`. A duplicate delivery of
      a pending event retries it too.
+   - **The retry chain cannot be lost (ruling R2-M3).** `Process` itself
+     reschedules on every path that leaves the event pending: a retry that
+     fires before `nextAttemptAt` reschedules for the due time; any storage
+     failure reschedules with backoff by the event's age (each retry about
+     doubles it, 1 min..1 h; 1 min when the event could not even be read).
+     The `EventRetry` contract is at-least-once: the host must retry a
+     failed delayed task rather than drop it, and `ListUnprocessed` remains
+     the safety net.
    - `ListUnprocessed(ctx, after, limit)` pages over the pending events in
      order of receipt, with a cursor (`queue`: fixed-width `receivedAt` + `~`
      + id, present only while pending) and a limit of 1..500. Old unmatched
@@ -75,6 +84,11 @@ confirmation**; each is marked where it applies.
      before `nextAttemptAt` is a no-op.
    - After the horizon it becomes `expired_unmatched`: kept and flagged, no
      longer pending, still blocking its room (a manual gap).
+   - Expiry does not depend on a retry or sweeper running (R2-M3): from the
+     horizon on, `ConnectionFacts` REPORTS a still-pending unmatched event as
+     `expired_unmatched` and a still-`received` one (processing kept
+     failing) as `stalled`, both manual, so F19b never waits on a
+     self-healing gap forever; `Process` stores the expiry when it next runs.
    - "Unknown room" means no locator for (account, mode, room). "Unknown
      epoch" means the locator's gate is missing or names another room.
      "Unknown identity" means the user id is not an alias-slot of a
@@ -137,17 +151,23 @@ confirmation**; each is marked where it applies.
       (about 110 KB). Events of further sessions are only counted
       (`overflowEvents`), and the facts become incomplete.
     - **Gate markers.** At most one per slot of each participant: the
-      earliest still-connected session of that slot, or, when a session past
-      the 256 cap joined the slot after its last readback, one `unresolved`
+      earliest session of that slot not ended, or, when a session past the
+      256 cap joined the slot after its confirmed absence, one `unresolved`
       marker for that slot. No leave clears an unresolved marker (the
-      overflowed session's leave cannot be matched); a presence readback does.
-    - **No lockout (ruling M1).** A member is never locked out by the
-      system's own uncertainty: when no slot is free only because of open or
-      unresolved markers or unretired expired credentials, Enter takes a fresh
-      presence readback (rate-limited as retirement is) and clears the markers
-      of sessions the provider no longer shows. Only sessions the provider
-      still shows count. A readback that fails or is throttled is the service
-      refusal `presence_unavailable`, never `too_many_devices`. See
+      overflowed session's leave cannot be matched); a CONFIRMED absence
+      (two readbacks `ConfirmInterval` apart) does.
+    - **Slots on readbacks (rulings M1, R2-M1, R2-M2).** One readback that
+      leaves a slot out lets the same person ALLOCATE it once its blockers
+      are decidable, superseding the old credential, which stays in the
+      recording safety set; retirement and marker removal need a leave or a
+      second readback. A superseded device that reappears is
+      `superseded_live` (manual; the room becomes unsafe to record). Refusals
+      while the room is still finding out are the retryable
+      `checking_devices` with `retryAfter`; `too_many_devices` only when a
+      readback shows every slot connected; a failed readback is
+      `presence_unavailable`. The member is not locked out longer than a
+      bounded worst case (about 80 s with defaults) plus however long the
+      provider keeps listing a crashed device. See
       `../room4meetingus/README.md`.
 13. **Completeness and gap classes (rulings M3 and m3).**
     `ConnectionFacts` returns the intervals, `Complete`, a per-participant
@@ -157,11 +177,11 @@ confirmation**; each is marked where it applies.
       `open_session` (a session still open before `ClosesAt` + `LeaveGrace`,
       default 5 min), `backlog` (more than 100 blocking events);
     - **(b) settleable** by a later readback or the analytics reconciliation —
-      `lost_leave` (open after close + grace, or shown ended by a readback),
+      `lost_leave` (open after close + grace, or shown ended by two readbacks),
       `duration_unknown`, `join_unknown`, `overflow`;
     - **(c) always manual** — `conflict`, `malformed`, `expired_unmatched`,
-      `join_unattributed`, and the other anomalies (`join_after_close`,
-      `join_unrevealed`).
+      `stalled`, `join_unattributed`, `superseded_live`, and the other
+      anomalies (`join_after_close`, `join_unrevealed`).
 
     `Complete` is false while any gap of any class exists, including a
     session still open. A gap of a participant makes that participant
@@ -194,18 +214,24 @@ confirmation**; each is marked where it applies.
 | Path | Record |
 |---|---|
 | `ext/meetingus/providerInbox/{digest}` | `InboxRecord`: one provider event in neutral form. It holds `providerAt` and `receivedAt`, the state, `pending`, `queue` and `nextAttemptAt` (retries), `blocksRoom` (completeness), plus the room it was applied to |
-| `spaces/{s}/ext/meetingus/rooms/{id}/epochs/{e}/connections/{alias}` | `room4meetingus.ConnectionsRecord`: the alias's sessions, overflow joins, per-slot readback absences and the latest readback |
-| `.../epochs/{e}` (gate) `connections` | markers derived from the connections documents |
+| `spaces/{s}/ext/meetingus/rooms/{id}/epochs/{e}/connections/{alias}` | `room4meetingus.ConnectionsRecord`: the alias's sessions, overflow joins, per-slot omission runs and confirmed absences, the latest applied readback, supersessions and reappearances |
+| `.../epochs/{e}` (gate) `connections`, `liveSuperseded`, credential `supersededAt` | markers and the superseded_live set derived from the connections documents |
 
-### Deploy notes (ruling m6)
+### Deploy notes (rulings m6 and R2-m3)
 
 - The existing client-deny rule on `ext/meetingus/**` already covers
   `ext/meetingus/providerInbox`; no new rule is needed.
-- Queries: `queue > cursor ORDER BY queue` (single field) and
-  `blocksRoom == room` (single-field equality). No composite index.
-- Inbox retention: processed events are deleted 90 days after processing,
-  by a later sweeper (recorded here, not built). Unmatched, expired and
-  malformed events are kept.
+- Queries, none needing a composite index:
+  - `providerInbox`: `queue > cursor ORDER BY queue` (single field);
+  - `providerInbox`: `blocksRoom == room` (single-field equality);
+  - `.../epochs/{e}/credentialLog`: `alias == ? AND slot == ?` in
+    `ApplyConnection` (equality only, served by merging the single-field
+    indexes; at most 100 entries read).
+- Inbox retention: every inbox event is deleted 90 days after it stopped
+  being pending: processed events 90 days after processing; unmatched,
+  `expired_unmatched` and malformed events 90 days after their receipt (the
+  attendance review of the session is long settled by then). A later sweeper
+  owns this (recorded here, not built).
 
 ## Transactions
 
@@ -221,9 +247,14 @@ transaction.
 
 - The webhook dispatcher in sneat-go, F13: `/v0/commitius/webhook/daily/{mode}`
   must call `Ingest` and forward `NotOurs` bytes to the mentorship handler.
-- Binding `Retry` to a delayed task, and a sweeper over `ListUnprocessed` +
-  `Process` as the safety net.
-- The 90-day sweeper of processed inbox events.
+- Binding `Retry` to a delayed task (at-least-once, retrying a failed task),
+  and a sweeper over `ListUnprocessed` + `Process` as the safety net.
+- The 90-day sweeper of inbox events.
+- The recording interlock (F25) reading `GateRecord.RecordingUnsafe()` and
+  the unretired (including superseded) credentials and markers as the safety
+  set.
+- F02: capture the provider's presence removal latency after a crash or tab
+  close (it bounds the `too_many_devices` wait of a rejoin).
 - The recording interlock and lifecycle close, which will consume the
   `deferred` events.
 - Capturing the live Daily webhook format (questions 25–33): a launch gate.
@@ -253,4 +284,9 @@ transaction.
   - `review_test.go`: the PR 78 review probes P1–P6 as regressions
     (order-independent conflict, unresolved-marker and lost-leave lockout,
     whitespace dedup, 12 simultaneous joins with every deferred event holding
-    a scheduled retry, unmatched backoff and expiry with cursor paging).
+    a scheduled retry, unmatched backoff and expiry with cursor paging);
+  - `review2_test.go`: the r2 probes R1–R6 (rejoin timeline after a reload,
+    a crash and a provider ghost; a stale presence response that must not
+    retire or empty the safety set; early and failed retries rescheduling;
+    expiry computed on read; randomised orders with conflicting duplicates;
+    overflow orders).

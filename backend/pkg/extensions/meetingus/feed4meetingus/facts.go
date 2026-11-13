@@ -31,6 +31,9 @@ const (
 	GapOpenSession = "open_session"
 	// GapBacklog: more blocking events than one read lists (self-healing).
 	GapBacklog = "backlog"
+	// GapStalled: a connection event still not processed (storage kept
+	// failing) UnmatchedRetention after its receipt (manual).
+	GapStalled = "stalled"
 )
 
 // maxBlockingRead bounds the blocking inbox events one facts read lists.
@@ -41,7 +44,7 @@ func GapClassOf(code string) room4meetingus.GapClass {
 	switch code {
 	case GapPending, GapUnmatched, GapOpenSession, GapBacklog:
 		return room4meetingus.GapSelfHealing
-	case GapExpiredUnmatched, GapMalformed:
+	case GapExpiredUnmatched, GapMalformed, GapStalled:
 		return room4meetingus.GapManual
 	}
 	return room4meetingus.GapClassOf(code)
@@ -124,8 +127,11 @@ func (f *Feed) read(ctx context.Context, loc room4meetingus.Location, epoch int)
 	return s, nil
 }
 
-// facts derives Facts from a snapshot at now.
-func (s snapshot) facts(now time.Time, grace time.Duration) Facts {
+// facts derives Facts from a snapshot at now. A pending event past the
+// retention horizon is reported by what it has become in effect (computed
+// on read, ruling R2-M3): unmatched as expired_unmatched, received as
+// stalled, both manual, so F19b never waits on a self-healing gap forever.
+func (s snapshot) facts(now time.Time, grace, retention time.Duration) Facts {
 	out := Facts{Intervals: map[string][]meetingtime4meetingus.Interval{}, Participants: map[string]bool{}}
 	add := func(code, contact, event string) {
 		out.Gaps = append(out.Gaps, Gap{Code: code, Class: GapClassOf(code), ContactID: contact, EventID: event})
@@ -157,6 +163,9 @@ func (s snapshot) facts(now time.Time, grace time.Duration) Facts {
 		}
 		code := map[EventState]string{StateReceived: GapPending, StateUnmatched: GapUnmatched, StateExpiredUnmatched: GapExpiredUnmatched,
 			StateMalformed: GapMalformed}[b.Rec.State]
+		if b.Rec.Pending && !now.Before(b.Rec.ReceivedAt.Add(retention)) {
+			code = map[EventState]string{StateReceived: GapStalled, StateUnmatched: GapExpiredUnmatched}[b.Rec.State]
+		}
 		if code == "" {
 			code = GapMalformed // an unexpected state never reads as complete
 		}
@@ -221,7 +230,7 @@ func (f *Feed) ConnectionFacts(ctx context.Context, loc room4meetingus.Location,
 	if err != nil {
 		return Facts{}, err
 	}
-	return s.facts(f.cf.Now(), f.cf.LeaveGrace), nil
+	return s.facts(f.cf.Now(), f.cf.LeaveGrace, f.cf.UnmatchedRetention), nil
 }
 
 // Connections returns the attributed provider connection intervals of one
@@ -273,7 +282,7 @@ func (f *Feed) FirstJoin(ctx context.Context, loc room4meetingus.Location, epoch
 			}
 		}
 	}
-	return best, found, s.facts(f.cf.Now(), f.cf.LeaveGrace).Complete, nil
+	return best, found, s.facts(f.cf.Now(), f.cf.LeaveGrace, f.cf.UnmatchedRetention).Complete, nil
 }
 
 func earlierJoin(a, b JoinFact) bool {

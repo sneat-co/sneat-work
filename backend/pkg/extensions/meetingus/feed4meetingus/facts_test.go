@@ -246,10 +246,19 @@ func TestGrowthBoundFlapping(t *testing.T) {
 		t.Fatalf("%+v %v", fs.Gaps, err)
 	}
 	// the overflowed slot is unresolved (its leaves cannot be matched) but
-	// never locks the member out: re-entry's readback clears it (ruling M1)
+	// never locks the member out: one readback that leaves it out allocates
+	// it (ruling R2-M1 (a)); the marker stays until a second readback
+	// ConfirmInterval later confirms it gone
 	e.clk.Add(room4meetingus.DefaultTokenLifetime + room4meetingus.DefaultPresenceFreshness + 1000*time.Second)
 	if r := e.enter("u1", 3); r.Outcome != room4meetingus.OutcomeAdmitted {
 		t.Fatalf("%+v", r)
+	}
+	if g := e.gate(); !g.HasUnresolvedConnections() {
+		t.Fatal("one readback cleared the unresolved marker")
+	}
+	e.clk.Add(room4meetingus.DefaultConfirmInterval)
+	if _, err := e.svc.RetireCredentials(e.ctx, loc, 1); err != nil {
+		t.Fatal(err)
 	}
 	if g := e.gate(); g.HasUnresolvedConnections() {
 		t.Fatalf("%+v", g.Connections)

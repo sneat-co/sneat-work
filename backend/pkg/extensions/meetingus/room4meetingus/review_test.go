@@ -80,7 +80,7 @@ func TestB1MemberEntryCompletesAfterDisconnect(t *testing.T) {
 		}
 		if res.Outcome == OutcomeAdmitted {
 			admitted++
-		} else if res.Reason != c.ReasonTooManyDevices {
+		} else if res.Reason != c.ReasonCheckingDevices { // nobody joined: unexpired credentials are undecided
 			t.Fatalf("%d: %+v", i, res)
 		}
 		if a := e.attempt("u1", i); !a.terminal() {
@@ -88,7 +88,7 @@ func TestB1MemberEntryCompletesAfterDisconnect(t *testing.T) {
 		}
 	}
 	g := e.gate(1)
-	if admitted != 2 || len(g.OpenAdmissions) != 0 || g.liveCredentials("u1") != 2 {
+	if admitted != 2 || len(g.OpenAdmissions) != 0 || g.activeCredentials("u1") != 2 {
 		t.Fatal(admitted, g.OpenAdmissions, g.Credentials)
 	}
 	// the work context is detached but bounded
@@ -96,7 +96,7 @@ func TestB1MemberEntryCompletesAfterDisconnect(t *testing.T) {
 		t.Fatal("work context not bounded", dl, ok)
 	}
 	// u1 can still enter with a fresh request once a slot frees
-	e.clk.Add(DefaultTokenLifetime + DefaultPresenceFreshness)
+	e.clk.Add(reuseAfter)
 	if r := e.enter("u1", 1000); r.Outcome != OutcomeAdmitted {
 		t.Fatalf("%+v", r)
 	}
@@ -118,19 +118,22 @@ func TestB1CancelledBeforeTheIntent(t *testing.T) {
 func TestB1CredentialLedgerIsCompacted(t *testing.T) {
 	e := newEnv(t)
 	n := 0
-	for cycle := 0; cycle < 20; cycle++ {
+	const cycles = 15
+	for cycle := 0; cycle < cycles; cycle++ {
 		e.mustAdmit("u1", n)
 		n++
 		e.mustAdmit("u1", n)
 		n++
-		e.clk.Add(DefaultTokenLifetime + DefaultPresenceFreshness)
+		e.clk.Add(reuseAfter)
 	}
 	g := e.gate(1)
 	b, _ := json.Marshal(g)
-	if len(g.Credentials) != 2 || g.RetiredCount != 38 || len(b) > 4096 {
+	// each entry's readback confirms the credentials two cycles back; the
+	// last cycle's are active and the one before is superseded, not retired
+	if len(g.Credentials) != 4 || g.RetiredCount != 2*cycles-4 || len(b) > 4096 {
 		t.Fatalf("credentials=%d retired=%d gate=%dB", len(g.Credentials), g.RetiredCount, len(b))
 	}
-	for i := 0; i < 38; i++ {
+	for i := 0; i < 2*cycles-4; i++ {
 		if l, ok := e.logged("u1", i); !ok || l.RetiredBy != retiredReadback {
 			t.Fatal(i, l)
 		}
@@ -383,7 +386,7 @@ func TestM2RetirementReadbacksAreRateLimited(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	e.clk.Add(DefaultTokenLifetime + DefaultPresenceFreshness)
+	e.clk.Add(reuseAfter)
 	before := e.tr.presences.Load()
 	for i := 10; i < 110; i++ {
 		if r := e.enter("u1", i); r.Reason != c.ReasonTooManyDevices {
@@ -412,7 +415,7 @@ func TestM2RetirementReadbacksAreRateLimited(t *testing.T) {
 func TestM2RetirementReadbackIsSingleFlight(t *testing.T) {
 	e := newEnv(t)
 	e.mustAdmit("u1", 1)
-	e.clk.Add(DefaultTokenLifetime + DefaultPresenceFreshness)
+	e.clk.Add(reuseAfter)
 	started, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	e.tr.presenceHook = func() { once.Do(func() { close(started) }); <-release }
@@ -423,8 +426,12 @@ func TestM2RetirementReadbackIsSingleFlight(t *testing.T) {
 		t.Fatal(n, err)
 	}
 	close(release)
-	if n := <-done; n != 1 || e.tr.presences.Load() != 1 {
+	if n := <-done; n != 0 || e.tr.presences.Load() != 1 { // one readback never retires
 		t.Fatal(n, e.tr.presences.Load())
+	}
+	e.clk.Add(DefaultConfirmInterval)
+	if n, err := e.svc.RetireCredentials(e.ctx, loc, 1); n != 1 || err != nil || e.tr.presences.Load() != 2 {
+		t.Fatal(n, err)
 	}
 	// the limiter evicts idle keys once it holds many
 	l := newReadbackLimiter()
@@ -704,12 +711,12 @@ func TestMinorLedgerStoresIssuedExpiry(t *testing.T) {
 	if cr := g.Credentials[g.credentialOf(AttemptID("u1", rid(2)))]; cr.ActualExpiry == nil || !cr.ActualExpiry.Equal(late) || cr.expiry() != late {
 		t.Fatal(cr)
 	}
-	e.clk.Set(tStart.Add(-5*time.Minute + 60*time.Second + DefaultPresenceFreshness)) // planned + F: not yet
-	if n, _ := e.svc.RetireCredentials(e.ctx, loc, 1); n != 1 {                       // only u2's
+	e.clk.Set(tStart.Add(-5*time.Minute + reuseAfter)) // past planned expiry: only u2's, after its confirmation
+	if n := e.retireConfirmed(); n != 1 {
 		t.Fatal(n)
 	}
-	e.clk.Set(late.Add(DefaultPresenceFreshness))
-	if n, _ := e.svc.RetireCredentials(e.ctx, loc, 1); n != 1 {
+	e.clk.Set(late.Add(reuseAfter - DefaultTokenLifetime))
+	if n := e.retireConfirmed(); n != 1 {
 		t.Fatal(n)
 	}
 	// a transport that reports no issued expiry: never revealed
@@ -991,7 +998,7 @@ func TestConcurrentSameUserSlots(t *testing.T) {
 				slots[cr.Slot]++
 			}
 		}
-		if admitted < 1 || admitted > 2 || g.liveCredentials("u1") > 2 || slots[1] > 1 || slots[2] > 1 || len(slots) > 2 {
+		if admitted < 1 || admitted > 2 || g.activeCredentials("u1") > 2 || slots[1] > 1 || slots[2] > 1 || len(slots) > 2 {
 			t.Fatalf("round %d: admitted=%d slots=%v", round, admitted, slots)
 		}
 	}
@@ -1136,7 +1143,7 @@ func TestR2PresenceReadbacksOverTime(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	e.clk.Add(DefaultTokenLifetime + DefaultPresenceFreshness)
+	e.clk.Add(reuseAfter)
 	before := e.tr.presences.Load()
 	for i := 10; i < 110; i++ {
 		e.clk.Add(time.Second)

@@ -39,6 +39,11 @@ const (
 	// (none covers its instant, or the one that does was retired as not
 	// issued). Such a session is never attendance.
 	AnomalyJoinUnattributed = "join_unattributed"
+	// AnomalySupersededLive: a device whose slot was given to a newer
+	// credential on one readback is shown still connected: the person had more
+	// live devices than allowed (ruling R2-M1). Derived (SupersededLive), not
+	// stored; the gate's LiveSuperseded makes the room unsafe to record.
+	AnomalySupersededLive = "superseded_live"
 )
 
 // Gap codes reported by ConnectionsRecord.Gaps (besides the anomalies).
@@ -185,7 +190,8 @@ func ApplyConnection(ctx context.Context, tx dal.ReadTransaction, in ConnectionI
 			doc.addAnomaly(AnomalyJoinUnrevealed)
 		}
 	}
-	if gate.setMarkers(alias.String(), doc.Markers()) {
+	markers := gate.setMarkers(alias.String(), doc.Markers())
+	if live := gate.setLiveSuperseded(alias.String(), doc.SupersededLive()); markers || live {
 		w := &gateWrite{gate: gate, rec: gateRec}
 		writes = append(writes, w.records(loc, now)...)
 	}
@@ -400,6 +406,7 @@ func (d ConnectionsRecord) Gaps() []string {
 		}
 	}
 	add(GapOverflow, d.OverflowEvents > 0)
+	add(AnomalySupersededLive, d.SupersededLive())
 	for _, s := range d.Sessions {
 		add(GapJoinUnknown, s.JoinAt == nil)
 		add(GapDurationUnknown, s.DurationUnknown)

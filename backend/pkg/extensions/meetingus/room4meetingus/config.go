@@ -20,9 +20,14 @@ const (
 	DefaultPresenceFreshness = 15 * time.Second // F: presence readback freshness bound (G-ADM/G-REC)
 	DefaultClaimTTL          = 30 * time.Second
 	DefaultPollInterval      = 250 * time.Millisecond
-	// DefaultReadbackInterval is the minimum time between two retirement
-	// presence readbacks of one room, and of one person in one room.
+	// DefaultReadbackInterval is the minimum time between two provider
+	// presence readbacks of one room; a readback is cached for this long and
+	// every member of the room is evaluated against it.
 	DefaultReadbackInterval = 5 * time.Second
+	// DefaultConfirmInterval: retirement on readbacks alone needs two
+	// readbacks at least this far apart that both leave the slot out
+	// (ruling R2-M1).
+	DefaultConfirmInterval = 20 * time.Second
 	// MaxGateEntries caps participants + open admissions + live credentials +
 	// connections of one epoch gate. At the largest field sizes an entry is
 	// under 700 B, so the gate stays far below the 1 MiB document limit; at the
@@ -109,6 +114,7 @@ type config struct {
 	work         time.Duration // bound of the work detached from the request, from the intent on
 	settle       time.Duration // bound of a final settle transaction, on a fresh context
 	readback     time.Duration
+	confirm      time.Duration
 	limiter      RateLimiter
 	feed         *ProviderFeed
 	bad          bool
@@ -128,6 +134,12 @@ type ProviderFeed struct {
 
 // EventRetry is the port through which the provider feed asks the host to
 // run feed4meetingus.Feed.Process(eventID) again at or after notBefore.
+//
+// Contract (ruling R2-M3): delivery is at least once (Process is idempotent;
+// a duplicate or early run reschedules itself for the due time). An error
+// from RetryEvent means nothing was scheduled: the feed logs it, and the
+// event stays reachable through ListUnprocessed. A host binding must retry a
+// failed delayed task rather than drop it.
 type EventRetry interface {
 	RetryEvent(ctx context.Context, eventID string, notBefore time.Time) error
 }
@@ -207,9 +219,14 @@ func WithPollInterval(d time.Duration) Option { return func(cf *config) { cf.pol
 // never leaves half-finished state (10s..10m; default AdmissionTTL+ClaimTTL).
 func WithWorkTimeout(d time.Duration) Option { return func(cf *config) { cf.work = d } }
 
-// WithReadbackInterval sets the minimum time between retirement presence
-// readbacks per room and per person in a room (1s..60s).
+// WithReadbackInterval sets the minimum time between presence readbacks of a
+// room, which is also how long one is cached (1s..60s).
 func WithReadbackInterval(d time.Duration) Option { return func(cf *config) { cf.readback = d } }
+
+// WithConfirmInterval sets how far apart two readbacks that both leave a
+// slot out must be to confirm its devices gone (5s..5min, at least the
+// readback interval; default DefaultConfirmInterval).
+func WithConfirmInterval(d time.Duration) Option { return func(cf *config) { cf.confirm = d } }
 
 // WithSettleTimeout bounds the final settle transaction of an entry (1s..60s,
 // default 10 s). It runs on a fresh context even after the work timeout, so a
@@ -234,7 +251,8 @@ func (cf *config) validate() error {
 		within(cf.admissionTTL, 10*time.Second, 5*time.Minute) && within(cf.presenceTTL, time.Second, time.Minute) &&
 		within(cf.freshness, time.Second, time.Minute) && within(cf.claimTTL, 5*time.Second, 2*time.Minute) &&
 		within(cf.poll, time.Millisecond, 5*time.Second) && within(cf.work, 10*time.Second, 10*time.Minute) &&
-		within(cf.readback, time.Second, time.Minute) && within(cf.settle, time.Second, time.Minute) && cf.limiter != nil
+		within(cf.readback, time.Second, time.Minute) &&
+		within(cf.confirm, max(5*time.Second, cf.readback), 5*time.Minute) && within(cf.settle, time.Second, time.Minute) && cf.limiter != nil
 	for id, b := range cf.products {
 		ok = ok && productPattern.MatchString(string(id)) && b.Authority != nil && b.Schedule != nil && b.Meetings != nil &&
 			b.Meetings.ExtensionID() == id

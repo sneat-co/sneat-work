@@ -108,8 +108,17 @@ type CredentialEntry struct {
 	// token at tx3); unset while unknown. Retirement keys on the later of the two.
 	ActualExpiry *time.Time `json:"actualExpiry,omitempty" firestore:"actualExpiry,omitempty"`
 	RetiredAt    *time.Time `json:"retiredAt,omitempty" firestore:"retiredAt,omitempty"`
-	RetiredBy    string     `json:"retiredBy,omitempty" firestore:"retiredBy,omitempty"` // not_issued | readback
+	RetiredBy    string     `json:"retiredBy,omitempty" firestore:"retiredBy,omitempty"` // not_issued | readback | leave
+	// SupersededAt: the instant of the presence readback on which the slot was
+	// given to a newer credential of the same person (one readback that did
+	// not show the slot; ruling R2-M1). A superseded credential no longer
+	// holds the slot for allocation, but it is NOT retired: it stays in the
+	// recording safety set until retirement is confirmed.
+	SupersededAt *time.Time `json:"supersededAt,omitempty" firestore:"supersededAt,omitempty"`
 }
+
+// active: an unretired credential that still holds its slot (not superseded).
+func (cr CredentialEntry) active() bool { return cr.RetiredAt == nil && cr.SupersededAt == nil }
 
 // expiry is the instant after which no token of this entry can admit anyone:
 // the later of the planned and the issued expiry.
@@ -181,8 +190,17 @@ type SlotTime struct {
 	At   time.Time `json:"at" firestore:"at"`
 }
 
-// ReadbackFact is the latest provider presence readback taken for the alias:
-// At is the instant before the call, Shown the slots it showed connected.
+// Supersession records that the slot was given to a newer credential on the
+// readback taken At: every session of the slot that joined at or before
+// Through (At less F) belongs to the devices it superseded.
+type Supersession struct {
+	Slot    int       `json:"slot" firestore:"slot"`
+	At      time.Time `json:"at" firestore:"at"`
+	Through time.Time `json:"through" firestore:"through"`
+}
+
+// ReadbackFact is the latest provider presence readback applied to the
+// alias: At is the instant before the call, Shown the slots it showed connected.
 type ReadbackFact struct {
 	At    time.Time `json:"at" firestore:"at"`
 	Shown []int     `json:"shown" firestore:"shown"`
@@ -201,12 +219,22 @@ type ConnectionsRecord struct {
 	// OverflowJoins: per slot, the latest join instant reported for a session
 	// beyond MaxSessionsPerAlias (its leave cannot be matched).
 	OverflowJoins []SlotTime `json:"overflowJoins,omitempty" firestore:"overflowJoins,omitempty"`
+	// Omitted: per slot, the instant of the first readback of the current run
+	// of readbacks that did not show the slot (removed when one shows it).
+	Omitted []SlotTime `json:"omitted,omitempty" firestore:"omitted,omitempty"`
 	// Absent: per slot, an instant through which every session of the slot
-	// has ended: a presence readback taken at least F later showed no session
-	// with the slot id. Written by the room's reconciliation on entry.
+	// has ended, CONFIRMED by two readbacks at least ConfirmInterval apart
+	// that both left the slot out (the first one's instant less F; ruling
+	// R2-M1). One readback never sets it.
 	Absent []SlotTime `json:"absent,omitempty" firestore:"absent,omitempty"`
-	// Readback: the latest presence readback for this alias.
+	// Readback: the latest presence readback applied to this alias.
 	Readback *ReadbackFact `json:"readback,omitempty" firestore:"readback,omitempty"`
+	// Supersessions: the slots given to a newer credential on one readback
+	// (at most MaxSupersessionsPerAlias; beyond that the last one widens).
+	Supersessions []Supersession `json:"supersessions,omitempty" firestore:"supersessions,omitempty"`
+	// Reappeared: per slot, a readback that showed a device of a superseded
+	// credential still connected (it joined before the supersession).
+	Reappeared []SlotTime `json:"reappeared,omitempty" firestore:"reappeared,omitempty"`
 	// Anomalies is the sorted set of anomaly codes (AnomalyJoinAfterClose,
 	// AnomalyJoinUnrevealed, AnomalyJoinUnattributed); any anomaly makes the
 	// facts incomplete.
@@ -243,7 +271,16 @@ type GateRecord struct {
 	// until reconciliation).
 	RetiredCount     int `json:"retiredCount" firestore:"retiredCount"`
 	ExpiredOpenCount int `json:"expiredOpenCount" firestore:"expiredOpenCount"`
+	// LiveSuperseded: the sorted aliases whose superseded device is shown to
+	// be still connected (anomaly superseded_live: more live devices than
+	// allowed). Derived from the connections documents; RecordingUnsafe.
+	LiveSuperseded []string `json:"liveSuperseded,omitempty" firestore:"liveSuperseded,omitempty"`
 }
+
+// RecordingUnsafe reports a room where some person may have more devices
+// connected than the room knows of (a superseded device reappeared): the
+// recording interlock must treat the room as unsafe to record.
+func (g GateRecord) RecordingUnsafe() bool { return len(g.LiveSuperseded) > 0 }
 
 // AdmissionRecord is .../epochs/{e}/admissions/{id}. The id equals the
 // attempt id, so one request has at most one admission.

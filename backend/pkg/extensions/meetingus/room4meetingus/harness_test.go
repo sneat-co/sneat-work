@@ -364,6 +364,10 @@ func (d ctxDB) RunReadonlyTransaction(ctx context.Context, f dal.ROTxWorker, o .
 	return d.recDB.RunReadonlyTransaction(ctx, f, o...)
 }
 
+// reuseAfter: a never-used credential's slot can be given to a new one this
+// long after it was minted (expiry + token skew + F; ruling R2-M1 (a)).
+const reuseAfter = DefaultTokenLifetime + 5*time.Second + DefaultPresenceFreshness
+
 const (
 	product   = coretypes.ExtID("commitius")
 	space     = coretypes.SpaceID("space1")
@@ -538,6 +542,23 @@ func (e *env) mustAdmit(uid string, n int) EnterResult {
 		e.t.Fatalf("not admitted: %+v", res)
 	}
 	return res
+}
+
+// retireConfirmed runs RetireCredentials now and again ConfirmInterval later
+// (two readbacks that both leave a slot out confirm it; ruling R2-M1) and
+// returns how many both retired.
+func (e *env) retireConfirmed() int {
+	e.t.Helper()
+	n1, err := e.svc.RetireCredentials(e.ctx, loc, 1)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.clk.Add(DefaultConfirmInterval)
+	n2, err := e.svc.RetireCredentials(e.ctx, loc, 1)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return n1 + n2
 }
 
 // get reads one record outside any transaction (test inspection only).

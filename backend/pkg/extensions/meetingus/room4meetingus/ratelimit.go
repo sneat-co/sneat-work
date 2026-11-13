@@ -122,18 +122,45 @@ func (l *memoryLimiter) evict(now time.Time) {
 	}
 }
 
-// readbackLimiter keeps retirement presence readbacks single-flight and at
-// least an interval apart per key (a room, or a person in a room). It is
-// per process; the provider account limit is shared, so this bounds what one
-// instance can spend.
+// readbackLimiter keeps presence readbacks single-flight and at least an
+// interval apart per room, and caches each room's last successful readback
+// for that interval. It is per process; the provider account limit is
+// shared, so this bounds what one instance can spend.
 type readbackLimiter struct {
 	mu       sync.Mutex
 	last     map[string]time.Time
 	inflight map[string]bool
+	snaps    map[string]presenceSnapshot
 }
 
 func newReadbackLimiter() *readbackLimiter {
-	return &readbackLimiter{last: map[string]time.Time{}, inflight: map[string]bool{}}
+	return &readbackLimiter{last: map[string]time.Time{}, inflight: map[string]bool{}, snaps: map[string]presenceSnapshot{}}
+}
+
+// cached returns the room's last readback while it is younger than interval.
+func (l *readbackLimiter) cached(key string, now time.Time, interval time.Duration) (presenceSnapshot, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	sn, ok := l.snaps[key]
+	return sn, ok && now.Sub(sn.At) < interval
+}
+
+// store caches a successful readback of the room.
+func (l *readbackLimiter) store(key string, sn presenceSnapshot) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.snaps[key] = sn
+}
+
+// wait is how long until the room's next readback may be taken (one
+// second while one is in flight).
+func (l *readbackLimiter) wait(key string, now time.Time, interval time.Duration) time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.inflight[key] {
+		return time.Second
+	}
+	return ceilSecond(l.last[key].Add(interval).Sub(now))
 }
 
 func (l *readbackLimiter) readyLocked(keys []string, now time.Time, interval time.Duration) bool {
@@ -174,8 +201,4 @@ func (l *readbackLimiter) acquire(now time.Time, interval time.Duration, keys ..
 
 func roomReadbackKey(loc Location, epoch int) string {
 	return digest("readback", string(loc.Product), string(loc.SpaceID), loc.MeetingID, strconv.Itoa(epoch))
-}
-
-func personReadbackKey(loc Location, epoch int, userID string) string {
-	return digest("readback", string(loc.Product), string(loc.SpaceID), loc.MeetingID, strconv.Itoa(epoch), userID)
 }
