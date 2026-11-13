@@ -174,7 +174,7 @@ func (s *Service) Enter(ctx context.Context, req EnterRequest) (EnterResult, err
 	case errors.Is(err, errRequestReused):
 		return EnterResult{}, ErrInvalidRequest
 	case err != nil:
-		s.intentFailed(wctx, e.loc, e.id)
+		s.intentFailed(wctx, e.loc, e.id, req.UserID, req.Role)
 		return EnterResult{}, ErrServiceUnavailable
 	case st.done:
 		return st.res, nil
@@ -185,12 +185,12 @@ func (s *Service) Enter(ctx context.Context, req EnterRequest) (EnterResult, err
 // errRequestReused: the user sent a request id already used for another room.
 var errRequestReused = errors.New("room4meetingus: request id reused for another room")
 
-func (s *Service) intentFailed(ctx context.Context, loc Location, attemptID string) {
+func (s *Service) intentFailed(ctx context.Context, loc Location, attemptID, userID string, role c.Role) {
 	logus.Errorf(ctx, "meetingus room: entry intent not persisted: product=%s space=%s session=%s attempt=%s",
 		loc.Product, loc.SpaceID, loc.MeetingID, attemptID)
 	// the authority was not asked yet: the requester is unverified
 	f := IntentFailure{Product: loc.Product, SpaceID: loc.SpaceID, MeetingID: loc.MeetingID, AttemptID: attemptID, At: s.now(),
-		RequesterVerified: false}
+		RequesterVerified: false, UserID: userID, Role: role}
 	if err := s.cf.recovery.RecoverIntent(ctx, f); err != nil {
 		logus.Errorf(ctx, "meetingus room: intent recovery not enqueued (accepted residual risk): session=%s attempt=%s",
 			loc.MeetingID, attemptID)
@@ -407,6 +407,9 @@ func (e *entry) tx1(ctx context.Context) (st step, err error) {
 			return err
 		}
 		var wait time.Duration
+		if v.reason == "" {
+			v.reason = tooLate(v, now) // the final seconds before the edge (short horizon)
+		}
 		if v.reason == "" {
 			// the room's provider budget, spent by allowed requesters only and
 			// charged once per request (not once per transaction attempt)
@@ -715,10 +718,16 @@ func recheck(v verdict, adm *AdmissionRecord, gate *GateRecord, now time.Time, r
 }
 
 // tokenCap is the latest instant a token may expire at: the earliest decision
-// validity and the room's close. The reason names what binds.
-func tokenCap(adm *AdmissionRecord, v verdict, gate *GateRecord) (time.Time, c.Reason) {
-	at, i := earliest(adm.DecisionValidUntil, v.dec.ValidUntil, gate.ClosesAt)
-	if i == 2 {
+// validity and the room's close. The reason names what binds: ended when the
+// cap reaches the edge (the scheduled end, during the extension the close;
+// see shortHorizon), else decision_expired.
+func tokenCap(adm *AdmissionRecord, v verdict, gate *GateRecord, now time.Time) (time.Time, c.Reason) {
+	at, _ := earliest(adm.DecisionValidUntil, v.dec.ValidUntil, gate.ClosesAt)
+	edge := gate.EndsAt
+	if !now.Before(edge) {
+		edge = gate.ClosesAt
+	}
+	if !at.Before(edge) {
 		return at, c.ReasonEnded
 	}
 	return at, c.ReasonDecisionExpired
@@ -838,7 +847,7 @@ func (e *entry) tx2(ctx context.Context, epoch int) (st step, err error) {
 		nb := wholeSecond(now)
 		planned := nb.Add(e.s.cf.lifetime)
 		if r == "" {
-			if limit, why := tokenCap(adm, v, gate); limit.Before(planned) {
+			if limit, why := tokenCap(adm, v, gate, now); limit.Before(planned) {
 				planned = wholeSecond(limit) // never after the cap (truncated down)
 				if planned.Sub(now) < MinTokenRemaining {
 					r = why
@@ -931,13 +940,16 @@ func (e *entry) tx3(ctx context.Context, epoch int, issued time.Time) (st step, 
 			at := issued
 			gate.Credentials[i].ActualExpiry = &at
 		}
-		if limit, why := tokenCap(adm, v, gate); r == "" && issued.After(limit) {
+		limit, why := tokenCap(adm, v, gate, now)
+		if r == "" && issued.After(limit) {
 			r = why // the provider issued past the decision validity or the room close
 		}
 		switch {
 		case r != "":
 		case issued.IsZero():
 			r = c.ReasonProviderUnavailable // the issued expiry is unknown: never revealed
+		case issued.Sub(now) < MinTokenRemaining && why == c.ReasonEnded && !issued.Before(wholeSecond(limit)):
+			r = c.ReasonEnded // as long as the edge allowed: the final seconds (short horizon), not the provider's fault
 		case issued.Sub(now) < MinTokenRemaining:
 			r = c.ReasonTokenTooShort
 		case gate.activeCredentials(e.req.UserID) > min(adm.MaxDevices, v.dec.MaxDevices):

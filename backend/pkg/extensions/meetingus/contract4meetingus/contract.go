@@ -156,7 +156,10 @@ func (r Reason) FromProduct() bool {
 }
 
 // MinDecisionHorizon is the minimum time between EntryQuery.At and an
-// allowing decision's ValidUntil.
+// allowing decision's ValidUntil, except in the last minute (the short
+// horizon, 2026-11-13): a decision valid through the scheduled end (during
+// the informal extension, through the close) is long enough even when that
+// is less than MinDecisionHorizon away.
 const MinDecisionHorizon = 60 * time.Second
 
 // EntryQuery asks whether UserID may enter MeetingID of Product in the role.
@@ -179,9 +182,16 @@ type EntryQuery struct {
 // person may connect at once, at least 1) are required. When not Allowed,
 // Reason is required and must be one of the product reasons.
 //
-// ValidUntil must be at least MinDecisionHorizon after At; a shorter decision
-// is refused by the room as authority_unavailable. ValidUntil also caps the
-// entry token: no token issued under the decision expires after it.
+// ValidUntil must be at least MinDecisionHorizon after At, or reach the
+// scheduled end (during the informal extension, the close) when that comes
+// first; a shorter decision is refused by the room as authority_unavailable.
+// A product may therefore bound a person's permission at the scheduled end:
+// the person still enters in the final minute, with a token that expires at
+// that end, and in the last 30 s (room4meetingus.MinTokenRemaining, too short
+// to join) gets the policy refusal ended. Once At is past such a bound the
+// product must refuse (for example ended) rather than return an expired
+// decision, which is malformed. ValidUntil also caps the entry token: no
+// token issued under the decision expires after it.
 type EntryDecision struct {
 	Allowed    bool
 	Reason     Reason

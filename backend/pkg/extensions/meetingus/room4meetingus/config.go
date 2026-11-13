@@ -146,14 +146,23 @@ type IntentFailure struct {
 	// always reports false; recovery for an unverified requester must never
 	// force session review (it may only record after asking the authority).
 	RequesterVerified bool
+	// UserID is the authenticated requester (the user part of AttemptID) and
+	// Role the requested role (always participant: no other role reaches the
+	// intent). Additive (2026-11-13): SettleIntentFailure needs both.
+	UserID string
+	Role   c.Role
 }
 
 // IntentRecovery is called when the entry intent cannot be written (a
 // storage failure: client cancellation cannot fail it, the write runs
-// detached). A later task binds it to a delayed task that, once storage
-// recovers, persists refused_service for the session (plan R4.1 ruling 2) —
-// and, per the review ruling, only for a requester the authority allowed at
-// least once: an unverified requester never forces review.
+// detached). The binding enqueues a delayed host task (the IntentFailure is
+// its whole payload) that, once storage recovers, calls
+// Service.SettleIntentFailure until it returns nil or ErrInvalidRequest.
+// That operation asks the product authority and records the outcome; the
+// binding itself never records anything and never treats the requester as
+// verified (plan R4.1 ruling 2: an unverified requester never forces review).
+// RecoverIntent must only enqueue: it runs on the failing request, while
+// storage is down, so it must never call SettleIntentFailure synchronously.
 type IntentRecovery interface {
 	RecoverIntent(ctx context.Context, f IntentFailure) error
 }

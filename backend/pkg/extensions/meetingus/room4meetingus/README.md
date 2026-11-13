@@ -94,7 +94,8 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
    enters; `watching` is `role_refused` with nothing written.
 6. **Malformed decisions grant nothing.** Allowed with a reason, missing or
    malformed decision id, `validUntil` less than `MinDecisionHorizon` (60 s)
-   after now at tx1 and in State (only "after now" at tx2/tx3), malformed contact id,
+   after now at tx1 and in State unless it reaches the edge first (see "Short
+   horizon" below; only "after now" at tx2/tx3), malformed contact id,
    kind other than member/mentor, `maxDevices` outside 1..`MaxDeviceSlot`, a
    room-only reason or an unknown reason from the product: all
    `authority_unavailable` (service).
@@ -790,11 +791,77 @@ reason and the instant).
 ban failures are injected through `internal/dailyfake` (`Inject`) and the
 room tests' counting transport.
 
+## First-call contracts (2026-11-13)
+
+### Intent recovery: `SettleIntentFailure`
+
+`WithIntentRecovery` stays required. When the entry intent cannot be
+written, the hook gets an `IntentFailure` (now also carrying `UserID` and
+`Role`, additive) and Enter answers 503. The room owns the rest:
+
+```go
+func (s *Service) SettleIntentFailure(ctx context.Context, f IntentFailure) (StatusResult, error)
+```
+
+What the host does:
+
+1. In `RecoverIntent`, only enqueue a delayed task whose payload is the
+   `IntentFailure` as received (a named task keyed by `AttemptID` makes a
+   repeat harmless). Never call `SettleIntentFailure` there: storage is down.
+2. In the task, call `SettleIntentFailure(ctx, f)`. `nil` error: done (the
+   result is the recorded attempt). `ErrServiceUnavailable`: retry later with
+   backoff (storage, authority or schedule still unavailable, or the
+   decision is malformed). `ErrInvalidRequest`: drop the task (malformed
+   failure, unbound product, or the request id is already used for another
+   room).
+3. Never write an attempt, a review fact or "verified" yourself, never set
+   `RequesterVerified` (a failure claiming it is refused as invalid), and never
+   alter the failure (the user must be the user part of `AttemptID`, the role
+   `participant`, `At` not in the future).
+
+What the room does, in ONE transaction (all reads before the one write; one
+document written, so no field-path conflicts): reads the attempt; when it
+exists (the failed write committed after all, the task ran before, or the
+client retried the same request id) returns its state and changes nothing,
+without asking the authority. Otherwise it asks the product's
+`EntryAuthority` about the press instant `At` and the schedule (exactly as
+tx1: the window, the final seconds, a revocation) and stores the attempt the
+entry would have ended with:
+
+| At the press | Stored attempt | Session review |
+|---|---|---|
+| Admissible (verified) | `refused_service`, `storage_unavailable` | counts (the failure stopped an admissible person) |
+| Product policy refusal, decision about another space, outside the window, final seconds, revoked | `refused_policy` with that reason | excluded (`reviewExcluded`) |
+| Authority or schedule unreadable, malformed decision | nothing | (unverified: retry later) |
+
+`room_enter_status` for that request id then answers the stored state, and
+a retry of the same request id gets the same refusal (the client starts a
+new request id). It writes only the existing `AttemptRecord` at its
+existing path, with the existing fields (`receivedAt` is the press instant).
+
+### Short horizon: the original roster through the scheduled end
+
+A product may bound a person's permission at the scheduled end (CommittedMe:
+the original roster). The room's edge is the scheduled end (new entries stop
+there), during the informal extension the close. A decision is long enough
+when it is valid for `MinDecisionHorizon` (60 s) or through the edge,
+whichever comes first, so the final minute is no longer
+`authority_unavailable` (which forced review). Entry at the edge minus 59 s
+to minus 30 s is admitted with a token that expires exactly at the edge
+(at least `MinTokenRemaining`, 30 s, left at reveal, never after the room's
+close). In the last 30 s no token could give the client time to join, so
+the entry is the POLICY refusal `ended`, decided in tx1 before anything is
+allocated (the close's final seconds were already `ended`, at tx2); tx2 and
+tx3 also name `ended` (not `decision_expired` or `token_too_short`) when
+the end is what binds. `State` is unchanged: in those seconds it still shows
+the room open to the people in it. After its bound the product must refuse
+(`ended`), not return an expired decision.
+
 ## Later work (not in this package yet)
 
 Recording holds (`held`), reconciliation of abandoned admissions and
-of crash-abandoned `received` intents, binding `IntentRecovery` to a delayed
-task, and participant briefs on the canonical Meeting (it gets contact ids
+of crash-abandoned `received` intents, the host's delayed task for
+`IntentRecovery` (see `SettleIntentFailure` above), and participant briefs on the canonical Meeting (it gets contact ids
 only: the room core has no Contactus contract).
 
 Faster rejoin after a crash (r3 recommendation; both are **product
