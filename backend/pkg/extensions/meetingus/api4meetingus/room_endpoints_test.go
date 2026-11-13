@@ -120,6 +120,19 @@ func TestRoomEnterEndpoint(t *testing.T) {
 		t.Fatal(rec.Body.String())
 	}
 
+	// a retry-class refusal (the room budget is spent): 200 with the refusal,
+	// retryAfter in the body and the Retry-After header, in whole seconds
+	f.enter = room4meetingus.EnterResult{Outcome: room4meetingus.OutcomeRefused, Attempt: room4meetingus.AttemptRefusedRetry,
+		Reason: c.ReasonRateLimited, Class: c.ClassRetry, RetryAfter: 2500 * time.Millisecond}
+	if rec = call(t, h, enterBody); rec.Code != http.StatusOK || rec.Header().Get("Retry-After") != "3" ||
+		!strings.Contains(rec.Body.String(), `"reason":"rate_limited","class":"retry"`) || !strings.Contains(rec.Body.String(), `"retryAfter":3`) {
+		t.Fatal(rec.Code, rec.Body.String(), rec.Header())
+	}
+	f.enter.RetryAfter = 0 // a replay of the settled refusal: still at least 1 s
+	if rec = call(t, h, enterBody); rec.Header().Get("Retry-After") != "1" || !strings.Contains(rec.Body.String(), `"retryAfter":1`) {
+		t.Fatal(rec.Body.String())
+	}
+
 	// errors map to fixed bodies
 	f.err = fmt.Errorf("wrapped: %w", room4meetingus.ErrInvalidRequest)
 	if rec = call(t, h, enterBody); rec.Code != http.StatusBadRequest || rec.Body.String() != `{"error":"invalid_request"}` {
