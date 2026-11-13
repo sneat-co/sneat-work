@@ -1,0 +1,82 @@
+package room4meetingus
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"regexp"
+	"strconv"
+
+	"github.com/dal-go/record"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
+	"github.com/sneat-co/sneat-go-core/coretypes"
+	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/const4meetingus"
+)
+
+const (
+	roomsCollection      = "rooms"
+	epochsCollection     = "epochs"
+	admissionsCollection = "admissions"
+	attemptsCollection   = "entryAttempts"
+	locatorsCollection   = "roomLocators"
+)
+
+var (
+	productPattern   = regexp.MustCompile(`^[a-z][a-z0-9]{1,31}$`)
+	idPattern        = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+	requestIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
+	accountPattern   = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+)
+
+// Location names one room: the product's meeting in a space.
+type Location struct {
+	Product   coretypes.ExtID
+	SpaceID   coretypes.SpaceID
+	MeetingID string
+}
+
+func (l Location) valid() bool {
+	return productPattern.MatchString(string(l.Product)) && idPattern.MatchString(string(l.SpaceID)) &&
+		idPattern.MatchString(l.MeetingID)
+}
+
+// RoomKey is spaces/{s}/ext/meetingus/rooms/{product~meetingID}. The product
+// cannot contain "~", so the id is unambiguous.
+func RoomKey(l Location) *record.Key {
+	return dbo4spaceus.NewSpaceModuleItemKey(l.SpaceID, const4meetingus.ExtensionID, roomsCollection, string(l.Product)+"~"+l.MeetingID)
+}
+
+// EpochKey is the gate document of an epoch.
+func EpochKey(l Location, epoch int) *record.Key {
+	return record.NewKeyWithParentAndID(RoomKey(l), epochsCollection, strconv.Itoa(epoch))
+}
+
+// AdmissionKey is an admission of an epoch.
+func AdmissionKey(l Location, epoch int, admissionID string) *record.Key {
+	return record.NewKeyWithParentAndID(EpochKey(l, epoch), admissionsCollection, admissionID)
+}
+
+// AttemptKey is an entry intent of a room.
+func AttemptKey(l Location, attemptID string) *record.Key {
+	return record.NewKeyWithParentAndID(RoomKey(l), attemptsCollection, attemptID)
+}
+
+// LocatorKey is ext/meetingus/roomLocators/{digest(account, mode, room)}.
+func LocatorKey(account, mode, roomName string) *record.Key {
+	return record.NewKeyWithParentAndID(record.NewKeyWithID("ext", string(const4meetingus.ExtensionID)), locatorsCollection,
+		digest("locator", account, mode, roomName))
+}
+
+// AttemptID is the per-user id of a request: two users sending the same
+// request id never share an attempt or an admission.
+func AttemptID(userID, requestID string) string {
+	return digest("attempt", userID, requestID)[:40]
+}
+
+// digest is SHA-256 (hex) over length-prefixed parts, so no two part lists collide.
+func digest(parts ...string) string {
+	h := sha256.New()
+	for _, p := range parts {
+		h.Write([]byte(strconv.Itoa(len(p)) + ":" + p))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
