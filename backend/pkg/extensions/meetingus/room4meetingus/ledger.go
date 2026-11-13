@@ -1,6 +1,7 @@
 package room4meetingus
 
 import (
+	"slices"
 	"time"
 
 	"github.com/dal-go/record"
@@ -163,6 +164,7 @@ func (w *gateWrite) tidy(now time.Time) {
 		}
 	}
 	g.Credentials = live
+	g.Challenges = slices.DeleteFunc(g.Challenges, func(ch DeviceChallenge) bool { return !now.Before(ch.At.Add(ChallengeTTL)) })
 }
 
 // records tidies once more and returns the gate and its credentialLog records.

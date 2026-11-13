@@ -135,32 +135,25 @@ func (sn presenceSnapshot) sessionOf(alias string, slot int) string {
 	return ""
 }
 
-// observeShown records what sn shows of the alias's slots in g.Shown: a
-// session shown again keeps its Since, a new one starts at sn.At, a slot
-// left out is dropped. An older snapshot changes nothing. It reports
-// whether the gate changed.
-func (g *GateRecord) observeShown(alias string, sn presenceSnapshot) bool {
+// observeShown records what sn shows of the alias's slots in g.Shown (the
+// session per slot, and whether d records a leave for it). An older
+// snapshot changes nothing. It reports whether the gate changed.
+func (g *GateRecord) observeShown(alias string, sn presenceSnapshot, d *ConnectionsRecord) bool {
 	var kept, cur []ShownSlot
 	for _, sh := range g.Shown {
-		if sh.Alias == alias {
-			cur = append(cur, sh)
-			if sn.At.Before(sh.Since) {
-				return false
-			}
-		} else {
+		if sh.Alias != alias {
 			kept = append(kept, sh)
+			continue
 		}
+		if sn.At.Before(sh.At) {
+			return false
+		}
+		cur = append(cur, sh)
 	}
 	var next []ShownSlot
 	for _, slot := range sn.shownSlots(alias) {
 		sid := sn.sessionOf(alias, slot)
-		sh := ShownSlot{Alias: alias, Slot: slot, SessionID: sid, Since: sn.At}
-		for _, c := range cur {
-			if c.Slot == slot && c.SessionID == sid {
-				sh.Since = c.Since
-			}
-		}
-		next = append(next, sh)
+		next = append(next, ShownSlot{Alias: alias, Slot: slot, SessionID: sid, At: sn.At, Left: d.leftSession(sid)})
 	}
 	if slices.Equal(cur, next) {
 		return false
@@ -169,32 +162,70 @@ func (g *GateRecord) observeShown(alias string, sn presenceSnapshot) bool {
 	return true
 }
 
-// confirmedAt is when the snapshot's showing of the slot becomes proof that
-// it is connected (interim ruling, review 2 Q1): at once for an open
-// connection marker (a join event with no leave event); else a readback
-// PresenceDepartureLag after the first one that showed the same session
-// (presence lists an ended connection for up to that long). Zero: the
-// snapshot does not show the slot.
-func (g *GateRecord) confirmedAt(alias string, slot int, sn presenceSnapshot) time.Time {
+// noteLeaves marks the alias's shown sessions d records a leave for; it
+// reports whether the gate changed.
+func (g *GateRecord) noteLeaves(alias string, d *ConnectionsRecord) bool {
+	changed := false
+	for i := range g.Shown {
+		if sh := &g.Shown[i]; sh.Alias == alias && !sh.Left && d.leftSession(sh.SessionID) {
+			sh.Left, changed = true, true
+		}
+	}
+	return changed
+}
+
+// leftSession reports a recorded leave of the provider session.
+func (d *ConnectionsRecord) leftSession(sid string) bool {
+	return slices.ContainsFunc(d.Sessions, func(f SessionFact) bool { return f.SessionID == sid && f.LeaveAt != nil })
+}
+
+// slotProof is what a snapshot proves about one shown slot.
+type slotProof int
+
+const (
+	proofListed slotProof = iota // listed: connected at some time within the lag before the readback
+	proofOpen                    // an open connection marker (a join event, no leave event): connected
+	proofNone                    // never proof: a recorded leave, or a truncated listing naming no session
+)
+
+// proofOf classifies the snapshot's showing of the alias's slot.
+func (g *GateRecord) proofOf(alias string, slot int, sn presenceSnapshot) slotProof {
 	sid := sn.sessionOf(alias, slot)
-	if sid == "" && sn.Truncated {
-		return sn.At.Add(PresenceDepartureLag) // shown, but by no session this readback names
+	if sid == "" || slices.ContainsFunc(g.Shown, func(sh ShownSlot) bool { return sh.Alias == alias && sh.SessionID == sid && sh.Left }) {
+		return proofNone
 	}
-	if sid == "" {
-		return time.Time{}
+	if slices.ContainsFunc(g.Connections, func(cn ConnectionEntry) bool {
+		return cn.Alias == alias && cn.Slot == slot && cn.LeftAt == nil && !cn.Unresolved && cn.SessionID == sid
+	}) {
+		return proofOpen
 	}
-	for _, cn := range g.Connections {
-		if cn.Alias == alias && cn.Slot == slot && cn.LeftAt == nil && !cn.Unresolved && cn.SessionID == sid {
-			return sn.At
+	return proofListed
+}
+
+// challenge returns the person's open device challenge at now, or nil.
+func (g *GateRecord) challenge(userID string, now time.Time) *DeviceChallenge {
+	for i := range g.Challenges {
+		if ch := &g.Challenges[i]; ch.UserID == userID && now.Before(ch.At.Add(ChallengeTTL)) {
+			return ch
 		}
 	}
-	since := sn.At
-	for _, sh := range g.Shown {
-		if sh.Alias == alias && sh.Slot == slot && sh.SessionID == sid && sh.Since.Before(since) {
-			since = sh.Since
-		}
-	}
-	return since.Add(PresenceDepartureLag)
+	return nil
+}
+
+// challengeAt opens the person's device challenge at now (replacing an
+// expired one) and returns it.
+func (g *GateRecord) challengeAt(userID string, now time.Time) DeviceChallenge {
+	g.clearChallenge(userID)
+	ch := DeviceChallenge{UserID: userID, At: now}
+	g.Challenges = append(g.Challenges, ch)
+	return ch
+}
+
+// clearChallenge drops the person's device challenge; it reports whether there was one.
+func (g *GateRecord) clearChallenge(userID string) bool {
+	n := len(g.Challenges)
+	g.Challenges = slices.DeleteFunc(g.Challenges, func(ch DeviceChallenge) bool { return ch.UserID == userID })
+	return len(g.Challenges) != n
 }
 
 func (sn presenceSnapshot) shows(alias string, slot int) bool {
@@ -691,7 +722,7 @@ func (s *Service) applyReadback(ctx context.Context, loc Location, epoch int, sn
 				*d = ConnectionsRecord{Epoch: epoch, Alias: pe.Alias, Sessions: []SessionFact{}}
 			}
 			docChanged := false
-			changed = g.observeShown(pe.Alias, sn) || changed
+			changed = g.observeShown(pe.Alias, sn, d) || changed
 			stored := d.keepHistory(func() {
 				docChanged = d.observe(sn, pe.Alias, knownSlots(g, d, pe.UserID, pe.Alias), s.cf.confirm, s.cf.freshness)
 				changed = g.setMarkers(pe.Alias, d.Markers()) || changed

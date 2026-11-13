@@ -592,7 +592,10 @@ func (e *entry) joinEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st *
 		// once (refusals allocate nothing); otherwise run takes a readback
 		if sn, ok := e.s.readbacks.cached(roomReadbackKey(e.loc, epoch), now, e.s.cf.readback); ok {
 			if sc := gate.checkSlots(e.req.UserID, pe.Alias, v.dec.MaxDevices, sn, e.s.cf.freshness); sc.slot == 0 {
-				r, wait = e.noSlot(gate, pe.Alias, v.dec.MaxDevices, sc, sn, now)
+				var changed bool
+				if r, wait, changed = e.noSlot(gate, pe.Alias, v.dec.MaxDevices, sc, sn, now); changed {
+					lazy = append(lazy, w.records(e.loc, now)...) // the challenge is recorded with the refusal
+				}
 			}
 		}
 		st.checkSlots = r == ""
@@ -628,29 +631,52 @@ func (e *entry) onSnapshot(g *GateRecord, alias string, maxDevices int) slotChec
 }
 
 // noSlot is the refusal when the snapshot frees no slot (ruling R2-M2 and
-// the interim ruling on review 2 Q1): the policy too_many_devices only when
-// it shows every slot connected AND each is confirmed (an open connection
-// marker, or the same session shown by readbacks PresenceDepartureLag
-// apart); otherwise the retryable checking_devices with how long to wait,
-// never longer than the lag. The newest device never displaces one.
-func (e *entry) noSlot(g *GateRecord, alias string, maxDevices int, sc slotCheck, sn presenceSnapshot, now time.Time) (c.Reason, time.Duration) {
+// the interim ruling on review 2 Q1, anchored per review 3 D1): the policy
+// too_many_devices only when it shows every slot connected AND each is
+// confirmed: an open connection marker, or a listing in a readback taken at
+// least PresenceDepartureLag after the person's device challenge (their
+// first checking_devices of this attempt sequence, recorded on the gate:
+// it reports whether it changed the gate; too_many_devices closes the
+// challenge). A listing whose session has a recorded leave
+// never confirms. Otherwise the retryable checking_devices, never longer
+// than the lag. The newest device never displaces one.
+func (e *entry) noSlot(g *GateRecord, alias string, maxDevices int, sc slotCheck, sn presenceSnapshot, now time.Time) (r c.Reason, wait time.Duration, challenged bool) {
 	if !sc.allShown {
-		return c.ReasonCheckingDevices, retryAfter(sc, sn, e.s.cf.readback, now)
+		return c.ReasonCheckingDevices, retryAfter(sc, sn, e.s.cf.readback, now), false
+	}
+	ch := g.challenge(e.req.UserID, now)
+	start := now
+	if ch != nil {
+		start = ch.At
 	}
 	var until time.Time // when the last unconfirmed slot can be confirmed
 	for slot := 1; slot <= maxDevices; slot++ {
-		if at := g.confirmedAt(alias, slot, sn); at.After(sn.At) && at.After(until) {
+		at := start.Add(PresenceDepartureLag)
+		switch g.proofOf(alias, slot, sn) {
+		case proofOpen:
+			continue
+		case proofNone:
+			at = sn.At.Add(PresenceDepartureLag) // a departed listing ages out within the lag
+		}
+		if at.After(sn.At) && at.After(until) {
 			until = at
 		}
 	}
 	if until.IsZero() {
-		return c.ReasonTooManyDevices, 0
+		// the policy answer ends the attempt sequence: the next attempt
+		// opens a new challenge, so an old one never confirms a device
+		// that left after it
+		return c.ReasonTooManyDevices, 0, g.clearChallenge(e.req.UserID)
+	}
+	if ch == nil {
+		g.challengeAt(e.req.UserID, now)
+		challenged = true
 	}
 	at := sn.At.Add(e.s.cf.readback) // a readback newer than this one decides
 	if until.After(at) {
 		at = until
 	}
-	return c.ReasonCheckingDevices, min(ceilSecond(at.Sub(now)), PresenceDepartureLag)
+	return c.ReasonCheckingDevices, min(ceilSecond(at.Sub(now)), PresenceDepartureLag), challenged
 }
 
 // recheck is the common fence of tx2 and tx3 against what tx1 bound. During
@@ -805,7 +831,7 @@ func (e *entry) tx2(ctx context.Context, epoch int) (st step, err error) {
 				case sc.slot > 0:
 					slot, supersede = sc.slot, true // one readback left the slot out: allocate, never retire (R2-M1 (a))
 				default:
-					r, wait = e.noSlot(gate, alias, maxDevices, sc, *e.snap, now)
+					r, wait, _ = e.noSlot(gate, alias, maxDevices, sc, *e.snap, now) // tx2 writes the gate either way
 				}
 			}
 		}
@@ -847,6 +873,7 @@ func (e *entry) tx2(ctx context.Context, epoch int) (st step, err error) {
 			gate.supersede(e.req.UserID, slot, e.snap.At)
 			docRec = rec
 		}
+		gate.clearChallenge(e.req.UserID) // admitted: the device check is over
 		adm.State, adm.Alias, adm.Slot, adm.NotBefore, adm.PlannedExpiry = AdmissionMinting, alias, slot, nb, planned
 		adm.DecisionID, adm.DecisionValidUntil, adm.UpdatedAt = v.dec.DecisionID, earlier(adm.DecisionValidUntil, v.dec.ValidUntil), now
 		adm.MaxDevices = min(adm.MaxDevices, v.dec.MaxDevices)

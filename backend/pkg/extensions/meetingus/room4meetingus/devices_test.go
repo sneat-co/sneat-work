@@ -100,33 +100,46 @@ func TestDeviceSlotsConfirmedByConnectionFacts(t *testing.T) {
 }
 
 func TestObserveShown(t *testing.T) {
+	alias := mustAlias(t, "a1").String()
 	sn := func(at time.Time, sessions ...string) presenceSnapshot {
 		out := presenceSnapshot{At: at}
 		for i, sid := range sessions {
-			uid := p.UserID(mustAlias(t, "a1"), i+1)
-			out.Present = append(out.Present, p.PresentParticipant{SessionID: sid, UserID: uid})
+			out.Present = append(out.Present, p.PresentParticipant{SessionID: sid, UserID: p.UserID(mustAlias(t, "a1"), i+1)})
 		}
 		return out
 	}
-	g := &GateRecord{Shown: []ShownSlot{{Alias: "other", Slot: 1, SessionID: "x", Since: tStart}}}
-	alias := mustAlias(t, "a1").String()
-	if !g.observeShown(alias, sn(tStart, "s1")) || len(g.Shown) != 2 {
+	left := tStart
+	d := &ConnectionsRecord{Sessions: []SessionFact{{SessionID: "s2", LeaveAt: &left}}}
+	g := &GateRecord{Shown: []ShownSlot{{Alias: "other", Slot: 1, SessionID: "x", At: tStart}}}
+	if !g.observeShown(alias, sn(tStart, "s1"), d) || len(g.Shown) != 2 || g.Shown[1].Left {
 		t.Fatalf("%+v", g.Shown)
 	}
-	if g.observeShown(alias, sn(tStart.Add(time.Second), "s1")) { // the same session: Since kept, nothing changed
+	if g.observeShown(alias, sn(tStart.Add(-time.Second)), d) { // an older snapshot changes nothing
 		t.Fatalf("%+v", g.Shown)
 	}
-	if g.observeShown(alias, sn(tStart.Add(-time.Second))) { // an older snapshot changes nothing
+	if g.observeShown(alias, sn(tStart, "s1"), d) { // the same: nothing changed
 		t.Fatalf("%+v", g.Shown)
 	}
-	if !g.observeShown(alias, sn(tStart.Add(2*time.Second), "s2")) || g.Shown[1].SessionID != "s2" || !g.Shown[1].Since.Equal(tStart.Add(2*time.Second)) {
+	if !g.observeShown(alias, sn(tStart.Add(time.Second), "s2"), d) || !g.Shown[1].Left || g.proofOf(alias, 1, sn(tStart, "s2")) != proofNone {
+		t.Fatalf("a recorded leave never confirms: %+v", g.Shown)
+	}
+	// a leave delivered after the readback marks the listing too
+	g.Shown[1].Left = false
+	if !g.noteLeaves(alias, d) || !g.Shown[1].Left || g.noteLeaves(alias, d) {
 		t.Fatalf("%+v", g.Shown)
 	}
-	if at := g.confirmedAt(alias, 1, sn(tStart.Add(time.Minute), "s2")); !at.Equal(tStart.Add(2*time.Second + PresenceDepartureLag)) {
-		t.Fatal(at)
+	if g.proofOf(alias, 2, sn(tStart, "s1")) != proofNone || g.proofOf(alias, 1, sn(tStart, "s9")) != proofListed {
+		t.Fatal("proof")
 	}
-	if at := g.confirmedAt(alias, 2, sn(tStart, "s2")); !at.IsZero() {
-		t.Fatal("not shown", at)
+	// challenges: one per person, expiring after ChallengeTTL
+	g.challengeAt("u1", tStart)
+	if g.challenge("u1", tStart.Add(ChallengeTTL-time.Second)) == nil || g.challenge("u1", tStart.Add(ChallengeTTL)) != nil ||
+		g.challenge("u2", tStart) != nil {
+		t.Fatal("challenge window")
+	}
+	g.challengeAt("u1", tStart.Add(time.Hour))
+	if len(g.Challenges) != 1 || !g.clearChallenge("u1") || g.clearChallenge("u1") {
+		t.Fatalf("%+v", g.Challenges)
 	}
 }
 
@@ -171,5 +184,53 @@ func TestTruncatedPresenceReadsAsEveryoneShown(t *testing.T) {
 	g.EndsAt = sn.At.Add(-time.Minute)
 	if e.svc.applyEmptiness(&g, presenceSnapshot{At: sn.At, Truncated: true}); g.EmptySince != nil {
 		t.Fatal("a truncated listing emptied the room")
+	}
+}
+
+// Review 3 D1 (ported TestReview3SwitchDeviceAfterLongCall): a laptop and
+// a phone are connected and swept for about 4 minutes; the laptop leaves
+// and a third device enters 5 s later. Presence still lists the laptop, but
+// a listing older than the person's device check proves nothing: the
+// retryable checking_devices, then admitted once the listing ages out. The
+// inverse: both really stay connected, so after the check the policy
+// too_many_devices; the next attempt opens a new check.
+func TestSwitchDeviceAfterLongCall(t *testing.T) {
+	for _, laptopLeaves := range []bool{true, false} {
+		e := newEnv(t)
+		e.clk.Set(tStart)
+		laptop, _ := e.join(e.mustAdmit("u1", 1)), e.join(e.mustAdmit("u1", 2))
+		e.join(e.mustAdmit("u2", 3))
+		for range 12 { // ~4 minutes of normal sweeps
+			e.clk.Add(20 * time.Second)
+			e.tick()
+		}
+		if laptopLeaves {
+			e.leave(laptop)
+		}
+		e.clk.Add(5 * time.Second)
+		r := e.enter("u1", 4)
+		if r.Reason != c.ReasonCheckingDevices || r.Class != c.ClassRetry || r.RetryAfter != PresenceDepartureLag {
+			t.Fatalf("leaves=%v: %+v", laptopLeaves, r)
+		}
+		if len(e.gate(1).Challenges) != 1 {
+			t.Fatalf("%+v", e.gate(1).Challenges)
+		}
+		e.clk.Add(r.RetryAfter)
+		r = e.enter("u1", 5)
+		if laptopLeaves {
+			if r.Outcome != OutcomeAdmitted || len(e.gate(1).Challenges) != 0 {
+				t.Fatalf("%+v %+v", r, e.gate(1).Challenges)
+			}
+			continue
+		}
+		if r.Reason != c.ReasonTooManyDevices || r.Class != c.ClassPolicy || len(e.gate(1).Challenges) != 0 {
+			t.Fatalf("%+v", r)
+		}
+		if r = e.enter("u1", 6); r.Reason != c.ReasonCheckingDevices { // a new check
+			t.Fatalf("%+v", r)
+		}
+		if e.tr.ejects.Load() != 0 || e.tr.bans.Load() != 0 {
+			t.Fatal("a device was displaced")
+		}
 	}
 }

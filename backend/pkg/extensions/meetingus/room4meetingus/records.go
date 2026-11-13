@@ -299,13 +299,18 @@ type GateRecord struct {
 	OpenAdmissions  []OpenAdmissionEntry `json:"openAdmissions" firestore:"openAdmissions"`
 	Credentials     []CredentialEntry    `json:"credentials" firestore:"credentials"`
 	Connections     []ConnectionEntry    `json:"connections" firestore:"connections"`
-	// Shown: per participant slot a readback showed, the provider session it
-	// showed and the first readback since which every readback showed it
-	// (dropped when one leaves it out). A slot is confirmed connected for
-	// too_many_devices only once a readback at least PresenceDepartureLag
-	// after Since still shows that session (interim ruling, review 2 Q1).
-	Shown     []ShownSlot `json:"shown,omitempty" firestore:"shown,omitempty"`
-	Seq       int         `json:"seq" firestore:"seq"`
+	// Shown: per participant slot the latest readback applied showed, the
+	// provider session it showed, and whether a leave event for that session
+	// was recorded (such a listing never confirms the slot).
+	Shown []ShownSlot `json:"shown,omitempty" firestore:"shown,omitempty"`
+	// Challenges: per person, when their first checking_devices answer of
+	// the current attempt sequence was given (review 3 D1). A shown slot is
+	// confirmed for too_many_devices only by a readback at least
+	// PresenceDepartureLag after it (the device was connected after the
+	// person pressed Join elsewhere). Dropped on an admission of the person
+	// and ChallengeTTL after it was set; at most one per participant.
+	Challenges []DeviceChallenge `json:"challenges,omitempty" firestore:"challenges,omitempty"`
+	Seq        int               `json:"seq" firestore:"seq"`
 	CreatedAt time.Time   `json:"createdAt" firestore:"createdAt"`
 	// Counters of what every gate write moves out of the gate: retired
 	// credentials (each kept as a credentialLog document) and open admissions
@@ -419,7 +424,15 @@ type ShownSlot struct {
 	Alias     string    `json:"alias" firestore:"alias"`
 	Slot      int       `json:"slot" firestore:"slot"`
 	SessionID string    `json:"sessionID" firestore:"sessionID"`
-	Since     time.Time `json:"since" firestore:"since"`
+	At        time.Time `json:"at" firestore:"at"` // the readback
+	// Left: a leave event for the session is recorded.
+	Left bool `json:"left,omitempty" firestore:"left,omitempty"`
+}
+
+// DeviceChallenge is a person's open device check (GateRecord.Challenges).
+type DeviceChallenge struct {
+	UserID string    `json:"userID" firestore:"userID"`
+	At     time.Time `json:"at" firestore:"at"`
 }
 
 // SweepRecord is ext/meetingus/roomSweeps/{digest(product, space, meeting,

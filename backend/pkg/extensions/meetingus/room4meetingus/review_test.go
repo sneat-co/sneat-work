@@ -390,7 +390,8 @@ func TestM2RetirementReadbacksAreRateLimited(t *testing.T) {
 	e.confirmSlots("u1")
 	before := e.tr.presences.Load()
 	for i := 10; i < 110; i++ {
-		if r := e.enter("u1", i); r.Reason != c.ReasonTooManyDevices {
+		// too_many_devices ends a device check and the next opens one (D1)
+		if r := e.enter("u1", i); r.Reason != c.ReasonTooManyDevices && r.Reason != c.ReasonCheckingDevices {
 			t.Fatalf("%+v", r)
 		}
 	}
@@ -1149,7 +1150,7 @@ func TestR2PresenceReadbacksOverTime(t *testing.T) {
 	before := e.tr.presences.Load()
 	for i := 10; i < 110; i++ {
 		e.clk.Add(time.Second)
-		if r := e.enter("u1", i); r.Reason != c.ReasonTooManyDevices {
+		if r := e.enter("u1", i); r.Reason != c.ReasonTooManyDevices && r.Reason != c.ReasonCheckingDevices {
 			t.Fatalf("%+v", r)
 		}
 	}

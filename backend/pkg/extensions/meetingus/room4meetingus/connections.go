@@ -196,6 +196,7 @@ func ApplyConnection(ctx context.Context, tx dal.ReadTransaction, in ConnectionI
 		}
 	}
 	markers := gate.setMarkers(alias.String(), doc.Markers())
+	markers = gate.noteLeaves(alias.String(), doc) || markers
 	if live := gate.setLiveSuperseded(alias.String(), doc.UnresolvedLive()); markers || live {
 		w := &gateWrite{gate: gate, rec: gateRec}
 		writes = append(writes, w.records(loc, now)...)

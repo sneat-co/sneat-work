@@ -39,6 +39,9 @@ const (
 	// 45 s leaves a 11.4 s margin over the worst measured case (review 2
 	// minor 2; the fake defaults to 34 s, just over it).
 	PresenceDepartureLag = 45 * time.Second
+	// ChallengeTTL is how long a device challenge (GateRecord.Challenges)
+	// stays open: a retry within it is judged against it.
+	ChallengeTTL = 2 * PresenceDepartureLag
 	// MaxGateEntries caps participants + open admissions + live credentials +
 	// connections of one epoch gate. At the largest field sizes an entry is
 	// under 700 B, so the gate stays far below the 1 MiB document limit; at the
