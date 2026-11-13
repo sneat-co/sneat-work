@@ -29,6 +29,7 @@ type Service struct {
 // hooks are test seams between the transactions of an entry.
 type hooks struct {
 	afterTx1, afterProvider, afterTx2, afterMint func()
+	detached                                     func(cancel context.CancelFunc) // receives the work context's cancel
 }
 
 func call(f func()) {
@@ -46,6 +47,9 @@ func New(opts ...Option) (*Service, error) {
 	for _, o := range opts {
 		o(&cf)
 	}
+	if cf.settle == 0 {
+		cf.settle = DefaultSettleTimeout
+	}
 	if cf.work == 0 {
 		cf.work = cf.admissionTTL + cf.claimTTL
 	}
@@ -58,19 +62,35 @@ func New(opts ...Option) (*Service, error) {
 	return &Service{cf: cf, presence: newPresenceCache(), readbacks: newReadbackLimiter(), entropy: rand.Reader}, nil
 }
 
-// detach returns the context for the work after the intent: it keeps the
-// request's values (the database) but not its cancellation, bounded by the
-// work timeout.
+// detach returns the context for the work of an entry, from the intent
+// write on: it keeps the request's values (the database) but not its
+// cancellation, bounded by the work timeout.
 func (s *Service) detach(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(ctx), s.cf.work)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cf.work)
+	if s.hooks.detached != nil {
+		s.hooks.detached(cancel)
+	}
+	return ctx, cancel
 }
 
-// limit asks the RateLimiter; it runs before anything is read or written.
-func (s *Service) limit(ctx context.Context, op Op, userID string, loc Location) error {
-	if ok, wait := s.cf.limiter.Allow(ctx, op, userID, loc); !ok {
+// fresh returns the context of a final settle transaction: a new, short bound
+// that runs even when the work timeout has passed.
+func (s *Service) fresh(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), s.cf.settle)
+}
+
+// limit asks the per-user RateLimiter; it runs before anything is read or written.
+func (s *Service) limit(ctx context.Context, op Op, userID string) error {
+	if ok, wait := s.cf.limiter.AllowUser(ctx, op, userID); !ok {
 		return &RateLimitedError{RetryAfter: wait}
 	}
 	return nil
+}
+
+// roomAllows asks the per-room RateLimiter, for an allowed requester only.
+func (s *Service) roomAllows(ctx context.Context, op Op, loc Location) bool {
+	ok, _ := s.cf.limiter.AllowRoom(ctx, op, loc)
+	return ok
 }
 
 // Service-side error sentinels. They never carry provider bodies or credentials.

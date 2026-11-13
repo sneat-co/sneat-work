@@ -54,7 +54,7 @@ func (s *Service) State(ctx context.Context, req StateRequest) (StateResult, err
 	if !idPattern.MatchString(req.UserID) || !req.valid() {
 		return StateResult{}, ErrInvalidRequest
 	}
-	if err := s.limit(ctx, OpState, req.UserID, req.Location); err != nil {
+	if err := s.limit(ctx, OpState, req.UserID); err != nil {
 		return StateResult{}, err
 	}
 	b, ok := s.cf.products[req.Product]
@@ -95,7 +95,12 @@ func (s *Service) State(ctx context.Context, req StateRequest) (StateResult, err
 	}
 	res.Open, res.Label, res.PresenceKnown = true, LabelStart, true
 	if gate != nil && gate.Provider.State == ProviderReady {
-		res.Present, res.PresenceKnown = s.presence.get(ctx, gate.RoomName, s.now, s.cf.presenceTTL, s.cf.transport)
+		// the room budget protects the provider: when it is spent the
+		// readback is skipped and presence is unknown (the label is Join)
+		res.PresenceKnown = false
+		if s.roomAllows(ctx, OpState, req.Location) {
+			res.Present, res.PresenceKnown = s.presence.get(ctx, gate.RoomName, s.now, s.cf.presenceTTL, s.cf.transport)
+		}
 	}
 	if res.Present > 0 || !res.PresenceKnown {
 		res.Label = LabelJoin
@@ -125,7 +130,7 @@ func (s *Service) Status(ctx context.Context, req StatusRequest) (StatusResult, 
 	if !idPattern.MatchString(req.UserID) || !req.valid() || !requestIDPattern.MatchString(req.RequestID) {
 		return StatusResult{}, ErrInvalidRequest
 	}
-	if err := s.limit(ctx, OpStatus, req.UserID, req.Location); err != nil {
+	if err := s.limit(ctx, OpStatus, req.UserID); err != nil {
 		return StatusResult{}, err
 	}
 	id := AttemptID(req.UserID, req.RequestID)

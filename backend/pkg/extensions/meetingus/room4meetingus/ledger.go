@@ -75,6 +75,17 @@ func (g *GateRecord) retirable(userID string, at time.Time, freshness time.Durat
 	return false
 }
 
+// openOf counts the user's open admissions.
+func (g *GateRecord) openOf(userID string) int {
+	n := 0
+	for _, oa := range g.OpenAdmissions {
+		if oa.UserID == userID {
+			n++
+		}
+	}
+	return n
+}
+
 func (g *GateRecord) hasOpen(admissionID string) bool {
 	for _, oa := range g.OpenAdmissions {
 		if oa.AdmissionID == admissionID {

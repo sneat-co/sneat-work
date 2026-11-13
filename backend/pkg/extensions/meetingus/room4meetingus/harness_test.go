@@ -338,7 +338,8 @@ func (t *recTx) UpdateMulti(ctx context.Context, ks []*record.Key, us []update.U
 // allowAll is a RateLimiter that never limits (rate limits have their own tests).
 type allowAll struct{}
 
-func (allowAll) Allow(context.Context, Op, string, Location) (bool, time.Duration) { return true, 0 }
+func (allowAll) AllowUser(context.Context, Op, string) (bool, time.Duration)   { return true, 0 }
+func (allowAll) AllowRoom(context.Context, Op, Location) (bool, time.Duration) { return true, 0 }
 
 // ctxDB models real Firestore: an RPC on a cancelled context fails, so a
 // read-write transaction whose context is cancelled does not commit.

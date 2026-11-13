@@ -17,29 +17,40 @@ const (
 	OpState  Op = "state"
 )
 
-// RateLimiter is the room's request-rate port. Allow consumes one request of
-// op by userID for the room and reports false, with how long to wait, when
-// either the user's or the room's limit is exhausted. It is called before
-// anything is read or written. The default is an in-memory token bucket per
-// process (NewMemoryRateLimiter); a host running several instances can inject
-// a shared one.
+// RateLimiter is the room's request-rate port, in two scopes.
+//
+// AllowUser is consulted for every request, before anything is read or
+// written, and consumes one request of op by userID.
+//
+// AllowRoom is consulted only for a requester the authority has ALLOWED, just
+// before provider-facing work (an entry's allocation, a State presence
+// readback). It protects the provider, not the door: a non-member never
+// reaches it, so no number of signed-in non-members can use up what the
+// room's members share. Inside a transaction it may be consulted once per
+// transaction attempt.
+//
+// Each reports false, with how long to wait, when its limit is exhausted.
+// The default is an in-memory token bucket per process
+// (NewMemoryRateLimiter); a host running more than one instance must inject a
+// shared one, or every instance adds a full budget.
 type RateLimiter interface {
-	Allow(ctx context.Context, op Op, userID string, room Location) (bool, time.Duration)
+	AllowUser(ctx context.Context, op Op, userID string) (bool, time.Duration)
+	AllowRoom(ctx context.Context, op Op, room Location) (bool, time.Duration)
 }
 
 // RateLimit is a token bucket: up to PerUser (PerRoom) requests per Window,
-// refilled continuously.
+// refilled continuously. PerRoom is used by enter and state only.
 type RateLimit struct {
 	PerUser, PerRoom int
 	Window           time.Duration
 }
 
 // DefaultRateLimits: per user enter 10/min, status 60/min, state 30/min; per
-// room enter 120/min, status 600/min, state 300/min (room values are this
-// task's choice, for confirmation).
+// room, for allowed requesters only, enter 120/min and state 300/min (room
+// values are this task's choice, for confirmation).
 var DefaultRateLimits = map[Op]RateLimit{
 	OpEnter:  {PerUser: 10, PerRoom: 120, Window: time.Minute},
-	OpStatus: {PerUser: 60, PerRoom: 600, Window: time.Minute},
+	OpStatus: {PerUser: 60, Window: time.Minute},
 	OpState:  {PerUser: 30, PerRoom: 300, Window: time.Minute},
 }
 
@@ -57,29 +68,25 @@ type memoryLimiter struct {
 	buckets map[string]*bucket
 }
 
-// NewMemoryRateLimiter is the default RateLimiter. An op without a limit is
-// refused (fail closed).
+// NewMemoryRateLimiter is the default RateLimiter. An op without a limit in
+// the asked scope is refused (fail closed).
 func NewMemoryRateLimiter(now func() time.Time, limits map[Op]RateLimit) RateLimiter {
 	return &memoryLimiter{now: now, limits: limits, buckets: map[string]*bucket{}}
 }
 
-// level refills b at now and returns it.
-func (l *memoryLimiter) level(key string, capacity int, window time.Duration, now time.Time) *bucket {
-	b := l.buckets[key]
-	if b == nil {
-		b = &bucket{tokens: float64(capacity), at: now}
-		l.buckets[key] = b
-	}
-	if el := now.Sub(b.at); el > 0 {
-		b.tokens = min(float64(capacity), b.tokens+float64(capacity)*float64(el)/float64(window))
-		b.at = now
-	}
-	return b
+func (l *memoryLimiter) AllowUser(_ context.Context, op Op, userID string) (bool, time.Duration) {
+	lim := l.limits[op]
+	return l.take(op, "|u|"+userID, lim.PerUser, lim.Window)
 }
 
-func (l *memoryLimiter) Allow(_ context.Context, op Op, userID string, room Location) (bool, time.Duration) {
-	lim, ok := l.limits[op]
-	if !ok || lim.PerUser < 1 || lim.PerRoom < 1 || lim.Window <= 0 {
+func (l *memoryLimiter) AllowRoom(_ context.Context, op Op, room Location) (bool, time.Duration) {
+	lim := l.limits[op]
+	return l.take(op, "|r|"+string(room.Product)+"|"+string(room.SpaceID)+"|"+room.MeetingID, lim.PerRoom, lim.Window)
+}
+
+// take consumes one token of the bucket op+key, refilled at capacity per window.
+func (l *memoryLimiter) take(op Op, key string, capacity int, window time.Duration) (bool, time.Duration) {
+	if capacity < 1 || window <= 0 {
 		return false, time.Minute
 	}
 	l.mu.Lock()
@@ -88,22 +95,20 @@ func (l *memoryLimiter) Allow(_ context.Context, op Op, userID string, room Loca
 	if len(l.buckets) > maxIdleBuckets {
 		l.evict(now)
 	}
-	u := l.level(string(op)+"|u|"+userID, lim.PerUser, lim.Window, now)
-	r := l.level(string(op)+"|r|"+string(room.Product)+"|"+string(room.SpaceID)+"|"+room.MeetingID, lim.PerRoom, lim.Window, now)
-	var wait time.Duration
-	for _, x := range []struct {
-		b *bucket
-		n int
-	}{{u, lim.PerUser}, {r, lim.PerRoom}} {
-		if x.b.tokens < 1 {
-			wait = max(wait, time.Duration((1-x.b.tokens)*float64(lim.Window)/float64(x.n)))
-		}
+	k := string(op) + key
+	b := l.buckets[k]
+	if b == nil {
+		b = &bucket{tokens: float64(capacity), at: now}
+		l.buckets[k] = b
 	}
-	if wait > 0 {
-		return false, wait
+	if el := now.Sub(b.at); el > 0 {
+		b.tokens = min(float64(capacity), b.tokens+float64(capacity)*float64(el)/float64(window))
+		b.at = now
 	}
-	u.tokens--
-	r.tokens--
+	if b.tokens < 1 {
+		return false, time.Duration((1 - b.tokens) * float64(window) / float64(capacity))
+	}
+	b.tokens--
 	return true, 0
 }
 
@@ -111,8 +116,7 @@ func (l *memoryLimiter) Allow(_ context.Context, op Op, userID string, room Loca
 func (l *memoryLimiter) evict(now time.Time) {
 	for k, b := range l.buckets {
 		op, _, _ := strings.Cut(k, "|")
-		lim := l.limits[Op(op)]
-		if now.Sub(b.at) >= lim.Window {
+		if now.Sub(b.at) >= l.limits[Op(op)].Window {
 			delete(l.buckets, k)
 		}
 	}

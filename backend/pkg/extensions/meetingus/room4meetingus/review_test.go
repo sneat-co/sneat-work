@@ -106,9 +106,11 @@ func TestB1CancelledBeforeTheIntent(t *testing.T) {
 	e := newEnv(t)
 	ctx, cancel := context.WithCancel(e.ctxDB())
 	cancel()
-	_, err := e.svc.Enter(ctx, EnterRequest{UserID: "u1", Location: loc, RequestID: rid(1), Role: c.RoleParticipant})
-	if !errors.Is(err, ErrServiceUnavailable) || len(e.rec.calls) != 1 || e.db.writtenJSON() != "" {
-		t.Fatal(err, e.rec.calls)
+	// r2 M2: the intent is written detached, so even an already-cancelled
+	// request completes, and no intent recovery is started
+	res, err := e.svc.Enter(ctx, EnterRequest{UserID: "u1", Location: loc, RequestID: rid(1), Role: c.RoleParticipant})
+	if err != nil || res.Outcome != OutcomeAdmitted || len(e.rec.calls) != 0 || e.attempt("u1", 1).State != AttemptAdmitted {
+		t.Fatal(res, err, e.rec.calls)
 	}
 }
 
@@ -490,8 +492,7 @@ func TestM2DefaultRateLimiter(t *testing.T) {
 		t.Fatal(err)
 	}
 	// New without WithRateLimiter installs the default limiter
-	opts := validOpts()
-	s, err := New(opts...)
+	s, err := New(validOpts()...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -500,41 +501,96 @@ func TestM2DefaultRateLimiter(t *testing.T) {
 	}
 }
 
+// r2 M1 (probe R2-sybil): signed-in non-members never consume the room's
+// shared budget; it is charged only for requesters the authority allowed.
+func TestR2SybilsCannotSpendTheRoomBudget(t *testing.T) {
+	for _, role := range []c.Role{c.RoleParticipant, c.RoleWatching} {
+		e := newEnv(t, WithRateLimiter(NewMemoryRateLimiter(func() time.Time { return tStart }, DefaultRateLimits)))
+		e.auth.Decide(func(q c.EntryQuery) (c.EntryDecision, error) {
+			if strings.HasPrefix(q.UserID, "sybil") {
+				return c.EntryDecision{Reason: c.ReasonNotFound}, nil
+			}
+			return allow(q.UserID, q.At), nil
+		})
+		for s := 0; s < 40; s++ {
+			for i := 0; i < 10; i++ {
+				_, _ = e.svc.Enter(e.ctx, EnterRequest{UserID: fmt.Sprintf("sybil%d", s), Location: loc, RequestID: rid(s*100 + i), Role: role})
+				_, _ = e.svc.State(e.ctx, StateRequest{UserID: fmt.Sprintf("sybil%d", s), Location: loc})
+			}
+		}
+		if r, err := e.svc.Enter(e.ctx, EnterRequest{UserID: "u1", Location: loc, RequestID: rid(9999), Role: c.RoleParticipant}); err != nil ||
+			r.Outcome != OutcomeAdmitted {
+			t.Fatal(role, r, err)
+		}
+		if st, err := e.svc.State(e.ctx, StateRequest{UserID: "u2", Location: loc}); err != nil || !st.Open || !st.PresenceKnown {
+			t.Fatal(role, st, err)
+		}
+	}
+}
+
+// The room budget is spent by allowed requesters: then an entry is room_busy
+// (nothing allocated) and State skips the presence readback (label Join).
+func TestR2RoomBudgetForAllowedRequesters(t *testing.T) {
+	lim := map[Op]RateLimit{OpEnter: {PerUser: 10, PerRoom: 1, Window: time.Minute}, OpState: {PerUser: 10, PerRoom: 1, Window: time.Minute},
+		OpStatus: {PerUser: 10, Window: time.Minute}}
+	e := newEnv(t, WithRateLimiter(NewMemoryRateLimiter(func() time.Time { return tStart }, lim)))
+	e.mustAdmit("u1", 1)
+	if r := e.enter("u2", 2); r.Reason != c.ReasonRoomBusy || r.Class != c.ClassService || r.Attempt != AttemptRefusedService ||
+		e.has(AdmissionKey(loc, 1, AttemptID("u2", rid(2)))) || e.attempt("u2", 2).ReviewExcluded {
+		t.Fatalf("%+v", r)
+	}
+	before := e.tr.presences.Load()
+	if st, _ := e.svc.State(e.ctx, StateRequest{UserID: "u1", Location: loc}); !st.PresenceKnown {
+		t.Fatal("first readback refused")
+	}
+	if st, _ := e.svc.State(e.ctx, StateRequest{UserID: "u2", Location: loc}); st.PresenceKnown || st.Label != LabelJoin ||
+		e.tr.presences.Load()-before != 1 {
+		t.Fatalf("%+v", st)
+	}
+}
+
 func TestM2MemoryRateLimiter(t *testing.T) {
 	clk := &clock{t: tStart}
 	l := NewMemoryRateLimiter(clk.Now, map[Op]RateLimit{OpEnter: {PerUser: 2, PerRoom: 3, Window: time.Minute}, "broken": {}}).(*memoryLimiter)
 	ctx := context.Background()
 	other := Location{Product: product, SpaceID: space, MeetingID: "m2"}
-	if ok, _ := l.Allow(ctx, OpEnter, "a", loc); !ok {
-		t.Fatal()
+	for i := 0; i < 2; i++ {
+		if ok, _ := l.AllowUser(ctx, OpEnter, "a"); !ok {
+			t.Fatal(i)
+		}
 	}
-	if ok, _ := l.Allow(ctx, OpEnter, "a", loc); !ok {
-		t.Fatal()
-	}
-	if ok, wait := l.Allow(ctx, OpEnter, "a", other); ok || wait != 30*time.Second {
+	if ok, wait := l.AllowUser(ctx, OpEnter, "a"); ok || wait != 30*time.Second {
 		t.Fatal("per user", wait)
 	}
-	if ok, _ := l.Allow(ctx, OpEnter, "b", loc); !ok {
-		t.Fatal()
+	for i := 0; i < 3; i++ {
+		if ok, _ := l.AllowRoom(ctx, OpEnter, loc); !ok {
+			t.Fatal(i)
+		}
 	}
-	if ok, wait := l.Allow(ctx, OpEnter, "c", loc); ok || wait != 20*time.Second {
+	if ok, wait := l.AllowRoom(ctx, OpEnter, loc); ok || wait != 20*time.Second {
 		t.Fatal("per room", wait)
 	}
-	clk.Add(30 * time.Second) // a refills one token, the room 1.5
-	if ok, _ := l.Allow(ctx, OpEnter, "a", other); !ok {
+	if ok, _ := l.AllowRoom(ctx, OpEnter, other); !ok {
+		t.Fatal("rooms are independent")
+	}
+	clk.Add(30 * time.Second) // a refills one token
+	if ok, _ := l.AllowUser(ctx, OpEnter, "a"); !ok {
 		t.Fatal("refill")
 	}
 	for _, op := range []Op{OpState, "broken"} {
-		if ok, _ := l.Allow(ctx, op, "a", loc); ok {
+		if ok, _ := l.AllowUser(ctx, op, "a"); ok {
 			t.Fatal("an op without a limit must be refused", op)
+		}
+		if ok, _ := l.AllowRoom(ctx, op, loc); ok {
+			t.Fatal("an op without a room limit must be refused", op)
 		}
 	}
 	// idle buckets are evicted when there are many
 	for i := 0; i <= maxIdleBuckets; i++ {
-		l.Allow(ctx, OpEnter, fmt.Sprint(i), Location{Product: product, SpaceID: space, MeetingID: fmt.Sprint(i)})
+		l.AllowUser(ctx, OpEnter, fmt.Sprint(i))
 	}
 	clk.Add(time.Minute)
-	l.Allow(ctx, OpEnter, "z", loc)
+	l.AllowUser(ctx, OpEnter, "z")
 	if len(l.buckets) > 3 {
 		t.Fatal("not evicted:", len(l.buckets))
 	}
@@ -929,5 +985,182 @@ func TestConcurrentSameUserSlots(t *testing.T) {
 		if admitted < 1 || admitted > 2 || g.liveCredentials("u1") > 2 || slots[1] > 1 || slots[2] > 1 || len(slots) > 2 {
 			t.Fatalf("round %d: admitted=%d slots=%v", round, admitted, slots)
 		}
+	}
+}
+
+// r2 M2 (probe R2-new): a client disconnecting inside the intent transaction
+// no longer fails the intent (it is written on the detached context), so no
+// recovery is started; the entry completes as for any non-member.
+func TestR2CancelDuringIntentWrite(t *testing.T) {
+	e := newEnv(t)
+	ctx, cancel := context.WithCancel(e.ctxDB())
+	e.db.mu.Lock()
+	e.db.fault = func(op, key string) error {
+		if op == "read" && strings.Contains(key, "entryAttempts") {
+			cancel()
+		}
+		return nil
+	}
+	e.db.mu.Unlock()
+	e.auth.Set(c.EntryDecision{Reason: c.ReasonNotFound}, nil)
+	res, err := e.svc.Enter(ctx, EnterRequest{UserID: "intruder", Location: loc, RequestID: rid(1), Role: c.RoleParticipant})
+	if err != nil || res.Reason != c.ReasonNotFound || len(e.rec.calls) != 0 || !e.attempt("intruder", 1).ReviewExcluded {
+		t.Fatal(res, err, e.rec.calls)
+	}
+	// a real storage failure of the intent reports the requester as unverified
+	e = newEnv(t)
+	e.db.fault = failNth("write", "entryAttempts", 1)
+	if _, err := e.svc.Enter(e.ctx, EnterRequest{UserID: "u1", Location: loc, RequestID: rid(1), Role: c.RoleParticipant}); !errors.Is(err, ErrServiceUnavailable) ||
+		len(e.rec.calls) != 1 || e.rec.calls[0].RequesterVerified || len(e.auth.Queries()) != 0 {
+		t.Fatal(err, e.rec.calls)
+	}
+}
+
+// r2 m1 (probe R2-timeout): when the work timeout passes mid-flight, the
+// final settle still runs on a fresh context: the intent never stays received.
+func TestR2WorkTimeoutStillSettles(t *testing.T) {
+	for _, at := range []string{"after tx2", "after mint", "after tx1"} {
+		e := newEnv(t)
+		var cancelWork context.CancelFunc
+		e.svc.hooks.detached = func(c context.CancelFunc) { cancelWork = c }
+		expire := func() { cancelWork() } // the work timeout fires
+		switch at {
+		case "after tx2":
+			e.svc.hooks.afterTx2 = expire
+		case "after mint":
+			e.svc.hooks.afterMint = expire
+		default:
+			e.svc.hooks.afterTx1 = expire
+		}
+		res, err := e.svc.Enter(e.ctxDB(), EnterRequest{UserID: "u1", Location: loc, RequestID: rid(1), Role: c.RoleParticipant})
+		a, adm := e.attempt("u1", 1), e.admission("u1", 1)
+		if err != nil || res.Outcome != OutcomeRefused || res.Credential.Reveal() != "" || a.State != AttemptRefusedService ||
+			adm.State == AdmissionPending || adm.State == AdmissionMinting {
+			t.Fatalf("%s: %+v attempt=%s admission=%s", at, res, a.State, adm.State)
+		}
+		if at == "after mint" && (e.tr.tokens.Load() != 1 || len(e.gate(1).Credentials) != 1) {
+			t.Fatal("the possibly-minted credential must stay counted")
+		}
+	}
+	// a refusal concluded after the work timeout is recorded too
+	e := newEnv(t)
+	var cancelWork context.CancelFunc
+	e.svc.hooks.detached = func(c context.CancelFunc) { cancelWork = c }
+	e.auth.Decide(func(q c.EntryQuery) (c.EntryDecision, error) {
+		cancelWork()
+		return c.EntryDecision{}, errors.New("down")
+	})
+	if r, _ := e.svc.Enter(e.ctxDB(), EnterRequest{UserID: "u1", Location: loc, RequestID: rid(1), Role: c.RoleParticipant}); r.Reason != c.ReasonAuthorityUnavailable ||
+		e.attempt("u1", 1).State != AttemptRefusedService {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// r2 m2 (probe R2-cap): one person holds at most maxDevices+2 open admissions.
+func TestR2OnePersonCannotFillOpenAdmissions(t *testing.T) {
+	e := newEnv(t)
+	gateReady := make(chan struct{})
+	e.tr.ensureHook = func() { <-gateReady }
+	const n = 60
+	var passed atomic.Int32
+	allTx1 := make(chan struct{})
+	e.svc.hooks.afterTx1 = func() {
+		if passed.Add(1) == n+1 {
+			close(allTx1)
+		}
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { defer wg.Done(); e.enter("u0", 0) }() // the creator, held in EnsureRoom
+	for !e.roomExists() {
+		time.Sleep(time.Millisecond)
+	}
+	res := make([]EnterResult, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) { defer wg.Done(); res[i] = e.enter("attacker", i+1) }(i)
+	}
+	<-allTx1
+	g := e.gate(1)
+	open := g.openOf("attacker")
+	close(gateReady)
+	wg.Wait()
+	if open != 2+openAdmissionsSlack { // exactly the cap: 60 tried, nobody is past the provider yet
+		t.Fatal("open admissions of one person:", open)
+	}
+	admitted, devices := 0, 0
+	for _, r := range res {
+		switch {
+		case r.Outcome == OutcomeAdmitted:
+			admitted++
+		case r.Reason == c.ReasonTooManyDevices && r.Class == c.ClassPolicy:
+			devices++
+		}
+	}
+	if admitted < 1 || admitted > 2 || devices < n-2-openAdmissionsSlack {
+		t.Fatal(admitted, devices)
+	}
+}
+
+func TestR2SettleTimeoutOption(t *testing.T) {
+	for _, d := range []time.Duration{time.Millisecond, time.Hour} {
+		if _, err := New(append(validOpts(), WithSettleTimeout(d))...); !errors.Is(err, ErrInvalidConfig) {
+			t.Error(d, err)
+		}
+	}
+	if s, err := New(append(validOpts(), WithSettleTimeout(5*time.Second))...); err != nil || s.cf.settle != 5*time.Second {
+		t.Fatal(err)
+	}
+	if s, _ := New(validOpts()...); s.cf.settle != DefaultSettleTimeout {
+		t.Fatal(s.cf.settle)
+	}
+}
+
+// r2 P3: 100 refused entries over 100 s make at most one readback per interval.
+func TestR2PresenceReadbacksOverTime(t *testing.T) {
+	e := newEnv(t)
+	a := e.mustAdmit("u1", 1)
+	b := e.mustAdmit("u1", 2)
+	g := e.gate(1)
+	for _, r := range []EnterResult{a, b} {
+		if _, err := e.fake.Join(g.RoomName, r.Credential.Reveal()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.clk.Add(DefaultTokenLifetime + DefaultPresenceFreshness)
+	before := e.tr.presences.Load()
+	for i := 10; i < 110; i++ {
+		e.clk.Add(time.Second)
+		if r := e.enter("u1", i); r.Reason != c.ReasonTooManyDevices {
+			t.Fatalf("%+v", r)
+		}
+	}
+	if got := e.tr.presences.Load() - before; got > 100/int32(DefaultReadbackInterval/time.Second) {
+		t.Fatal("presence calls:", got)
+	}
+}
+
+// r2 P4, the reviewer's order: the duplicate arrives after the original's
+// tx2; it reports progress without asking the authority, and admitted stays.
+func TestR2DuplicateAfterTx2(t *testing.T) {
+	e := newEnv(t)
+	asked := make(chan struct{}, 1)
+	auth := &blockingAuthority{inner: e.auth, started: make(chan struct{}), release: make(chan struct{}), key: dupKey{}}
+	close(auth.release)
+	e.svc.cf.products[product] = ProductBinding{Product: product, Authority: auth, Schedule: e.sched, Meetings: meetingFactory{ext: product}}
+	var dup EnterResult
+	e.svc.hooks.afterTx2 = func() {
+		e.svc.hooks.afterTx2 = nil
+		dup, _ = e.svc.Enter(context.WithValue(e.ctx, dupKey{}, true), EnterRequest{UserID: "u1", Location: loc, RequestID: rid(1), Role: c.RoleParticipant})
+		select {
+		case <-auth.started:
+			asked <- struct{}{}
+		default:
+		}
+	}
+	orig := e.mustAdmit("u1", 1)
+	if len(asked) != 0 || dup.Outcome != OutcomeInProgress || dup.Admission != AdmissionMinting || orig.Outcome != OutcomeAdmitted ||
+		e.attempt("u1", 1).State != AttemptAdmitted || e.enter("u1", 1).Outcome != OutcomeAlreadyIssued {
+		t.Fatalf("dup=%+v orig=%+v", dup, orig)
 	}
 }

@@ -27,8 +27,8 @@ in the Firestore rules (the deny-rules task, sneat-firebase).
 
 ## Enter
 
-validate -> rate limit -> product binding -> role -> intent (own
-transaction, request context) -> [detached work context from here] -> tx1 (authority, schedule, room, gate; create the
+validate -> per-user rate limit -> product binding -> role -> [detached
+work context from here] -> intent (own transaction) -> tx1 (authority, schedule, room, gate; create the
 room, epoch 1, gate, locator and canonical meeting when absent; admission
 `pending`) -> provider room (outside transactions, one claimant) -> tx2
 (re-authorise; device slot and credential ledger entry; `minting`) -> mint ->
@@ -56,10 +56,22 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
    fails: ERROR log with product, space, session and attempt id, the
    `IntentRecovery` hook is called, and Enter returns `ErrServiceUnavailable`
    (HTTP 503). A failing hook is logged as the accepted residual risk.
-   **Detached work (review B1).** Everything after the intent write runs on
-   `context.WithoutCancel(request)` bounded by `WorkTimeout` (default
-   `AdmissionTTL + ClaimTTL` = 90 s, `WithWorkTimeout`, 10 s..10 min), so a
-   client disconnect never strands an intent or an open admission.
+   **Detached work (review B1, r2 M2).** The intent write and everything
+   after it run on `context.WithoutCancel(request)` bounded by `WorkTimeout`
+   (default `AdmissionTTL + ClaimTTL` = 90 s, `WithWorkTimeout`, 10 s..10
+   min), so a client disconnect never fails the intent, never starts intent
+   recovery and never strands an open admission. **Final settle (r2 m1):** a
+   refusal (`conclude`) or an abandon runs on a fresh context bounded by
+   `SettleTimeout` (default 10 s, `WithSettleTimeout`, 1..60 s) even after
+   the work timeout passed, so a minted token never leaves the intent
+   `received`.
+   **Unverified requesters never force review (r2 M2 ruling).**
+   `IntentFailure.RequesterVerified` is false whenever the authority has not
+   confirmed the requester; the intent write is an entry's first step, so
+   this core always reports false. An intent counts toward session review
+   only once the authority allowed that person at least once: the
+   `IntentRecovery` binding must never force review (or persist
+   `refused_service` that would) for an unverified requester.
 4. **Refusals are recorded.** A refused person's intent ends `refused_policy`
    or `refused_service`. A refusal by the authority with a policy reason,
    before anything is allocated (a non-member), is stored with
@@ -135,7 +147,12 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
     ledger and the admission store the expiry the provider ACTUALLY issued
     (`ActualExpiry`; Daily: the JWT `exp`, PROVISIONAL until a live receipt);
     no readable issued expiry is an unknown outcome (counted, not revealed); an
-    issued expiry past the cap is not revealed. tx3 reveals only with at least
+    issued expiry past the cap is not revealed. **Live check needed (r2 m4):**
+    this rests on the Daily meeting token being a JWT whose `exp` the
+    provider honours (G-ADM/F02 receipts). Until confirmed it fails closed:
+    if real tokens are not such JWTs every entry is refused
+    `provider_unavailable`; a far-future `exp` keeps that slot busy until
+    then (correct, the token is live). tx3 reveals only with at least
     30 s left of the issued expiry, else `token_too_short`. The credential is never stored or logged; a replay of
     an admitted request returns `already_issued` without it (the client
     starts a new request).
@@ -170,13 +187,24 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
     `service_unavailable` 503). Authentication failures are written by
     `apicore` with its own body. The token and room URL appear only in an
     `admitted` response body.
-20. **Rate limits (review M2).** An injected `RateLimiter` port
-    (`WithRateLimiter`), consulted per user and per room BEFORE anything is
-    read or written. The default is an in-memory token bucket per process:
-    per user enter 10/min, status 60/min, state 30/min; per room enter
-    120/min, status 600/min, state 300/min (the per-room values are this
-    task's choice, **for confirmation**). An op without a limit is refused.
-    Idle buckets are evicted above 4096.
+20. **Rate limits (review M2, r2 M1).** An injected `RateLimiter` port
+    (`WithRateLimiter`) in two scopes. `AllowUser` is consulted for every
+    request BEFORE anything is read or written (429). `AllowRoom` is
+    consulted only for a requester the authority has ALLOWED, right before
+    provider-facing work: in tx1 before allocation (spent -> `room_busy`,
+    nothing allocated) and in State before the presence readback (spent ->
+    readback skipped, presence unknown, label Join). It protects the
+    provider, not the door: a non-member never reaches it, so no number of
+    signed-in non-members can use up what the members share. Status has no
+    room scope. Defaults (in-memory token buckets): per user enter 10/min,
+    status 60/min, state 30/min; per room enter 120/min, state 300/min (the
+    per-room values are this task's choice, **for confirmation**). An op
+    without a limit in the asked scope is refused. Idle buckets are evicted
+    above 4096. **One instance only (r2 m3):** both this limiter and the
+    retirement readback limiter are per process; before the room is mounted
+    on more than one instance the host must inject a shared `RateLimiter`
+    (and a shared readback throttle), or every instance adds a full budget
+    and its own readback every interval (host-wiring task).
 21. **Bounded gate (review B1).** Every gate write prunes open admissions past
     their deadline (`expiredOpenCount`) and moves retired credentials to
     `credentialLog` documents in the same transaction (blind writes of new
@@ -184,7 +212,10 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
     most `MaxGateEntries` = 800 participants + open admissions + live
     credentials + connections; an entry that would pass it is `room_busy`
     (service). At the cap with every field at its maximum length the gate is
-    about 440 KB (tested), well below 1 MiB.
+    about 440 KB (tested), well below 1 MiB. **Per person (r2 m2):** one
+    person holds at most `maxDevices + 2` open admissions; more is
+    `too_many_devices` (policy, no allocation, no review), so one member
+    cannot fill the gate while the provider room is slow.
 22. **Alias (for confirmation).** The provider user id is an HMAC (key at
     least 32 bytes) over the room name and `{epoch}:{userID}`, so a person's
     alias differs per epoch. This deviates from plan b-1 (alias per room) and

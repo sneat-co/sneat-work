@@ -101,15 +101,17 @@ func (r EnterRequest) valid() bool {
 
 // Enter admits the authenticated user to the room of loc, or refuses.
 //
-// Order (plan R3 (b), R4 b-1/b-5, R4.1 rulings 1-2): validation, rate limit,
-// product binding and role (nothing written for any of them) -> intent (own
-// transaction, on the request's context) -> everything else on a context
-// detached from the request's cancellation and bounded by the work timeout:
-// tx1 (authority, schedule, canonical meeting, room, gate; create-if-absent
+// Order (plan R3 (b), R4 b-1/b-5, R4.1 rulings 1-2): validation, per-user
+// rate limit, product binding and role (nothing written for any of them) ->
+// from here on a context detached from the request's cancellation and
+// bounded by the work timeout: intent (own transaction) -> tx1 (authority,
+// schedule; per-room rate limit for an allowed requester only; canonical
+// meeting, room, gate; create-if-absent
 // room/epoch/gate/locator; admission pending) -> provider room (outside any
 // transaction, one claimant) -> tx2 (re-authorise; device slot + credential
 // ledger entry; admission minting) -> mint -> tx3 (re-authorise; reveal only
-// if nothing changed and at least MinTokenRemaining is left).
+// if nothing changed and at least MinTokenRemaining is left). Final settle
+// transactions (a refusal, an abandon) run on a fresh short context.
 //
 // The error is non-nil only for ErrInvalidRequest, ErrRateLimited and
 // ErrServiceUnavailable (the intent could not be written). Every other
@@ -118,7 +120,7 @@ func (s *Service) Enter(ctx context.Context, req EnterRequest) (EnterResult, err
 	if !req.valid() {
 		return EnterResult{}, ErrInvalidRequest
 	}
-	if err := s.limit(ctx, OpEnter, req.UserID, req.Location); err != nil {
+	if err := s.limit(ctx, OpEnter, req.UserID); err != nil {
 		return EnterResult{}, err
 	}
 	b, ok := s.cf.products[req.Product]
@@ -129,9 +131,9 @@ func (s *Service) Enter(ctx context.Context, req EnterRequest) (EnterResult, err
 		return refused(c.ReasonRoleRefused, time.Time{}), nil
 	}
 	e := &entry{s: s, b: b, req: req, loc: req.Location, id: AttemptID(req.UserID, req.RequestID)}
-	st, err := e.writeIntent(ctx)
 	wctx, cancel := s.detach(ctx)
 	defer cancel()
+	st, err := e.writeIntent(wctx)
 	switch {
 	case errors.Is(err, errRequestReused):
 		return EnterResult{}, ErrInvalidRequest
@@ -150,7 +152,9 @@ var errRequestReused = errors.New("room4meetingus: request id reused for another
 func (s *Service) intentFailed(ctx context.Context, loc Location, attemptID string) {
 	logus.Errorf(ctx, "meetingus room: entry intent not persisted: product=%s space=%s session=%s attempt=%s",
 		loc.Product, loc.SpaceID, loc.MeetingID, attemptID)
-	f := IntentFailure{Product: loc.Product, SpaceID: loc.SpaceID, MeetingID: loc.MeetingID, AttemptID: attemptID, At: s.now()}
+	// the authority was not asked yet: the requester is unverified
+	f := IntentFailure{Product: loc.Product, SpaceID: loc.SpaceID, MeetingID: loc.MeetingID, AttemptID: attemptID, At: s.now(),
+		RequesterVerified: false}
 	if err := s.cf.recovery.RecoverIntent(ctx, f); err != nil {
 		logus.Errorf(ctx, "meetingus room: intent recovery not enqueued (accepted residual risk): session=%s attempt=%s",
 			loc.MeetingID, attemptID)
@@ -210,7 +214,7 @@ func putAttempt(ctx context.Context, tx dal.ReadwriteTransaction, att *AttemptRe
 }
 
 // writeIntent persists the intent `received` before anything else (on the
-// request's context), or reports what the stored attempt of this request
+// detached work context), or reports what the stored attempt of this request
 // already decided. A request id reused for another room is invalid.
 func (e *entry) writeIntent(ctx context.Context) (st step, err error) {
 	err = e.s.rw(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
@@ -235,10 +239,12 @@ func (e *entry) writeIntent(ctx context.Context) (st step, err error) {
 	return st, err
 }
 
-// conclude records a refusal on the attempt in its own transaction, unless
-// the attempt was settled or bound meanwhile (then it reports that). If the
-// write fails the intent stays `received`, which forces review.
+// conclude records a refusal on the attempt in its own transaction, on a
+// fresh short context, unless the attempt was settled or bound meanwhile
+// (then it reports that). If the write fails the intent stays `received`.
 func (e *entry) conclude(ctx context.Context, r c.Reason) EnterResult {
+	ctx, cancel := e.s.fresh(ctx)
+	defer cancel()
 	res := refused(r, time.Time{})
 	if err := e.s.rw(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		res = refused(r, time.Time{})
@@ -328,6 +334,9 @@ func (e *entry) tx1(ctx context.Context) (st step, err error) {
 		v, err := e.s.authorize(ctx, tx, e.b, e.req.UserID, e.loc, now, c.MinDecisionHorizon)
 		if err != nil {
 			return err
+		}
+		if v.reason == "" && !e.s.roomAllows(ctx, OpEnter, e.loc) {
+			v.reason = c.ReasonRoomBusy // the room's provider budget, spent by allowed requesters only
 		}
 		if v.reason != "" {
 			st.done, st.res = true, refused(v.reason, time.Time{})
@@ -443,6 +452,8 @@ func (e *entry) joinEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st *
 		r = c.ReasonEnded
 	case gate.Provider.State == ProviderFailed:
 		r = c.ReasonProviderUnavailable
+	case gate.openOf(e.req.UserID) >= v.dec.MaxDevices+openAdmissionsSlack:
+		r = c.ReasonTooManyDevices // one person cannot fill the gate with open admissions
 	case gate.freeSlot(e.req.UserID, pe.Alias, v.dec.MaxDevices) == 0:
 		// refused from stored state, with no provider call, unless a readback
 		// could free a slot and is allowed now
@@ -698,6 +709,8 @@ func (e *entry) tx3(ctx context.Context, epoch int, issued time.Time) (st step, 
 // abandon settles an unfinished admission after a failed step, in its own
 // transaction, and records the refusal on the attempt (unless it is settled).
 func (e *entry) abandon(ctx context.Context, epoch int, r c.Reason, notIssued bool) EnterResult {
+	ctx, cancel := e.s.fresh(ctx)
+	defer cancel()
 	res := refused(r, time.Time{})
 	if err := e.s.rw(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		now := e.s.now()

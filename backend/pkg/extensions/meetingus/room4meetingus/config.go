@@ -27,7 +27,11 @@ const (
 	// connections of one epoch gate. At the largest field sizes an entry is
 	// under 700 B, so the gate stays far below the 1 MiB document limit; at the
 	// cap an entry that would add one is refused as room_busy.
-	MaxGateEntries      = 800
+	MaxGateEntries = 800
+	// DefaultSettleTimeout bounds a final settle transaction (WithSettleTimeout).
+	DefaultSettleTimeout = 10 * time.Second
+	// openAdmissionsSlack: one person may hold maxDevices+2 open admissions.
+	openAdmissionsSlack = 2
 	maxScheduleSpan     = 23 * time.Hour
 	maxExtensionMinutes = 60
 	maxRosterSize       = 256
@@ -70,11 +74,19 @@ type IntentFailure struct {
 	MeetingID string
 	AttemptID string
 	At        time.Time
+	// RequesterVerified is false whenever the authority has not confirmed the
+	// requester. The intent write is the first step of an entry, so this core
+	// always reports false; recovery for an unverified requester must never
+	// force session review (it may only record after asking the authority).
+	RequesterVerified bool
 }
 
-// IntentRecovery is called when the entry intent cannot be written. A later
-// task binds it to a delayed task that persists refused_service for the
-// session once storage recovers (plan R4.1 ruling 2).
+// IntentRecovery is called when the entry intent cannot be written (a
+// storage failure: client cancellation cannot fail it, the write runs
+// detached). A later task binds it to a delayed task that, once storage
+// recovers, persists refused_service for the session (plan R4.1 ruling 2) —
+// and, per the review ruling, only for a requester the authority allowed at
+// least once: an unverified requester never forces review.
 type IntentRecovery interface {
 	RecoverIntent(ctx context.Context, f IntentFailure) error
 }
@@ -94,7 +106,8 @@ type config struct {
 	claimTTL     time.Duration
 	poll         time.Duration
 	sleep        func(context.Context, time.Duration) error
-	work         time.Duration // bound of the work detached from the request after the intent
+	work         time.Duration // bound of the work detached from the request, from the intent on
+	settle       time.Duration // bound of a final settle transaction, on a fresh context
 	readback     time.Duration
 	limiter      RateLimiter
 	bad          bool
@@ -158,6 +171,11 @@ func WithWorkTimeout(d time.Duration) Option { return func(cf *config) { cf.work
 // readbacks per room and per person in a room (1s..60s).
 func WithReadbackInterval(d time.Duration) Option { return func(cf *config) { cf.readback = d } }
 
+// WithSettleTimeout bounds the final settle transaction of an entry (1s..60s,
+// default 10 s). It runs on a fresh context even after the work timeout, so a
+// minted token never leaves the intent received.
+func WithSettleTimeout(d time.Duration) Option { return func(cf *config) { cf.settle = d } }
+
 // WithRateLimiter replaces the default in-memory limiter (see DefaultRateLimits); nil keeps the default.
 func WithRateLimiter(l RateLimiter) Option { return func(cf *config) { cf.limiter = l } }
 
@@ -176,7 +194,7 @@ func (cf *config) validate() error {
 		within(cf.admissionTTL, 10*time.Second, 5*time.Minute) && within(cf.presenceTTL, time.Second, time.Minute) &&
 		within(cf.freshness, time.Second, time.Minute) && within(cf.claimTTL, 5*time.Second, 2*time.Minute) &&
 		within(cf.poll, time.Millisecond, 5*time.Second) && within(cf.work, 10*time.Second, 10*time.Minute) &&
-		within(cf.readback, time.Second, time.Minute) && cf.limiter != nil
+		within(cf.readback, time.Second, time.Minute) && within(cf.settle, time.Second, time.Minute) && cf.limiter != nil
 	for id, b := range cf.products {
 		ok = ok && productPattern.MatchString(string(id)) && b.Authority != nil && b.Schedule != nil && b.Meetings != nil &&
 			b.Meetings.ExtensionID() == id

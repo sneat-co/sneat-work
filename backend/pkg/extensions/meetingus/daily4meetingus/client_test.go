@@ -1570,3 +1570,29 @@ func TestIssuedExpiryIsReadFromTheToken(t *testing.T) {
 		}
 	}
 }
+
+// PR 77 r2 JWT probe: odd tokens never panic; only an integer exp > 0 is read
+// (an implausible one is then refused by the room core's token cap, never revealed).
+func TestIssuedExpiryEdgeCases(t *testing.T) {
+	b := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
+	valid := time.Unix(1800000060, 0).UTC()
+	for tok, want := range map[string]time.Time{
+		"":                                      {},
+		"a.b":                                   {},
+		"a.b.c.d":                               {},
+		"h." + b(`{"exp":1e30}`) + ".s":         {},
+		"h." + b(`{"exp":"1800000000"}`) + ".s": {},
+		"h." + b(`{"exp":-5}`) + ".s":           {},
+		"h." + b(`{"exp":1800000060.5}`) + ".s": {},
+		"h." + b(`[`) + ".s":                    {},
+		"h." + base64.URLEncoding.EncodeToString([]byte(`{"exp":1800000061 }`)) + ".s": {},
+		"h." + b(`{"exp":9223372036854775807}`) + ".s":                                 time.Unix(9223372036854775807, 0).UTC(),
+		"h." + b(`{"exp":1800000060,"exp":1}`) + ".s":                                  time.Unix(1, 0).UTC(),
+		"h." + b(`{"exp":1800000060}`) + ".s":                                          valid,
+	} {
+		exp, ok := issuedExpiry(tok)
+		if ok != !want.IsZero() || !exp.Equal(want) {
+			t.Errorf("%q -> %v %v, want %v", tok, exp, ok, want)
+		}
+	}
+}
