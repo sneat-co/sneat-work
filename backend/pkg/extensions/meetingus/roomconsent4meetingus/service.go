@@ -79,6 +79,7 @@ type current struct {
 	facts     string            // canonical facts JSON
 	locales   []string          // normalised, in the product's order (the first is the default)
 	byLocale  map[string]string // locale -> series prompt hash
+	digests   map[string]string // locale -> the product's text digest (none: no TextDigests)
 	// call: locale -> call prompt hash (the room's occurrence); nil when the
 	// schedule gives no OccurrenceRevision: a call prompt cannot name its
 	// call, so call-scoped asks and yeses are unavailable while series
@@ -125,7 +126,7 @@ func validate(d c.ConsentDisclosure, kind c.SessionKind, occ Occurrence) (*curre
 		l, _ := NormalizeLocale(raw)
 		digests[l] = dg
 	}
-	cur := &current{wordingID: d.WordingID, version: d.Version, kind: d.Kind, byLocale: map[string]string{}}
+	cur := &current{wordingID: d.WordingID, version: d.Version, kind: d.Kind, byLocale: map[string]string{}, digests: map[string]string{}}
 	if occ.Revision != "" {
 		cur.call = map[string]string{}
 	}
@@ -147,6 +148,9 @@ func validate(d c.ConsentDisclosure, kind c.SessionKind, occ Occurrence) (*curre
 		}
 		cur.facts = facts
 		cur.byLocale[l] = Hash(canon)
+		if in.TextDigest != "" {
+			cur.digests[l] = in.TextDigest
+		}
 		if cur.callable() {
 			in.Occurrence = &occ
 			callCanon, _, err := CanonicalOf(in)

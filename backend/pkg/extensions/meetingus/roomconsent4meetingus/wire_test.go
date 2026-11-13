@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	consent "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/consent4meetingus"
+	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/consentstore4meetingus"
 	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
 )
 
@@ -174,4 +176,122 @@ func TestWireMembersGolden(t *testing.T) {
 		NotFound           MembersView `json:"notFound"`
 		ConsentUnavailable MembersView `json:"consentUnavailable"`
 	}{map[string]any{"product": string(product), "spaceID": space, "meetingID": meetingID, "etag": list.ETag}, list, nm, notFound, unavailable})
+}
+
+// textDigests is a product disclosure with a text digest per locale.
+func textDigests() c.ConsentDisclosure {
+	d := baseDisclosure()
+	d.TextDigests = map[string]string{"en": strings.Repeat("0a", 32), "de": strings.Repeat("1b", 32), "ru": strings.Repeat("2c", 32)}
+	return d
+}
+
+// TestWireTextDigestGolden pins views of a product that supplies text
+// digests (A7): the disclosure objects carry the locale's textDigest, so a
+// client can recompute every hash from the view alone
+// (testdata/consent-view-hash-vectors.json, computed by node from this
+// golden: testdata/gen_view_hash_vectors.mjs).
+func TestWireTextDigestGolden(t *testing.T) {
+	e := newEnv(t)
+	e.disc.Set(textDigests(), nil)
+	e.inRoom(gateWith("u1", "u2", "u3"))
+	e.ask("u1", ScopeSeries)
+	series := e.view("u2", "de")
+	ec := newEnv(t)
+	ec.disc.Set(textDigests(), nil)
+	ec.inRoom(gateWith("u1", "u2", "u3"))
+	ec.ask("u1", ScopeCall)
+	call := ec.view("u2")
+	if series.Disclosure.TextDigest != strings.Repeat("1b", 32) || call.Request.Disclosure.TextDigest != strings.Repeat("0a", 32) {
+		t.Fatal(series.Disclosure, call.Request.Disclosure)
+	}
+	golden(t, "consent-view-text-digest-wire.json", struct {
+		SeriesRequest View `json:"seriesRequest"`
+		CallRequest   View `json:"callRequest"`
+	}{series, call})
+}
+
+// TestViewHashRecomputable: every hash in the text-digest golden is the
+// hash of the canonical encoding built from the view's own fields, as node
+// computed it (independently of the Go code) and as CanonicalOf does.
+func TestViewHashRecomputable(t *testing.T) {
+	var views map[string]View
+	b, err := os.ReadFile("testdata/consent-view-text-digest-wire.json")
+	if err == nil {
+		err = json.Unmarshal(b, &views)
+	}
+	var vectors struct {
+		Vectors []struct {
+			View, Object, Canonical, Hash string
+		} `json:"vectors"`
+	}
+	if b, err2 := os.ReadFile("testdata/consent-view-hash-vectors.json"); err2 != nil || json.Unmarshal(b, &vectors) != nil || err != nil {
+		t.Fatal(err, err2)
+	}
+	if len(vectors.Vectors) != 4 {
+		t.Fatal(len(vectors.Vectors))
+	}
+	for _, v := range vectors.Vectors {
+		view := views[v.View]
+		d, call := view.Disclosure, false
+		if v.Object == "request.disclosure" {
+			d, call = view.Request.Disclosure, view.Request.Scope == ScopeCall
+		}
+		var facts map[string]any
+		if err := json.Unmarshal(d.Facts, &facts); err != nil {
+			t.Fatal(err)
+		}
+		in := CanonicalInput{WordingID: d.WordingID, Locale: d.Locale, Version: d.Version, Kind: c.SessionKind(d.Kind), Facts: facts, TextDigest: d.TextDigest}
+		if call {
+			start, err := time.Parse(time.RFC3339Nano, view.Occurrence.Start)
+			if err != nil {
+				t.Fatal(err)
+			}
+			in.Occurrence = &Occurrence{ID: view.Occurrence.ID, Revision: view.Occurrence.Revision, Start: start}
+		}
+		can, _, err := CanonicalOf(in)
+		if err != nil || can != v.Canonical || Hash(can) != v.Hash || d.Hash != v.Hash {
+			t.Errorf("%s %s:\n go   %s %s %v\n node %s %s\n view %s", v.View, v.Object, can, Hash(can), err, v.Canonical, v.Hash, d.Hash)
+		}
+	}
+}
+
+// TestWireClientBehavioursGolden pins client behaviours the server keeps
+// accepting (A7): a call withdrawal sent with the series disclosure while no
+// request is open, a yes_call answered to a series request echoing the
+// series request's disclosure, an ask with a locale, and the recordedAs
+// field of a widened refusal.
+func TestWireClientBehavioursGolden(t *testing.T) {
+	e := newEnv(t)
+	e.inRoom(gateWith("u1", "u2", "u3"))
+	withdrawCall := e.answerReq("u3", WithdrawCall) // no request open: the view's (series) disclosure
+	withdrawn := e.answer(withdrawCall)
+	ask, err := e.cs.Ask(e.ctx, AskRequest{UserID: "u1", Location: loc, RequestID: "ask-request-000001", Scope: ScopeSeries, Locale: "de"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	yesCall := e.answerReq("u2", YesCall) // the series request's disclosure
+	yesCalled := e.answer(yesCall)
+	if withdrawn.Outcome != OutcomeRecorded || withdrawn.Mismatch || ask.View.Disclosure.Locale != "de" || yesCalled.Outcome != OutcomeRecorded ||
+		yesCalled.View.Mine != MineYesCall {
+		t.Fatal(withdrawn, ask, yesCalled)
+	}
+	// recordedAs: a call refusal without a known call is recorded as a
+	// series refusal (decideBlocking; the endpoints always know their call)
+	st := &state{key: streamKey(loc, series, "u3"), occ: consent.Occurrence{Start: tStart}}
+	d, err := decideBlocking(st, newWriter(consentstore4meetingus.Summary{}, "u3", false), AnswerRequest{UserID: "u3", Location: loc, Choice: NoCall}, tStart)
+	if err != nil {
+		t.Fatal(err)
+	}
+	widened := AnswerResult{Outcome: OutcomeRecorded, RecordedAs: d.recordedAs, View: e.view("u3")}
+	golden(t, "consent-client-wire.json", struct {
+		WithdrawCallBody any          `json:"withdrawCallWithSeriesDisclosureBody"`
+		WithdrawCall     AnswerResult `json:"withdrawCallWithSeriesDisclosure"`
+		AskBody          any          `json:"askWithLocaleBody"`
+		Ask              AskResult    `json:"askWithLocale"`
+		YesCallBody      any          `json:"yesCallToSeriesRequestBody"`
+		YesCall          AnswerResult `json:"yesCallToSeriesRequest"`
+		Widened          AnswerResult `json:"recordedAs"`
+	}{answerBody(withdrawCall), withdrawn,
+		map[string]any{"product": string(product), "spaceID": space, "meetingID": meetingID, "requestID": "ask-request-000001", "scope": "series", "locale": "de"},
+		ask, answerBody(yesCall), yesCalled, widened})
 }

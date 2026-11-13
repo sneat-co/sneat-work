@@ -99,6 +99,11 @@ type DisclosureDTO struct {
 	Hash      string          `json:"hash"`
 	Kind      string          `json:"kind"`
 	Facts     json.RawMessage `json:"facts"`
+	// TextDigest is the product's digest of the wording text in this
+	// locale, when it supplies one (ConsentDisclosure.TextDigests): the hash
+	// covers it, so a client recomputes the hash from this object alone (and,
+	// for a call prompt, the view's occurrence). Omitted when none (A7).
+	TextDigest string `json:"textDigest,omitempty"`
 }
 
 // OccurrenceDTO is the room's call: its id, its revision (it changes on
@@ -176,7 +181,7 @@ func wire(t time.Time) string { return t.UTC().Format(wireTime) }
 // dto is the current disclosure in locale (call: of a call prompt).
 func (cur *current) dto(locale string, call bool) *DisclosureDTO {
 	return &DisclosureDTO{WordingID: cur.wordingID, Locale: locale, Version: cur.version, Hash: cur.disclosure(locale, call).Hash,
-		Kind: string(cur.kind), Facts: json.RawMessage(cur.facts)}
+		Kind: string(cur.kind), Facts: json.RawMessage(cur.facts), TextDigest: cur.digests[locale]}
 }
 
 // locale picks the viewer's locale: the requested one (normalised) when the

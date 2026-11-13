@@ -403,6 +403,7 @@ The goldens are `testdata/consent-view-wire.json` and
 | `recording` `unknown` | never sent | The server sends `off`, `waiting`, `starting`, `recording`, `stopping` or `failed`. Only `off` and `waiting` are produced until F25. |
 | `canControlRecording` | `canControlRecording` | Same. |
 | (none) | `canRequest`, `locales`, `reason`, `basedOnSeq`, `etag`, `notModified` | **Added.** |
+| (none) | `disclosure.textDigest`, `request.disclosure.textDigest` (omitted when the product gives no `TextDigests`) | **Added** (A7): the product's digest for the object's locale. The hash covers it, so a client recomputes every hash from the view alone (plus the view's `occurrence` for a call request's). Golden `testdata/consent-view-text-digest-wire.json`; `testdata/consent-view-hash-vectors.json` is computed by node (`testdata/gen_view_hash_vectors.mjs`) from that golden alone and checked against the Go encoding. An answer's `disclosure` needs no `textDigest`: the server compares the hash. |
 | (none) | `mineHeld` (omitted when false) | **Added** (7b): a choice made in another meeting could not be stored and its series is unknown; ask the person to confirm their choice here. `mine` already shows it. The brief named it `mine.held`; `mine` is a string on the wire, so it is a sibling field (ruling, pending confirmation). |
 | `IMeetingConsentAnswer {answer, scope{kind, occurrenceId}, occurrenceStart, disclosure}` and `IMeetingConsentWithdrawal` | `room_consent_answer {requestId, choice, basedOnSeq, disclosure, occurrence{id, revision, start}}` | **Differs.** `choice` is flat. |
 | Choice ids (yes, series scope) `series` / `call` | `yes_series` / `yes_call` | **Mapping.** |
@@ -412,6 +413,29 @@ The goldens are `testdata/consent-view-wire.json` and
 The server takes the occurrence from the room, never from the body: the
 body's `occurrence` is only checked against it (a `yes_call` whose echo
 differs is `state_changed`).
+
+**Client behaviours the server keeps accepting (A7).** Pinned by
+`testdata/consent-client-wire.json` (`TestWireClientBehavioursGolden`);
+changing either is a wire break:
+
+- A `withdraw_call` (or `no_call`) sent while no request is open, echoing
+  the view's top-level (series) disclosure. A refusal or withdrawal is never
+  refused for its disclosure: it is stored and in force. A blocking answer
+  matches either the series hash or the call hash of its locale, so this
+  body is recorded **without** `mismatch` (`mismatch` is set only when the
+  echo matches neither, or no disclosure is current; the client's echo is
+  then stored in the annex). The coordinator's note said "stored with
+  `mismatch`"; the code and the golden say otherwise, and this paragraph
+  records what the code does.
+- A `yes_call` answered to a **series** request, echoing that request's
+  (series) disclosure and the view's `occurrence`. It is recorded as a call
+  yes (`mine: yes_call`); the series request's hash is the one it must
+  echo (a series request has no call hash).
+
+The same golden carries an ask with a `locale` (`de`; the view's
+disclosure is in that locale) and a `recordedAs` answer (a call refusal
+without a known call is recorded as `no_series`; the endpoints always know
+their call, so the HTTP path sends it only in that case).
 
 ### Bodies
 
