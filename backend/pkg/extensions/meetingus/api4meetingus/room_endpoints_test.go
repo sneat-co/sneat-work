@@ -128,7 +128,24 @@ func TestRoomEnterEndpoint(t *testing.T) {
 		!strings.Contains(rec.Body.String(), `"reason":"rate_limited","class":"retry"`) || !strings.Contains(rec.Body.String(), `"retryAfter":3`) {
 		t.Fatal(rec.Code, rec.Body.String(), rec.Header())
 	}
-	f.enter.RetryAfter = 0 // a replay of the settled refusal: still at least 1 s
+	// checking_devices, the device refusal the UI retries (review 2 Q1): the
+	// exact wire shape, Retry-After at most PresenceDepartureLag
+	f.enter = room4meetingus.EnterResult{Outcome: room4meetingus.OutcomeRefused, Attempt: room4meetingus.AttemptRefusedRetry,
+		Reason: c.ReasonCheckingDevices, Class: c.ClassRetry, RetryAfter: room4meetingus.PresenceDepartureLag}
+	if rec = call(t, h, enterBody); rec.Code != http.StatusOK || rec.Header().Get("Retry-After") != "45" ||
+		rec.Body.String() != `{"outcome":"refused","attempt":"refused_retry","reason":"checking_devices","class":"retry","retryAfter":45}` {
+		t.Fatal(rec.Code, rec.Body.String(), rec.Header())
+	}
+	// too_many_devices is policy: no retryAfter (the UI offers nothing to retry)
+	f.enter = room4meetingus.EnterResult{Outcome: room4meetingus.OutcomeRefused, Attempt: room4meetingus.AttemptRefusedPolicy,
+		Reason: c.ReasonTooManyDevices, Class: c.ClassPolicy}
+	if rec = call(t, h, enterBody); rec.Header().Get("Retry-After") != "" ||
+		rec.Body.String() != `{"outcome":"refused","attempt":"refused_policy","reason":"too_many_devices","class":"policy"}` {
+		t.Fatal(rec.Body.String())
+	}
+	f.enter = room4meetingus.EnterResult{Outcome: room4meetingus.OutcomeRefused, Attempt: room4meetingus.AttemptRefusedRetry,
+		Reason: c.ReasonRateLimited, Class: c.ClassRetry}
+	// a replay of the settled refusal: still at least 1 s
 	if rec = call(t, h, enterBody); rec.Header().Get("Retry-After") != "1" || !strings.Contains(rec.Body.String(), `"retryAfter":1`) {
 		t.Fatal(rec.Body.String())
 	}

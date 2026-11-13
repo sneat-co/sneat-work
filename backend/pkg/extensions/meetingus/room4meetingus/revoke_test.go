@@ -433,3 +433,18 @@ func TestRevokeInputsAndFaults(t *testing.T) {
 	}
 	_ = time.Second
 }
+
+// Review 2 minor 2: ban confirmation with the provider at the very edge of
+// the lag (listed until PresenceDepartureLag-1s after the ban): no second
+// ban, confirmed once the listing ages out.
+func TestBanConfirmationAtTheLagEdge(t *testing.T) {
+	e := newEnvWith(t, []dailyfake.Option{dailyfake.WithPresenceLag(PresenceDepartureLag - time.Second)})
+	e.clk.Set(tStart)
+	e.join(e.mustAdmit("u1", 1))
+	e.join(e.mustAdmit("u2", 2))
+	e.clk.Set(tStart.Add(6 * time.Minute))
+	e.revoke("u2", c.ReasonRevokedMisconduct)
+	if ej := e.untilConfirmed("u2"); ej.Attempts != 1 || e.tr.bans.Load() != 1 {
+		t.Fatalf("%+v bans=%d", ej, e.tr.bans.Load())
+	}
+}

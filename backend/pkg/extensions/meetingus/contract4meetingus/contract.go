@@ -85,7 +85,13 @@ const (
 // Reasons only the room itself produces; a product returning one of them is a
 // malformed decision.
 const (
-	ReasonRoleRefused         Reason = "role_refused"
+	ReasonRoleRefused Reason = "role_refused"
+	// ReasonTooManyDevices (policy): every device slot of the person is
+	// CONFIRMED connected: an open connection (a join event with no leave
+	// event), or the same provider session shown by presence readbacks at
+	// least the presence departure lag apart (45 s). Nothing is displaced:
+	// the newest device never takes a slot from a connected one (interim
+	// ruling, review 2 Q1).
 	ReasonTooManyDevices      Reason = "too_many_devices"
 	ReasonScheduleUnavailable Reason = "schedule_unavailable"
 	ReasonProviderUnavailable Reason = "provider_unavailable"
@@ -99,8 +105,13 @@ const (
 	ReasonPresenceUnavailable Reason = "presence_unavailable"
 	// ReasonCheckingDevices: every device slot looks busy and the room is
 	// still finding out whether the devices are connected (a readback is
-	// throttled or in flight, or a credential or connection is too recent for
-	// a readback to decide). Retry class with RetryAfter, like rate_limited:
+	// throttled or in flight, a credential or connection is too recent for
+	// a readback to decide, or presence shows a slot it cannot yet prove
+	// connected: presence lists an ended connection for up to 45 s, so a
+	// device closed a moment ago still looks connected; RetryAfter is then at
+	// most that lag). The UI waits RetryAfter and enters again with a new
+	// request id ("Checking your other devices..."); it never offers to
+	// disconnect another device. Retry class with RetryAfter, like rate_limited:
 	// never counts toward session review (ruling R2-M2, 2026-11-13, pending
 	// founder confirmation).
 	ReasonCheckingDevices Reason = "checking_devices"

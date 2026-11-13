@@ -387,6 +387,7 @@ func TestM2RetirementReadbacksAreRateLimited(t *testing.T) {
 		}
 	}
 	e.clk.Add(reuseAfter)
+	e.confirmSlots("u1")
 	before := e.tr.presences.Load()
 	for i := 10; i < 110; i++ {
 		if r := e.enter("u1", i); r.Reason != c.ReasonTooManyDevices {
@@ -1144,6 +1145,7 @@ func TestR2PresenceReadbacksOverTime(t *testing.T) {
 		}
 	}
 	e.clk.Add(reuseAfter)
+	e.confirmSlots("u1")
 	before := e.tr.presences.Load()
 	for i := 10; i < 110; i++ {
 		e.clk.Add(time.Second)
@@ -1179,4 +1181,15 @@ func TestR2DuplicateAfterTx2(t *testing.T) {
 		e.attempt("u1", 1).State != AttemptAdmitted || e.enter("u1", 1).Outcome != OutcomeAlreadyIssued {
 		t.Fatalf("dup=%+v orig=%+v", dup, orig)
 	}
+}
+
+// confirmSlots lets the room confirm uid's shown device slots: one entry
+// (request 900) answered checking_devices, then the wait it names.
+func (e *env) confirmSlots(uid string) {
+	e.t.Helper()
+	r := e.enter(uid, 900)
+	if r.Reason != c.ReasonCheckingDevices || r.RetryAfter <= 0 || r.RetryAfter > PresenceDepartureLag {
+		e.t.Fatalf("%+v", r)
+	}
+	e.clk.Add(r.RetryAfter)
 }

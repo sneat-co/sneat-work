@@ -2,8 +2,10 @@ package room4meetingus
 
 import (
 	"testing"
+	"time"
 
 	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
+	p "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/provider4meetingus"
 )
 
 // pg-two-devices: a member joins on a laptop and a phone; both stay
@@ -23,7 +25,16 @@ func TestTwoDevices(t *testing.T) {
 		t.Fatalf("%+v", g.Credentials)
 	}
 	e.clk.Add(reuseAfter) // both tokens expired; the readback decides the slots
+	// one readback showing both slots is not proof (presence lags
+	// departures): the retryable checking_devices, at most the lag
 	third := e.enter("u1", 3)
+	if third.Reason != c.ReasonCheckingDevices || third.Class != c.ClassRetry || third.RetryAfter != PresenceDepartureLag ||
+		third.Credential.Reveal() != "" {
+		t.Fatalf("%+v", third)
+	}
+	// a readback the lag later showing the same sessions confirms them: the policy too_many_devices
+	e.clk.Add(third.RetryAfter)
+	third = e.enter("u1", 5)
 	if third.Reason != c.ReasonTooManyDevices || third.Class != c.ClassPolicy || third.Credential.Reveal() != "" {
 		t.Fatalf("%+v", third)
 	}
@@ -55,9 +66,75 @@ func TestDeviceSlotsUnderPresenceLag(t *testing.T) {
 	s1, _ := e.join(e.mustAdmit("u1", 1)), e.join(e.mustAdmit("u1", 2))
 	e.clk.Add(reuseAfter)
 	e.leave(s1)
-	if r := e.enter("u1", 3); r.Reason != c.ReasonTooManyDevices {
+	// within the lag the departed laptop is still listed: never the policy
+	// refusal (interim ruling, review 2 Q1), the retryable checking_devices
+	r := e.enter("u1", 3)
+	if r.Reason != c.ReasonCheckingDevices || r.Class != c.ClassRetry || r.RetryAfter <= 0 || r.RetryAfter > PresenceDepartureLag {
 		t.Fatalf("within the lag: %+v", r)
 	}
-	e.clk.Add(PresenceDepartureLag)
-	e.mustAdmit("u1", 4)
+	if e.tr.ejects.Load() != 0 || e.tr.bans.Load() != 0 {
+		t.Fatal("the newest device displaced one")
+	}
+	e.clk.Add(r.RetryAfter)
+	e.mustAdmit("u1", 4) // the listing aged out: the slot is free
+}
+
+// A join event with no leave event (an open connection marker for the
+// shown session) confirms the slot at once: too_many_devices on the first
+// readback.
+func TestDeviceSlotsConfirmedByConnectionFacts(t *testing.T) {
+	e := newEnv(t)
+	e.clk.Set(tStart)
+	s1, s2 := e.join(e.mustAdmit("u1", 1)), e.join(e.mustAdmit("u1", 2))
+	e.clk.Add(reuseAfter)
+	alias := e.gate(1).Participants[0].Alias
+	at := tStart
+	e.put(ConnectionsKey(loc, 1, alias), &ConnectionsRecord{Epoch: 1, Alias: alias, Sessions: []SessionFact{
+		{SessionID: s1, Slot: 1, JoinAt: &at, JoinReceivedAt: &at, Joins: 1}, {SessionID: s2, Slot: 2, JoinAt: &at, JoinReceivedAt: &at, Joins: 1}}})
+	e.editGate(func(g *GateRecord) {
+		g.Connections = []ConnectionEntry{{SessionID: s1, Alias: alias, Slot: 1, JoinedAt: at}, {SessionID: s2, Alias: alias, Slot: 2, JoinedAt: at}}
+	})
+	if r := e.enter("u1", 3); r.Reason != c.ReasonTooManyDevices || r.Class != c.ClassPolicy {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestObserveShown(t *testing.T) {
+	sn := func(at time.Time, sessions ...string) presenceSnapshot {
+		out := presenceSnapshot{At: at}
+		for i, sid := range sessions {
+			uid := p.UserID(mustAlias(t, "a1"), i+1)
+			out.Present = append(out.Present, p.PresentParticipant{SessionID: sid, UserID: uid})
+		}
+		return out
+	}
+	g := &GateRecord{Shown: []ShownSlot{{Alias: "other", Slot: 1, SessionID: "x", Since: tStart}}}
+	alias := mustAlias(t, "a1").String()
+	if !g.observeShown(alias, sn(tStart, "s1")) || len(g.Shown) != 2 {
+		t.Fatalf("%+v", g.Shown)
+	}
+	if g.observeShown(alias, sn(tStart.Add(time.Second), "s1")) { // the same session: Since kept, nothing changed
+		t.Fatalf("%+v", g.Shown)
+	}
+	if g.observeShown(alias, sn(tStart.Add(-time.Second))) { // an older snapshot changes nothing
+		t.Fatalf("%+v", g.Shown)
+	}
+	if !g.observeShown(alias, sn(tStart.Add(2*time.Second), "s2")) || g.Shown[1].SessionID != "s2" || !g.Shown[1].Since.Equal(tStart.Add(2*time.Second)) {
+		t.Fatalf("%+v", g.Shown)
+	}
+	if at := g.confirmedAt(alias, 1, sn(tStart.Add(time.Minute), "s2")); !at.Equal(tStart.Add(2*time.Second + PresenceDepartureLag)) {
+		t.Fatal(at)
+	}
+	if at := g.confirmedAt(alias, 2, sn(tStart, "s2")); !at.IsZero() {
+		t.Fatal("not shown", at)
+	}
+}
+
+func mustAlias(t *testing.T, seed string) p.Alias {
+	t.Helper()
+	a, err := p.ParseAlias((seed + "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")[:p.AliasLen])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
 }

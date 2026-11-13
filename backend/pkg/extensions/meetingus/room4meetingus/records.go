@@ -297,8 +297,14 @@ type GateRecord struct {
 	OpenAdmissions  []OpenAdmissionEntry `json:"openAdmissions" firestore:"openAdmissions"`
 	Credentials     []CredentialEntry    `json:"credentials" firestore:"credentials"`
 	Connections     []ConnectionEntry    `json:"connections" firestore:"connections"`
-	Seq             int                  `json:"seq" firestore:"seq"`
-	CreatedAt       time.Time            `json:"createdAt" firestore:"createdAt"`
+	// Shown: per participant slot a readback showed, the provider session it
+	// showed and the first readback since which every readback showed it
+	// (dropped when one leaves it out). A slot is confirmed connected for
+	// too_many_devices only once a readback at least PresenceDepartureLag
+	// after Since still shows that session (interim ruling, review 2 Q1).
+	Shown     []ShownSlot `json:"shown,omitempty" firestore:"shown,omitempty"`
+	Seq       int         `json:"seq" firestore:"seq"`
+	CreatedAt time.Time   `json:"createdAt" firestore:"createdAt"`
 	// Counters of what every gate write moves out of the gate: retired
 	// credentials (each kept as a credentialLog document) and open admissions
 	// dropped after their deadline (their admission documents stay pending
@@ -401,6 +407,14 @@ type RevocationRecord struct {
 	UserID    string    `json:"userID" firestore:"userID"`
 	Reason    c.Reason  `json:"reason" firestore:"reason"`
 	RevokedAt time.Time `json:"revokedAt" firestore:"revokedAt"`
+}
+
+// ShownSlot is one slot a presence readback showed connected (GateRecord.Shown).
+type ShownSlot struct {
+	Alias     string    `json:"alias" firestore:"alias"`
+	Slot      int       `json:"slot" firestore:"slot"`
+	SessionID string    `json:"sessionID" firestore:"sessionID"`
+	Since     time.Time `json:"since" firestore:"since"`
 }
 
 // SweepRecord is ext/meetingus/roomSweeps/{digest(product, space, meeting,

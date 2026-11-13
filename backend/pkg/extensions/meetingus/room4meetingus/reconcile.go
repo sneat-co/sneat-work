@@ -85,6 +85,76 @@ func (g *GateRecord) revokedAliases() []string {
 	return out
 }
 
+// sessionOf is the provider session the snapshot shows on the alias's slot
+// ("" for none; presence is de-duplicated by user id, so one at most).
+func (sn presenceSnapshot) sessionOf(alias string, slot int) string {
+	for _, pp := range sn.Present {
+		if a, sl, ok := p.SplitUserID(pp.UserID); ok && a.String() == alias && sl == slot {
+			return pp.SessionID
+		}
+	}
+	return ""
+}
+
+// observeShown records what sn shows of the alias's slots in g.Shown: a
+// session shown again keeps its Since, a new one starts at sn.At, a slot
+// left out is dropped. An older snapshot changes nothing. It reports
+// whether the gate changed.
+func (g *GateRecord) observeShown(alias string, sn presenceSnapshot) bool {
+	var kept, cur []ShownSlot
+	for _, sh := range g.Shown {
+		if sh.Alias == alias {
+			cur = append(cur, sh)
+			if sn.At.Before(sh.Since) {
+				return false
+			}
+		} else {
+			kept = append(kept, sh)
+		}
+	}
+	var next []ShownSlot
+	for _, slot := range sn.shownSlots(alias) {
+		sid := sn.sessionOf(alias, slot)
+		sh := ShownSlot{Alias: alias, Slot: slot, SessionID: sid, Since: sn.At}
+		for _, c := range cur {
+			if c.Slot == slot && c.SessionID == sid {
+				sh.Since = c.Since
+			}
+		}
+		next = append(next, sh)
+	}
+	if slices.Equal(cur, next) {
+		return false
+	}
+	g.Shown = append(kept, next...)
+	return true
+}
+
+// confirmedAt is when the snapshot's showing of the slot becomes proof that
+// it is connected (interim ruling, review 2 Q1): at once for an open
+// connection marker (a join event with no leave event); else a readback
+// PresenceDepartureLag after the first one that showed the same session
+// (presence lists an ended connection for up to that long). Zero: the
+// snapshot does not show the slot.
+func (g *GateRecord) confirmedAt(alias string, slot int, sn presenceSnapshot) time.Time {
+	sid := sn.sessionOf(alias, slot)
+	if sid == "" {
+		return time.Time{}
+	}
+	for _, cn := range g.Connections {
+		if cn.Alias == alias && cn.Slot == slot && cn.LeftAt == nil && !cn.Unresolved && cn.SessionID == sid {
+			return sn.At
+		}
+	}
+	since := sn.At
+	for _, sh := range g.Shown {
+		if sh.Alias == alias && sh.Slot == slot && sh.SessionID == sid && sh.Since.Before(since) {
+			since = sh.Since
+		}
+	}
+	return since.Add(PresenceDepartureLag)
+}
+
 func (sn presenceSnapshot) shows(alias string, slot int) bool {
 	return slices.Contains(sn.shownSlots(alias), slot)
 }
@@ -572,6 +642,7 @@ func (s *Service) applyReadback(ctx context.Context, loc Location, epoch int, sn
 				*d = ConnectionsRecord{Epoch: epoch, Alias: pe.Alias, Sessions: []SessionFact{}}
 			}
 			docChanged := false
+			changed = g.observeShown(pe.Alias, sn) || changed
 			stored := d.keepHistory(func() {
 				docChanged = d.observe(sn, pe.Alias, knownSlots(g, d, pe.UserID, pe.Alias), s.cf.confirm, s.cf.freshness)
 				changed = g.setMarkers(pe.Alias, d.Markers()) || changed

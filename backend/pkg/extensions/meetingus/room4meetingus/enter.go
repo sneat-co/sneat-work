@@ -586,7 +586,7 @@ func (e *entry) joinEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st *
 		// once (refusals allocate nothing); otherwise run takes a readback
 		if sn, ok := e.s.readbacks.cached(roomReadbackKey(e.loc, epoch), now, e.s.cf.readback); ok {
 			if sc := gate.checkSlots(e.req.UserID, pe.Alias, v.dec.MaxDevices, sn, e.s.cf.freshness); sc.slot == 0 {
-				r, wait = e.noSlot(sc, sn, now)
+				r, wait = e.noSlot(gate, pe.Alias, v.dec.MaxDevices, sc, sn, now)
 			}
 		}
 		st.checkSlots = r == ""
@@ -621,14 +621,30 @@ func (e *entry) onSnapshot(g *GateRecord, alias string, maxDevices int) slotChec
 	return g.checkSlots(e.req.UserID, alias, maxDevices, *e.snap, e.s.cf.freshness)
 }
 
-// noSlot is the refusal when the snapshot frees no slot: the policy
-// too_many_devices only when it shows every slot connected; otherwise the
-// retryable checking_devices with how long to wait (ruling R2-M2).
-func (e *entry) noSlot(sc slotCheck, sn presenceSnapshot, now time.Time) (c.Reason, time.Duration) {
-	if sc.allShown {
+// noSlot is the refusal when the snapshot frees no slot (ruling R2-M2 and
+// the interim ruling on review 2 Q1): the policy too_many_devices only when
+// it shows every slot connected AND each is confirmed (an open connection
+// marker, or the same session shown by readbacks PresenceDepartureLag
+// apart); otherwise the retryable checking_devices with how long to wait,
+// never longer than the lag. The newest device never displaces one.
+func (e *entry) noSlot(g *GateRecord, alias string, maxDevices int, sc slotCheck, sn presenceSnapshot, now time.Time) (c.Reason, time.Duration) {
+	if !sc.allShown {
+		return c.ReasonCheckingDevices, retryAfter(sc, sn, e.s.cf.readback, now)
+	}
+	var until time.Time // when the last unconfirmed slot can be confirmed
+	for slot := 1; slot <= maxDevices; slot++ {
+		if at := g.confirmedAt(alias, slot, sn); at.After(sn.At) && at.After(until) {
+			until = at
+		}
+	}
+	if until.IsZero() {
 		return c.ReasonTooManyDevices, 0
 	}
-	return c.ReasonCheckingDevices, retryAfter(sc, sn, e.s.cf.readback, now)
+	at := sn.At.Add(e.s.cf.readback) // a readback newer than this one decides
+	if until.After(at) {
+		at = until
+	}
+	return c.ReasonCheckingDevices, min(ceilSecond(at.Sub(now)), PresenceDepartureLag)
 }
 
 // recheck is the common fence of tx2 and tx3 against what tx1 bound. During
@@ -771,7 +787,7 @@ func (e *entry) tx2(ctx context.Context, epoch int) (st step, err error) {
 				case sc.slot > 0:
 					slot, supersede = sc.slot, true // one readback left the slot out: allocate, never retire (R2-M1 (a))
 				default:
-					r, wait = e.noSlot(sc, *e.snap, now)
+					r, wait = e.noSlot(gate, alias, maxDevices, sc, *e.snap, now)
 				}
 			}
 		}

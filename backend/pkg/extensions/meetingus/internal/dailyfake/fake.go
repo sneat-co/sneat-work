@@ -162,8 +162,9 @@ type Fake struct {
 
 // DefaultPresenceLag is how long the fake's presence keeps listing an ended
 // connection, as real Daily does (28.8-33.6 s measured 2026-11-13; joins
-// show at once).
-const DefaultPresenceLag = 31 * time.Second
+// show at once). 34 s: just over the worst measured case, so tests run at
+// the edge rather than below it.
+const DefaultPresenceLag = 34 * time.Second
 
 // WithPresenceLag sets how long presence lists an ended connection (0: drop
 // it at once, unlike Daily).

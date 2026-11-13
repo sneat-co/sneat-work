@@ -36,7 +36,9 @@ const (
 	// therefore conservative: a connection it leaves out is gone, but one it
 	// shows may have ended up to this long ago. No rule may read "shown" as
 	// "still connected" within this lag (ban confirmation, device slots).
-	PresenceDepartureLag = 35 * time.Second
+	// 45 s leaves a 11.4 s margin over the worst measured case (review 2
+	// minor 2; the fake defaults to 34 s, just over it).
+	PresenceDepartureLag = 45 * time.Second
 	// MaxGateEntries caps participants + open admissions + live credentials +
 	// connections of one epoch gate. At the largest field sizes an entry is
 	// under 700 B, so the gate stays far below the 1 MiB document limit; at the

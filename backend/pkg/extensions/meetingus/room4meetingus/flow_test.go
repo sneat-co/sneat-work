@@ -223,12 +223,14 @@ func TestDeviceSlotsAndRetirement(t *testing.T) {
 	if _, err := e.fake.Join(g.RoomName, b.Credential.Reveal()); err != nil {
 		t.Fatal(err)
 	}
-	// the third device: a readback SHOWS both slots connected: the policy too_many_devices
-	if r := e.enter("u1", 3); r.Reason != c.ReasonTooManyDevices || r.Class != c.ClassPolicy || e.tr.presences.Load() != 1 {
+	// the third device: a readback SHOWS both slots, which presence cannot
+	// prove for PresenceDepartureLag: the retryable checking_devices
+	if r := e.enter("u1", 3); r.Reason != c.ReasonCheckingDevices || r.Class != c.ClassRetry || r.RetryAfter != PresenceDepartureLag ||
+		e.tr.presences.Load() != 1 {
 		t.Fatalf("third device: %+v", r)
 	}
 	// within the readback interval the cached snapshot decides in tx1: no admission, no provider call
-	if r := e.enter("u1", 4); r.Reason != c.ReasonTooManyDevices || e.has(AdmissionKey(loc, 1, AttemptID("u1", rid(4)))) ||
+	if r := e.enter("u1", 4); r.Reason != c.ReasonCheckingDevices || e.has(AdmissionKey(loc, 1, AttemptID("u1", rid(4)))) ||
 		e.tr.presences.Load() != 1 {
 		t.Fatalf("%+v", r)
 	}
