@@ -63,6 +63,24 @@ func TestFakes(t *testing.T) {
 		if s.Calls() != 3 {
 			t.Fatal(s.Calls())
 		}
+
+		ap := NewAgendaPlan(c.AgendaPlan{MeetingID: "m1"})
+		if got, err := ap.AgendaPlan(ctx, tx, c.Subject{}); err != nil || got.MeetingID != "m1" {
+			t.Fatal(got, err)
+		}
+		ap.Set(c.AgendaPlan{MeetingID: "m2", Roster: []string{"c1"}}, nil)
+		ap.ReadThrough(k)
+		if got, err := ap.AgendaPlan(ctx, tx, c.Subject{}); err != nil || got.MeetingID != "m2" || ap.Get().Roster[0] != "c1" {
+			t.Fatal(got, err)
+		}
+		if _, err := ap.AgendaPlan(ctx, failingTx{tx}, c.Subject{}); err == nil {
+			t.Fatal("read error not returned")
+		}
+		ap.Set(c.AgendaPlan{}, errors.New("down"))
+		ap.ReadThrough()
+		if _, err := ap.AgendaPlan(ctx, tx, c.Subject{}); err == nil || ap.Calls() != 4 {
+			t.Fatal("error not returned", ap.Calls())
+		}
 		return nil
 	})
 	if err != nil {
@@ -70,6 +88,7 @@ func TestFakes(t *testing.T) {
 	}
 	var _ c.EntryAuthority = (*Authority)(nil)
 	var _ c.ScheduleSource = (*Schedule)(nil)
+	var _ c.AgendaPlanSource = (*AgendaPlan)(nil)
 }
 
 const importSuffix = "/meetingus/contract4meetingus/roomtest"
