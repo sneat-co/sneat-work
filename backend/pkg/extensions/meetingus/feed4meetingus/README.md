@@ -92,10 +92,11 @@ marked where it applies.
      `ConnectionFacts`, but through the caller's transaction (read-only).
      `FactsOf(ctx, tx, loc, epoch, gate, now)` (PR 79 m6) is the same for a
      caller that already read the epoch's gate in tx: the agenda's snapshot
-     load reads the gate once. The agenda adjustment transaction reads no
-     connection facts at all: it validates against the agenda's snapshot
-     facts (at most 1 s old), so it never contends with webhook writes
-     (see roomagenda4meetingus).
+     load reads the gate once. The agenda adjustment transaction reads only
+     the actor's own connections documents with `ContactIntervals(ctx, tx,
+     loc, epoch, gate, contactID)` (PR 79 R2-m2), so it contends only with
+     the actor's own webhooks; everyone else's facts come from the agenda's
+     snapshot (at most 1 s old; see roomagenda4meetingus).
    - `ListUnprocessed(ctx, after, limit)` pages over the pending events in
      order of receipt, with a cursor (`queue`: fixed-width `receivedAt` + `~`
      + id, present only while pending) and a limit of 1..500. Old unmatched

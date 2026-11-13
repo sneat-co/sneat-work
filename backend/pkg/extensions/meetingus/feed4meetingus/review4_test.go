@@ -96,6 +96,18 @@ func TestReview4FactsInCallerTx(t *testing.T) {
 		if _, err := e.feed.FactsOf(ctx, failGetTx{tx}, loc, 1, gate, e.clk.Now()); !errors.Is(err, errFault) {
 			t.Fatal(err)
 		}
+		for contact, want := range want.Intervals { // R2-m2: one contact's documents only
+			got, err := ContactIntervals(ctx, tx, loc, 1, gate, contact)
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("ContactIntervals(%s) = %+v %v, want %+v", contact, got, err, want)
+			}
+		}
+		if got, err := ContactIntervals(ctx, tx, loc, 1, gate, "c-nobody"); err != nil || got != nil {
+			t.Fatal(got, err)
+		}
+		if _, err := ContactIntervals(ctx, failGetTx{tx}, loc, 1, gate, "c-u1"); !errors.Is(err, errFault) {
+			t.Fatal(err)
+		}
 		return nil
 	})
 	if err != nil {

@@ -155,6 +155,34 @@ func (f *Feed) FactsIn(ctx context.Context, tx dal.ReadTransaction, loc room4mee
 	return s.facts(now, f.cf.LeaveGrace, f.cf.UnmatchedRetention), nil
 }
 
+// ContactIntervals reads, through tx, only the connections documents of the
+// participant entries of contactID on the epoch's gate (already read in tx)
+// and returns that contact's intervals exactly as Facts.Intervals would
+// (PR 79 R2-m2: the agenda adjustment transaction checks the actor's own
+// connection at commit and contends only with the actor's own webhooks).
+func ContactIntervals(ctx context.Context, tx dal.ReadTransaction, loc room4meetingus.Location, epoch int, gate room4meetingus.GateRecord,
+	contactID string) ([]meetingtime4meetingus.Interval, error) {
+	var recs []record.Record
+	var docs []*room4meetingus.ConnectionsRecord
+	for _, pe := range gate.Participants {
+		if pe.ContactID == contactID {
+			d := &room4meetingus.ConnectionsRecord{}
+			docs = append(docs, d)
+			recs = append(recs, record.NewRecordWithData(room4meetingus.ConnectionsKey(loc, epoch, pe.Alias), d))
+		}
+	}
+	if err := tx.GetMulti(ctx, recs); err != nil {
+		return nil, err
+	}
+	var out []meetingtime4meetingus.Interval
+	for i, r := range recs {
+		if r.Exists() {
+			out = append(out, docs[i].Intervals()...)
+		}
+	}
+	return out, nil
+}
+
 // FactsOf is FactsIn for a caller that has already read the epoch's gate
 // in tx (PR 79 m6: the agenda reads the gate once). gate must be the
 // epoch's gate as read in tx; it is not read again.
