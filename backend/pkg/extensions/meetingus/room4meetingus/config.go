@@ -61,6 +61,15 @@ const (
 	// MaxSweepAttempts is how many consecutive failed sweeps a queue row
 	// gets (re-dated with backoff each time) before it is parked.
 	MaxSweepAttempts = 8
+	// ParkedRetryAfter is how long a row parked after MaxSweepAttempts rests
+	// before Tick restores it for one more sweep (review N1): a gate that
+	// still fails is parked again at once, so a permanently broken one costs
+	// about three transactions an hour, and one that recovered (storage back,
+	// a configuration fixed) is swept, and closed if past its close, within
+	// the hour without an operator. RequeueParked does it at once.
+	ParkedRetryAfter = time.Hour
+	// parkedRestoreBatch bounds the parked rows one Tick restores.
+	parkedRestoreBatch = 10
 	// tickRounds bounds the queries of one Tick (rows that failed are
 	// re-dated out of the due window, so later rounds reach real rooms).
 	tickRounds = 4

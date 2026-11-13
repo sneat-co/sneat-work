@@ -22,10 +22,10 @@ func TestTickPoisonRowsDoNotStarveRealRooms(t *testing.T) {
 	for i := range TickBatch {
 		u := Location{Product: "unbound", SpaceID: space, MeetingID: fmt.Sprintf("u%d", i)}
 		e.put(SweepKey(u, 1), &SweepRecord{Product: "unbound", SpaceID: string(space), MeetingID: u.MeetingID, Epoch: 1,
-			DueAt: early, Due: dueKey(early, sweepID(u, 1))})
+			DueAt: early, Due: dueKey("unbound", early, sweepID(u, 1))})
 		f := Location{Product: product, SpaceID: space, MeetingID: fmt.Sprintf("poison%d", i)}
 		e.put(SweepKey(f, 1), &SweepRecord{Product: string(product), SpaceID: string(space), MeetingID: f.MeetingID, Epoch: 1,
-			DueAt: early, Due: dueKey(early, sweepID(f, 1))})
+			DueAt: early, Due: dueKey(string(product), early, sweepID(f, 1))})
 	}
 	// every transaction touching a poison room fails
 	e.db.fault = func(op, key string) error {
@@ -35,11 +35,12 @@ func TestTickPoisonRowsDoNotStarveRealRooms(t *testing.T) {
 		return nil
 	}
 	r := e.tick()
-	if r.Parked != TickBatch || r.Deferred != TickBatch || r.More || !r.NextDueAt.After(e.clk.Now()) {
+	if r.Parked != 0 || r.Deferred != TickBatch || r.More || !r.NextDueAt.After(e.clk.Now()) {
 		t.Fatalf("%+v", r)
 	}
 	e.assertClosed(1, CloseEnded)
-	// the failing rows back off, then are parked; no Tick ever reports past-due work
+	// the failing rows back off, then are parked; the unbound ones are
+	// never seen (another product's range); no Tick reports past-due work
 	for range 200 {
 		r = e.tick()
 		if r.More || (!r.NextDueAt.IsZero() && !r.NextDueAt.After(e.clk.Now())) {
@@ -50,11 +51,11 @@ func TestTickPoisonRowsDoNotStarveRealRooms(t *testing.T) {
 		}
 		e.clk.Set(r.NextDueAt)
 	}
-	if !r.NextDueAt.IsZero() {
-		t.Fatalf("queue not drained: %+v", r)
-	}
-	if n, err := e.svc.ParkedSweeps(e.ctx); err != nil || n != 2*TickBatch {
+	if n, err := e.svc.ParkedSweeps(e.ctx); err != nil || n != TickBatch {
 		t.Fatal(n, err)
+	}
+	if _, err := e.svc.RequeueParked(e.ctx); err != nil {
+		t.Fatal(err)
 	}
 	e.db.fault = nil
 }
@@ -66,7 +67,7 @@ func TestTickBudget(t *testing.T) {
 	for i := range 3 {
 		l := Location{Product: product, SpaceID: space, MeetingID: fmt.Sprintf("orphan%d", i)}
 		e.put(SweepKey(l, 1), &SweepRecord{Product: string(product), SpaceID: string(space), MeetingID: l.MeetingID, Epoch: 1, DueAt: at,
-			Due: dueKey(at, sweepID(l, 1))})
+			Due: dueKey(string(product), at, sweepID(l, 1))})
 	}
 	e.db.fault = func(op, key string) error {
 		e.clk.Add(TickBudget / 4) // storage is slow
@@ -124,7 +125,7 @@ func TestTickStopsAtTheBatchMidRound(t *testing.T) {
 	put := func(name string, i int, due time.Time) {
 		l := Location{Product: product, SpaceID: space, MeetingID: fmt.Sprintf("%s%d", name, i)}
 		e.put(SweepKey(l, 1), &SweepRecord{Product: string(product), SpaceID: string(space), MeetingID: l.MeetingID, Epoch: 1,
-			DueAt: due, Due: dueKey(due, sweepID(l, 1))})
+			DueAt: due, Due: dueKey(string(product), due, sweepID(l, 1))})
 	}
 	for i := range 30 {
 		put("poison", i, at.Add(-time.Minute)) // first in the queue
@@ -153,7 +154,7 @@ func TestTickRowStorageFaults(t *testing.T) {
 	at := e.clk.Now()
 	bad := Location{Product: "unbound", SpaceID: space, MeetingID: "m"}
 	row := sweepRow{id: sweepID(bad, 1), SweepRecord: SweepRecord{Product: "unbound", SpaceID: string(space), MeetingID: "m", Epoch: 1,
-		DueAt: at, Due: dueKey(at, sweepID(bad, 1))}}
+		DueAt: at, Due: dueKey(string(product), at, sweepID(bad, 1))}}
 	for _, op := range []string{"read", "write"} { // the row cannot be read, or written
 		e.put(SweepKey(bad, 1), &row.SweepRecord)
 		e.db.fault = failNth(op, "/roomSweeps/", 1)
@@ -168,7 +169,7 @@ func TestTickRowStorageFaults(t *testing.T) {
 	}
 	// gone, or re-dated by someone else: nothing to do
 	moved := row
-	moved.Due = dueKey(at.Add(time.Minute), row.id)
+	moved.Due = dueKey(string(product), at.Add(time.Minute), row.id)
 	e.put(SweepKey(bad, 1), &moved.SweepRecord)
 	if p, d := e.svc.deferSweep(e.ctx, row); p != 0 || d != 0 {
 		t.Fatal(p, d)

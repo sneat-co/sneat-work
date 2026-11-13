@@ -3,6 +3,8 @@ package room4meetingus
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
@@ -255,14 +257,40 @@ func cleanupBackoff(n int) time.Duration {
 }
 
 // dueKey orders sweep records by due time, then id (fixed-width UTC time).
-func dueKey(at time.Time, id string) string {
-	return at.UTC().Format("20060102T150405.000000000Z") + "~" + id
+// dueKey is a queue row's due key: the product, then the due time, then the
+// row id. Each product's rows are one contiguous range of the single-field
+// `due` index, so Tick reads only the products it is bound to (review N1:
+// a service without a binding never sees, re-dates or parks another
+// product's rows; no composite index). Product ids are [a-z0-9] and sort
+// before '|'.
+func dueKey(product string, at time.Time, id string) string {
+	return product + "|" + at.UTC().Format("20060102T150405.000000000Z") + "~" + id
+}
+
+// dueRange is the range of a product's due keys: from its first key, up to
+// (excluding) the keys due after `until` (zero: every key of the product).
+func dueRange(product string, until time.Time) []dal.Condition {
+	upper := product + "}"
+	if !until.IsZero() {
+		upper = dueKey(product, until, "~")
+	}
+	return []dal.Condition{dal.WhereField("due", dal.GreaterThen, product+"|"), dal.WhereField("due", dal.LessThen, upper)}
+}
+
+// boundProducts lists, sorted, the products this service has a binding for.
+func (s *Service) boundProducts() []string {
+	out := make([]string, 0, len(s.cf.products))
+	for pr := range s.cf.products {
+		out = append(out, string(pr))
+	}
+	slices.Sort(out)
+	return out
 }
 
 // sweepRecord is the work-queue record of an epoch due at `at`.
 func sweepRecord(loc Location, epoch int, at time.Time) record.Record {
 	return record.NewRecordWithData(SweepKey(loc, epoch), &SweepRecord{Product: string(loc.Product), SpaceID: string(loc.SpaceID),
-		MeetingID: loc.MeetingID, Epoch: epoch, DueAt: at, Due: dueKey(at, sweepID(loc, epoch))})
+		MeetingID: loc.MeetingID, Epoch: epoch, DueAt: at, Due: dueKey(string(loc.Product), at, sweepID(loc, epoch))})
 }
 
 // SweepOutcome is what one sweep of an epoch did.
@@ -644,9 +672,12 @@ type TickResult struct {
 	Failures    int
 	// Deferred counts rows whose sweep failed and were re-dated with backoff.
 	Deferred int
-	// Parked counts rows dead-lettered by this Tick (invalid, unbound, or
-	// past MaxSweepAttempts); ParkedSweeps counts all of them.
+	// Parked counts rows dead-lettered by this Tick (invalid, or past
+	// MaxSweepAttempts); ParkedSweeps counts all of them.
 	Parked int
+	// Restored counts parked rows this Tick put back in the queue after
+	// ParkedRetryAfter (they are swept like any other row).
+	Restored int
 	// NextDueAt is the earliest due time of the epochs still queued (zero:
 	// none); the host schedules its next Tick for it.
 	NextDueAt time.Time
@@ -662,9 +693,15 @@ type TickResult struct {
 // timers, no goroutines: the host calls it (a cron or delayed task) at
 // NextDueAt, at once while More, and at least every SweepInterval.
 //
-// A row that cannot be swept never blocks the queue: an invalid or unbound
-// row is parked at once; a failed sweep re-dates the row with backoff and,
-// after MaxSweepAttempts, parks it (ERROR log, ParkedSweeps). Every row a
+// Tick reads only the rows of the products this service is bound to (their
+// due-key ranges): a service without a product's binding (an old revision
+// during a rolling deploy, a flag, a second host) never touches that
+// product's rows (review N1). A row that cannot be swept never blocks the
+// queue: an invalid row is parked at once; a failed sweep re-dates the row
+// with backoff and, after MaxSweepAttempts, parks it (ERROR log,
+// ParkedSweeps). A row parked after its attempts is restored for one more
+// sweep every ParkedRetryAfter (up to parkedRestoreBatch per Tick), and
+// RequeueParked restores them all at once. Every row a
 // Tick swept is due again no earlier than a second later, so NextDueAt
 // is never in the past when More is false. Idempotent and safe to run
 // concurrently with other Ticks and with entries.
@@ -675,17 +712,28 @@ func (s *Service) Tick(ctx context.Context) (TickResult, error) {
 	}
 	var res TickResult
 	start := s.now()
-	full := func() bool { return res.Swept-res.Deferred >= TickBatch || res.Swept >= 2*TickBatch }
-	after, budget := "", false // after: the due key of the last row seen (later rounds start past it)
+	products := s.boundProducts()
+	if res.Restored, err = s.restoreParked(ctx, db, products, parkedRestoreBatch, false); err != nil {
+		return res, err
+	}
+	rowsSeen := 0
+	full := func() bool { return res.Swept-res.Deferred >= TickBatch || rowsSeen >= 2*TickBatch }
+	after, budget := map[string]string{}, false // per product: the due key of the last row seen
 	for round := 0; round < tickRounds && !full() && !budget; round++ {
-		where := []dal.Condition{dal.WhereField("due", dal.LessThen, dueKey(s.now(), "~"))}
-		if after != "" {
-			where = append(where, dal.WhereField("due", dal.GreaterThen, after))
+		var rows []sweepRow
+		more := false
+		for _, pr := range products {
+			where := dueRange(pr, s.now())
+			if a := after[pr]; a != "" {
+				where[0] = dal.WhereField("due", dal.GreaterThen, a)
+			}
+			got, err := querySweeps(ctx, db, where, TickBatch)
+			if err != nil {
+				return res, err
+			}
+			rows, more = append(rows, got...), more || len(got) == TickBatch
 		}
-		rows, err := querySweeps(ctx, db, where, TickBatch)
-		if err != nil {
-			return res, err
-		}
+		slices.SortStableFunc(rows, func(a, b sweepRow) int { return strings.Compare(dueTime(a.Due), dueTime(b.Due)) })
 		for _, r := range rows {
 			if full() {
 				break
@@ -694,22 +742,30 @@ func (s *Service) Tick(ctx context.Context) (TickResult, error) {
 				budget = true
 				break
 			}
-			after = r.Due
+			after[r.Product], rowsSeen = r.Due, rowsSeen+1
 			s.tickRow(ctx, r, &res)
 		}
-		if len(rows) < TickBatch {
+		if !more {
 			break
 		}
 	}
-	next, err := querySweeps(ctx, db, nil, 1)
-	if err != nil {
-		return res, err
+	for _, pr := range products {
+		next, err := querySweeps(ctx, db, dueRange(pr, time.Time{}), 1)
+		if err != nil {
+			return res, err
+		}
+		if len(next) == 1 && (res.NextDueAt.IsZero() || next[0].DueAt.Before(res.NextDueAt)) {
+			res.NextDueAt = next[0].DueAt
+		}
 	}
-	if len(next) == 1 {
-		res.NextDueAt = next[0].DueAt
-		res.More = !res.NextDueAt.After(s.now())
-	}
+	res.More = !res.NextDueAt.IsZero() && !res.NextDueAt.After(s.now())
 	return res, nil
+}
+
+// dueTime is the time-and-id part of a due key (rows of all products sort by it).
+func dueTime(due string) string {
+	_, t, _ := strings.Cut(due, "|")
+	return t
 }
 
 // tickRow sweeps one queue row, or parks or re-dates it.
@@ -717,13 +773,9 @@ func (s *Service) tickRow(ctx context.Context, r sweepRow, res *TickResult) {
 	loc := Location{Product: coretypes.ExtID(r.Product), SpaceID: coretypes.SpaceID(r.SpaceID), MeetingID: r.MeetingID}
 	_, bound := s.cf.products[loc.Product]
 	switch {
-	case !loc.valid() || r.Epoch < 1:
+	case !loc.valid() || r.Epoch < 1 || !bound: // !bound: its product field disagrees with its due key
 		res.Failures++
 		res.Parked += s.park(ctx, r, "invalid")
-		return
-	case !bound:
-		res.Failures++
-		res.Parked += s.park(ctx, r, "unbound")
 		return
 	}
 	out, err := s.sweepEpoch(ctx, loc, r.Epoch)
@@ -765,7 +817,7 @@ func (s *Service) deferSweep(ctx context.Context, r sweepRow) (parked, deferred 
 			return parkInTx(ctx, tx, rec.Key(), r.id, *row, now)
 		}
 		row.DueAt = now.Add(cleanupBackoff(row.Attempts))
-		row.Due = dueKey(row.DueAt, r.id)
+		row.Due = dueKey(row.Product, row.DueAt, r.id)
 		deferred = 1
 		return tx.Set(ctx, rec)
 	})
@@ -779,8 +831,7 @@ func (s *Service) deferSweep(ctx context.Context, r sweepRow) (parked, deferred 
 	return parked, deferred
 }
 
-// park dead-letters a row Tick cannot sweep at all (invalid, or a product
-// this service has no binding for).
+// park dead-letters a row Tick cannot sweep at all (invalid: no service can).
 func (s *Service) park(ctx context.Context, r sweepRow, why string) int {
 	err := s.rw(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		row := &SweepRecord{}
@@ -802,18 +853,101 @@ func (s *Service) park(ctx context.Context, r sweepRow, why string) int {
 	return 1
 }
 
+// parkInTx moves a row to the parked collection. Its Due there is when Tick
+// restores it (ParkedRetryAfter later); an invalid row, which no service can
+// sweep, is never restored automatically (a Due past every time key).
 func parkInTx(ctx context.Context, tx dal.ReadwriteTransaction, key *record.Key, id string, row SweepRecord, now time.Time) error {
 	at := now
 	row.ParkedAt = &at
+	row.DueAt = now.Add(ParkedRetryAfter)
+	row.Due = dueKey(row.Product, row.DueAt, id)
+	if row.LastError == "invalid" {
+		row.Due = row.Product + "|~" + id // after every time key of the product
+	}
 	if err := tx.Delete(ctx, key); err != nil {
 		return err
 	}
 	return tx.Set(ctx, record.NewRecordWithData(ParkedSweepKey(id), &row))
 }
 
+// RequeueParked puts every parked row (up to 1000) back in the queue, due
+// at once with its attempts reset: the host's (operator's) action once the
+// cause of ParkedSweeps > 0 is fixed. Tick also restores them on its own,
+// one sweep per row every ParkedRetryAfter. A row that still fails is
+// parked again; a row already re-queued by a trigger keeps its own. It
+// returns how many it put back.
+func (s *Service) RequeueParked(ctx context.Context) (int, error) {
+	db, err := facade.GetSneatDB(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return s.restoreParked(ctx, db, s.boundProducts(), 1000, true)
+}
+
+// restoreParked moves up to limit parked rows back to the queue, due now:
+// all of them (reset: attempts 0), or only those whose rest is over
+// (Due passed; attempts MaxSweepAttempts-1, so one failure parks them again).
+func (s *Service) restoreParked(ctx context.Context, rs dal.ReadSession, products []string, limit int, reset bool) (int, error) {
+	until := s.now()
+	if reset {
+		until = time.Time{}
+	}
+	n := 0
+	for _, pr := range products {
+		rows, err := queryRows(ctx, rs, parkedSweepsCollection, dueRange(pr, until), limit)
+		if err != nil {
+			return n, err
+		}
+		for _, r := range rows {
+			n += s.restoreRow(ctx, r, reset)
+		}
+	}
+	return n, nil
+}
+
+// restoreRow moves one parked row back to the queue (1), unless it is gone
+// or changed meanwhile (0).
+func (s *Service) restoreRow(ctx context.Context, r sweepRow, reset bool) int {
+	n := 0
+	err := s.rw(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		n = 0
+		parked, live := &SweepRecord{}, &SweepRecord{}
+		parkedRec := record.NewRecordWithData(ParkedSweepKey(r.id), parked)
+		liveRec := record.NewRecordWithData(record.NewKeyWithParentAndID(extKey(), sweepsCollection, r.id), live)
+		if err := tx.GetMulti(ctx, []record.Record{parkedRec, liveRec}); err != nil {
+			return err
+		}
+		if !parkedRec.Exists() || parked.Due != r.Due {
+			return nil
+		}
+		if err := tx.Delete(ctx, parkedRec.Key()); err != nil {
+			return err
+		}
+		n = 1
+		if liveRec.Exists() {
+			return nil // a trigger re-queued the epoch meanwhile: its row stands
+		}
+		row := *parked
+		row.ParkedAt, row.Attempts = nil, MaxSweepAttempts-1
+		if reset {
+			row.Attempts = 0
+		}
+		row.DueAt = s.now()
+		row.Due = dueKey(row.Product, row.DueAt, r.id)
+		return tx.Set(ctx, record.NewRecordWithData(liveRec.Key(), &row))
+	})
+	if err != nil {
+		logus.Errorf(ctx, "meetingus room: parked sweep row not restored: session=%s epoch=%d", r.MeetingID, r.Epoch)
+		return 0
+	}
+	return n
+}
+
 // ParkedSweeps counts the dead-lettered queue rows (up to 1000), for the
-// host's monitoring: any is an operational problem (a product binding
-// removed with rooms still queued, or a gate that never commits).
+// host's monitoring: any is an operational problem (an invalid row, or a
+// gate whose sweep failed MaxSweepAttempts times in a row); fix the cause,
+// then call RequeueParked (Tick also retries each about every
+// ParkedRetryAfter).
 func (s *Service) ParkedSweeps(ctx context.Context) (int, error) {
 	db, err := facade.GetSneatDB(ctx)
 	if err != nil {
@@ -846,7 +980,12 @@ type sweepRow struct {
 
 // querySweeps reads up to limit work-queue records in due order, optionally filtered.
 func querySweeps(ctx context.Context, rs dal.ReadSession, where []dal.Condition, limit int) ([]sweepRow, error) {
-	var qb dal.IQueryBuilder = dal.From(dal.NewCollectionRef(sweepsCollection, "", extKey())).NewQuery()
+	return queryRows(ctx, rs, sweepsCollection, where, limit)
+}
+
+// queryRows queries a queue collection (live or parked) in due order.
+func queryRows(ctx context.Context, rs dal.ReadSession, collection string, where []dal.Condition, limit int) ([]sweepRow, error) {
+	var qb dal.IQueryBuilder = dal.From(dal.NewCollectionRef(collection, "", extKey())).NewQuery()
 	if len(where) > 0 {
 		qb = qb.Where(where...)
 	}

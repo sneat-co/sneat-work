@@ -20,7 +20,7 @@ by `meetingus.ModuleWithRoom(...)`; `meetingus.Module()` is unchanged.
 | `ext/meetingus/entryAttempts/{userID~requestID}` | `AttemptRecord`: the intent, written first, with the room it names (product, space, meeting) as data |
 | `ext/meetingus/roomLocators/{digest(account,mode,room)}` | `LocatorRecord`: provider room name back to room and epoch |
 | `ext/meetingus/roomSweeps/{digest(product,space,meeting,epoch)}` | `SweepRecord`: the lifecycle work queue, one per epoch with work due (F11) |
-| `ext/meetingus/roomSweepsParked/{same id}` | `SweepRecord` with `parkedAt`: a queue row Tick gave up on (invalid, unbound, or `MaxSweepAttempts` failed sweeps) |
+| `ext/meetingus/roomSweepsParked/{same id}` | `SweepRecord` with `parkedAt`: a queue row resting after `MaxSweepAttempts` failed sweeps (restored by Tick every `ParkedRetryAfter`, or by `RequeueParked`), or an invalid one (never restored automatically) |
 
 The canonical `Meeting` (`spaces/{s}/ext/{product}/meetings/{meetingID}`) is
 created through the product's factory when absent, with the session roster's
@@ -468,23 +468,40 @@ reason and the instant).
   session nobody enters makes zero provider calls and stores no room
   (`pg-empty-session-no-room`).
 - **Work queue.** Each open or closing epoch has a `SweepRecord` whose `due`
-  string (`UTC instant ~ id`) orders the queue. `Tick` sweeps, by the room
+  string (`product | UTC instant ~ id`) orders the queue. Each product's
+  rows are one range of the single-field `due` index (no composite index),
+  and Tick reads only the ranges of the products it is bound to. `Tick` sweeps, by the room
   clock, up to `TickBatch` (50) epochs that are due, within `TickBudget`
   (20 s; no sweep starts after it), and returns counts, `More` (work is
   already due again) and `NextDueAt` (the earliest remaining due instant,
   zero when nothing is queued). The host should call `Tick` again at
   `NextDueAt`, at once when `More`, and at least every minute.
   **Fairness (review M1):** a row that cannot be swept never blocks the
-  queue. An invalid row, or one for a product this service has no binding
-  for, is parked at once (moved to `ext/meetingus/roomSweepsParked/{id}`,
-  ERROR log). A sweep that fails re-dates its row with backoff
-  (`SweepRecord.Attempts`, 5 s doubling, 5 min cap) and after
-  `MaxSweepAttempts` (8) parks it. Failed sweeps have their own allowance
+  queue. An invalid row is parked at once (moved to
+  `ext/meetingus/roomSweepsParked/{id}`, ERROR log). A sweep that fails
+  re-dates its row with backoff (`SweepRecord.Attempts`, 5 s doubling, 5 min
+  cap) and after `MaxSweepAttempts` (8) parks it.
+  **Unbound services and parked rows (review N1).** A service without a
+  product's binding (an old revision during a rolling deploy, a flag that
+  differs between instances, a second host on the database) never reads
+  that product's rows, so it can neither park nor delay a live room. The
+  coordinator's suggested design re-dated such rows by 5 min without an
+  attempt; I chose scoping instead because with re-dating, an unbound
+  sibling that ticks at least as often as the bound one keeps pushing the
+  row out, and the room never closes (the ported test fails exactly so).
+  Parking is not permanent: Tick restores up to 10 rows a Tick whose
+  `ParkedRetryAfter` (1 h) rest is over, for one sweep (attempts at 7, so
+  one more failure parks them again). A permanently broken gate therefore
+  costs about three transactions an hour, and one that recovered is swept,
+  and closed if past its close, within the hour without an operator.
+  `RequeueParked(ctx)` restores every parked row of the bound products at
+  once, with attempts reset: the operator's action after fixing the
+  cause. Failed sweeps have their own allowance
   per Tick (another 50), so they cannot take a real room's place. A swept
   row is never due again at once (at least `ReadbackInterval` later for an
   open epoch, a second for a closing one), so `NextDueAt` is never in the
-  past while `More` is false. `Service.ParkedSweeps(ctx)` counts the dead
-  letters for monitoring: any is an operational problem. An open epoch is due at least
+  past while `More` is false. `Service.ParkedSweeps(ctx)` counts the parked
+  rows for monitoring: any is an operational problem. An open epoch is due at least
   every `SweepInterval` (default 1 min, `WithSweepInterval`, 5 s..10 min), at
   `EndsAt`, at `ClosesAt`, when a credential becomes retirable, and during
   the extension every `max(ReadbackInterval, ConfirmInterval/2)`. A queue row
@@ -678,7 +695,8 @@ reason and the instant).
 |---|---|---|
 | Host (sneat-go) | `meetingus.NewRoomModule(opts...)` | Additive: `.Config` is exactly `ModuleWithRoom(opts...)`; `.Room` is the `*room4meetingus.Service` |
 | Host | `Room.Tick(ctx) (TickResult, error)` | Sweeps up to 50 due epochs by the room clock (within 20 s); call again at `NextDueAt`, at once while `More`, and at least every minute (cron or delayed task; the test clock calls it after travelling) |
-| Host | `Room.ParkedSweeps(ctx) (int, error)` | Alert when non-zero: queue rows Tick gave up on (`TickResult.Parked` counts this Tick's) |
+| Host | `Room.ParkedSweeps(ctx) (int, error)` | Alert when non-zero: queue rows resting after repeated failed sweeps, or invalid (`TickResult.Parked` counts this Tick's). Tick retries each about hourly on its own |
+| Host | `Room.RequeueParked(ctx) (int, error)` | Operator action once the cause is fixed: every parked row of the bound products is due at once, attempts reset |
 | Host | `Room.SweepRoom(ctx, loc) (SweepOutcome, error)` | One room now (optional) |
 | Host | give `Room` to the product as `contract4meetingus.RoomLifecycle` | |
 | Product (CommittedMe) | `RoomLifecycle.ScheduleChangedInTx(ctx, tx, c.ScheduleChange{Subject, Revision, Cancelled})` | In the move or cancel transaction, before its writes; on `errors.Is(err, c.ErrRoomOpen)` refuse the move (`*c.RoomOpenError.ClosesAt` says until when) |
@@ -688,7 +706,8 @@ reason and the instant).
 | Rules (sneat-firebase) | client-deny for `ext/meetingus/roomSweeps/**`, `ext/meetingus/roomSweepsParked/**` and `spaces/{s}/ext/meetingus/rooms/{id}/revocations/**` | Denied by the deployed rules (`firestore.rules:276-278` and `:168-178`); the rules test should name these paths (follow-up in sneat-firebase) |
 
 `TickResult`: `swept`, `transitions`, `closed`, `ejected`, `retired`,
-`failures`, `deferred` (failed sweeps re-dated), `parked`, `nextDueAt`
+`failures`, `deferred` (failed sweeps re-dated), `parked`, `restored`
+(parked rows put back after their rest), `nextDueAt`
 (zero: nothing queued), `more`.
 
 `room_state` additions (all `omitempty`, earlier fields unchanged; golden

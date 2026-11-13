@@ -613,12 +613,12 @@ func TestTickBatchesAndDropsOrphans(t *testing.T) {
 	for i := range TickBatch + 1 {
 		l := Location{Product: product, SpaceID: space, MeetingID: fmt.Sprintf("orphan%d", i)}
 		e.put(SweepKey(l, 1), &SweepRecord{Product: string(product), SpaceID: string(space), MeetingID: l.MeetingID, Epoch: 1, DueAt: at,
-			Due: dueKey(at, sweepID(l, 1))})
+			Due: dueKey(string(product), at, sweepID(l, 1))})
 	}
 	// a future one is not due
 	later := Location{Product: product, SpaceID: space, MeetingID: "later"}
 	e.put(SweepKey(later, 1), &SweepRecord{Product: string(product), SpaceID: string(space), MeetingID: "later", Epoch: 1,
-		DueAt: at.Add(time.Hour), Due: dueKey(at.Add(time.Hour), sweepID(later, 1))})
+		DueAt: at.Add(time.Hour), Due: dueKey(string(product), at.Add(time.Hour), sweepID(later, 1))})
 	r := e.tick()
 	if r.Swept != TickBatch || !r.More || !r.NextDueAt.Equal(at) {
 		t.Fatalf("%+v", r)
@@ -628,17 +628,26 @@ func TestTickBatchesAndDropsOrphans(t *testing.T) {
 	}
 	// invalid queue records are counted as failures
 	bad := Location{Product: "commitius", SpaceID: "bad-space", MeetingID: "m"}
-	e.put(SweepKey(bad, 1), &SweepRecord{Product: "commitius", SpaceID: "bad-space", MeetingID: "m", Epoch: 1, DueAt: at, Due: dueKey(at, "0")})
+	e.put(SweepKey(bad, 1), &SweepRecord{Product: "commitius", SpaceID: "bad-space", MeetingID: "m", Epoch: 1, DueAt: at, Due: dueKey(string(product), at, "0")})
 	unbound := Location{Product: "other", SpaceID: space, MeetingID: "m"}
-	e.put(SweepKey(unbound, 1), &SweepRecord{Product: "other", SpaceID: string(space), MeetingID: "m", Epoch: 1, DueAt: at, Due: dueKey(at, "1")})
-	// invalid and unbound rows are parked (dead-lettered) at once, never swept again
+	mismatch := Location{Product: "other", SpaceID: space, MeetingID: "mismatch"}
+	e.put(SweepKey(mismatch, 1), &SweepRecord{Product: "other", SpaceID: string(space), MeetingID: "mismatch", Epoch: 1, DueAt: at, Due: dueKey(string(product), at, "1")})
+	// another product's row is outside this service's due range: never
+	// seen, never parked (N1); one of ours that is invalid (or whose
+	// product field disagrees with its due key) is parked at once
+	e.put(SweepKey(unbound, 1), &SweepRecord{Product: "other", SpaceID: string(space), MeetingID: "m", Epoch: 1, DueAt: at, Due: dueKey("other", at, "2")})
 	if r = e.tick(); r.Failures != 2 || r.Parked != 2 || r.Swept != 0 || r.More {
 		t.Fatalf("%+v", r)
 	}
 	if n, err := e.svc.ParkedSweeps(e.ctx); err != nil || n != 2 {
 		t.Fatal(n, err)
 	}
-	if r = e.tick(); r.Failures != 0 || r.Parked != 0 {
+	if r = e.tick(); r.Failures != 0 || r.Parked != 0 || !r.NextDueAt.Equal(at.Add(time.Hour)) {
+		t.Fatalf("%+v", r)
+	}
+	// an invalid row is never restored automatically
+	e.clk.Add(2 * ParkedRetryAfter)
+	if r = e.tick(); r.Restored != 0 {
 		t.Fatalf("%+v", r)
 	}
 }
@@ -648,7 +657,7 @@ func TestTickAndSweepErrors(t *testing.T) {
 	if _, err := e.svc.Tick(noDB()); err == nil {
 		t.Fatal("no database")
 	}
-	for _, nth := range []int{1, 2} {
+	for _, nth := range []int{1, 2, 3} { // the parked restore, the due rows, the next due
 		base := e.db.queries
 		e.db.queryErr = func(n int) error {
 			if n == base+nth {
