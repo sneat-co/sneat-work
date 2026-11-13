@@ -675,7 +675,10 @@ func (s *Service) sameAccount(ctx context.Context, g *GateRecord) bool {
 	return false
 }
 
-const failureAccountMismatch = "account_mismatch"
+const (
+	failureAccountMismatch = "account_mismatch"
+	lastErrorInvalid       = "invalid" // SweepRecord.LastError of a row no service can sweep
+)
 
 // TickResult is what one Tick did.
 type TickResult struct {
@@ -793,7 +796,7 @@ func (s *Service) tickRow(ctx context.Context, r sweepRow, res *TickResult) {
 	switch {
 	case !loc.valid() || r.Epoch < 1 || !bound: // !bound: its product field disagrees with its due key
 		res.Failures++
-		res.Parked += s.park(ctx, r, "invalid")
+		res.Parked += s.park(ctx, r, lastErrorInvalid)
 		return
 	}
 	out, err := s.sweepEpoch(ctx, loc, r.Epoch)
@@ -882,7 +885,7 @@ func parkInTx(ctx context.Context, tx dal.ReadwriteTransaction, key *record.Key,
 	row.ParkedAt = &at
 	row.DueAt = now.Add(ParkedRetryAfter)
 	row.Due = dueKey(row.Product, row.DueAt, id)
-	if row.LastError == "invalid" {
+	if row.LastError == lastErrorInvalid {
 		row.Due = row.Product + "|~" + id // after every time key of the product
 	}
 	if err := tx.Delete(ctx, key); err != nil {
@@ -920,7 +923,9 @@ func (s *Service) restoreParked(ctx context.Context, rs dal.ReadSession, product
 			return n, err
 		}
 		for _, r := range rows {
-			n += s.restoreRow(ctx, r, reset)
+			if r.LastError != lastErrorInvalid { // never requeued: it would be parked again at once
+				n += s.restoreRow(ctx, r, reset)
+			}
 		}
 	}
 	return n, nil
@@ -964,18 +969,86 @@ func (s *Service) restoreRow(ctx context.Context, r sweepRow, reset bool) int {
 	return n
 }
 
-// ParkedSweeps counts the dead-lettered queue rows (up to 1000), for the
-// host's monitoring: any is an operational problem (an invalid row, or a
-// gate whose sweep failed MaxSweepAttempts times in a row); fix the cause,
-// then call RequeueParked (Tick also retries each about every
-// ParkedRetryAfter).
+// ParkedSweeps counts the rows resting after MaxSweepAttempts failed
+// sweeps (up to 1000), for the host's monitoring: any is an operational
+// problem (a gate whose sweep keeps failing). Fix the cause, then call
+// RequeueParked (Tick also retries each about every ParkedRetryAfter); the
+// count then returns to 0. Invalid rows are counted by InvalidSweeps.
 func (s *Service) ParkedSweeps(ctx context.Context) (int, error) {
+	n, _, err := s.countParked(ctx)
+	return n, err
+}
+
+// InvalidSweeps counts parked rows that no service can ever sweep (a
+// malformed location, or a product field that disagrees with its due key):
+// a bug or a hand-written row, never retried. Inspect them (ERROR log at
+// parking), then PurgeInvalidSweeps clears the alert.
+func (s *Service) InvalidSweeps(ctx context.Context) (int, error) {
+	_, n, err := s.countParked(ctx)
+	return n, err
+}
+
+// PurgeInvalidSweeps deletes the invalid parked rows (up to 1000) and
+// returns how many.
+func (s *Service) PurgeInvalidSweeps(ctx context.Context) (int, error) {
+	rows, err := s.parkedRows(ctx)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, r := range rows {
+		if r.LastError != lastErrorInvalid {
+			continue
+		}
+		if err := s.rw(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			return tx.Delete(ctx, ParkedSweepKey(r.id))
+		}); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
+}
+
+// countParked counts the parked rows: (retryable, invalid).
+func (s *Service) countParked(ctx context.Context) (retryable, invalid int, err error) {
+	rows, err := s.parkedRows(ctx)
+	for _, r := range rows {
+		if r.LastError == lastErrorInvalid {
+			invalid++
+		} else {
+			retryable++
+		}
+	}
+	return retryable, invalid, err
+}
+
+// parkedRows reads the parked rows of every product (up to 1000).
+func (s *Service) parkedRows(ctx context.Context) ([]sweepRow, error) {
+	db, err := facade.GetSneatDB(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return queryRows(ctx, db, parkedSweepsCollection, nil, 1000)
+}
+
+// StaleAfter is how far past due a queue row must be for StaleSweeps.
+const StaleAfter = time.Hour
+
+// StaleSweeps counts queue rows (up to 100) more than StaleAfter past due,
+// of any product (one query on the single-field dueAt index). Any is an
+// operational problem the host should alert on: rows of a product no
+// running service is bound to (a binding removed, or never deployed, with
+// rooms still queued), rows written before the product-prefixed due key,
+// or Tick not running at all (review 3 minor 1).
+func (s *Service) StaleSweeps(ctx context.Context) (int, error) {
 	db, err := facade.GetSneatDB(ctx)
 	if err != nil {
 		return 0, err
 	}
-	q := dal.From(dal.NewCollectionRef(parkedSweepsCollection, "", extKey())).NewQuery().Limit(1000).
-		SelectIntoRecord(func() record.Record { return record.NewRecordWithData(ParkedSweepKey(""), &SweepRecord{}) })
+	q := dal.From(dal.NewCollectionRef(sweepsCollection, "", extKey())).NewQuery().
+		WhereField("dueAt", dal.LessThen, s.now().Add(-StaleAfter)).Limit(100).
+		SelectIntoRecord(func() record.Record { return record.NewRecordWithData(SweepKey(Location{}, 0), &SweepRecord{}) })
 	reader, err := db.ExecuteQueryToRecordsReader(ctx, q)
 	if err != nil {
 		return 0, err

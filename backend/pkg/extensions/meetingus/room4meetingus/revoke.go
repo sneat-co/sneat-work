@@ -267,7 +267,9 @@ func (s *Service) applyEjections(g *GateRecord, in lifecycleInput, now time.Time
 func (s *Service) applyEjection(g *GateRecord, ej *EjectionEntry, w providerWork, now time.Time, ejected *int) bool {
 	shown := w.snap != nil && (len(w.snap.shownSlots(ej.Alias)) > 0 || w.snap.Truncated)
 	if ej.ConfirmedAt != nil {
-		if !shown || w.noRoom || !w.snap.At.After(*ej.ConfirmedAt) {
+		// a truncated listing names no one: it never reopens a confirmed
+		// ejection (review 3 minor 3); only a listing of the person does
+		if !shown || w.snap.Truncated || w.noRoom || !w.snap.At.After(*ej.ConfirmedAt) {
 			return false
 		}
 		ej.ConfirmedAt, ej.BannedAt, ej.IdleAt, ej.NextAt = nil, nil, nil, now // seen again: ban again

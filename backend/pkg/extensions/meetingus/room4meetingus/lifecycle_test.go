@@ -639,17 +639,71 @@ func TestTickBatchesAndDropsOrphans(t *testing.T) {
 	if r = e.tick(); r.Failures != 2 || r.Parked != 2 || r.Swept != 0 || r.More {
 		t.Fatalf("%+v", r)
 	}
-	if n, err := e.svc.ParkedSweeps(e.ctx); err != nil || n != 2 {
+	// invalid rows are counted apart, so the ParkedSweeps alert can clear (review 3 minor 2)
+	if n, err := e.svc.ParkedSweeps(e.ctx); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	if n, err := e.svc.InvalidSweeps(e.ctx); err != nil || n != 2 {
 		t.Fatal(n, err)
 	}
 	if r = e.tick(); r.Failures != 0 || r.Parked != 0 || !r.NextDueAt.Equal(at.Add(time.Hour)) {
 		t.Fatalf("%+v", r)
 	}
-	// an invalid row is never restored automatically
+	// an invalid row is never restored, automatically or by RequeueParked
 	e.clk.Add(2 * ParkedRetryAfter)
 	if r = e.tick(); r.Restored != 0 {
 		t.Fatalf("%+v", r)
 	}
+	if n, err := e.svc.RequeueParked(e.ctx); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	// review 3 minor 1: the other product's row, bound nowhere, is stale
+	if n, err := e.svc.StaleSweeps(e.ctx); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	e.put(ParkedSweepKey("retryable"), &SweepRecord{Product: string(product), LastError: "sweep_failed", Due: "y"})
+	if n, err := e.svc.PurgeInvalidSweeps(e.ctx); err != nil || n != 2 {
+		t.Fatal(n, err)
+	}
+	if n, _ := e.svc.InvalidSweeps(e.ctx); n != 0 {
+		t.Fatal(n)
+	}
+	if n, _ := e.svc.ParkedSweeps(e.ctx); n != 1 { // a retryable one is never purged
+		t.Fatal(n)
+	}
+	e.deleteDoc(ParkedSweepKey("retryable"))
+	// storage errors
+	for _, f := range []func() error{
+		func() error { _, err := e.svc.StaleSweeps(noDB()); return err },
+		func() error { _, err := e.svc.InvalidSweeps(noDB()); return err },
+		func() error { _, err := e.svc.PurgeInvalidSweeps(noDB()); return err },
+	} {
+		if f() == nil {
+			t.Fatal("no database")
+		}
+	}
+	base := e.db.queries
+	e.db.queryErr = func(n int) error {
+		if n == base+1 {
+			return errors.New("query down")
+		}
+		return nil
+	}
+	if _, err := e.svc.StaleSweeps(e.ctx); err == nil {
+		t.Fatal("query error")
+	}
+	e.db.queryErr = nil
+	e.db.nextErr = errors.New("next down")
+	if _, err := e.svc.StaleSweeps(e.ctx); err == nil {
+		t.Fatal("reader error")
+	}
+	e.db.nextErr = nil
+	e.put(ParkedSweepKey("bad"), &SweepRecord{Product: string(product), LastError: lastErrorInvalid, Due: "x"})
+	e.db.fault = failNth("write", "roomSweepsParked", 1)
+	if _, err := e.svc.PurgeInvalidSweeps(e.ctx); err == nil {
+		t.Fatal("delete error")
+	}
+	e.db.fault = nil
 }
 
 func TestTickAndSweepErrors(t *testing.T) {

@@ -311,7 +311,7 @@ type GateRecord struct {
 	// and ChallengeTTL after it was set; at most one per participant.
 	Challenges []DeviceChallenge `json:"challenges,omitempty" firestore:"challenges,omitempty"`
 	Seq        int               `json:"seq" firestore:"seq"`
-	CreatedAt time.Time   `json:"createdAt" firestore:"createdAt"`
+	CreatedAt  time.Time         `json:"createdAt" firestore:"createdAt"`
 	// Counters of what every gate write moves out of the gate: retired
 	// credentials (each kept as a credentialLog document) and open admissions
 	// dropped after their deadline (their admission documents stay pending

@@ -321,6 +321,9 @@ func (pc *presenceCache) get(ctx context.Context, room string, now func() time.T
 		close(en.done)
 		pc.mu.Unlock()
 	}()
+	// A truncated listing (p.KindTruncated) is "unknown" here, not "everyone
+	// shown": the state label then offers Join, and entry itself reads the
+	// truncation conservatively (review 3 minor 4).
 	present, err := t.Presence(ctx, room)
 	aliases := map[string]bool{}
 	for _, pp := range present {

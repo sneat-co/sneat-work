@@ -614,7 +614,9 @@ reason and the instant).
   churning one token lists every displaced connection; the client accepts
   96 entries) is not a failure: the partial list comes with `KindTruncated`
   and the room reads it as everyone shown (no slot freed or confirmed,
-  never empty, nothing retired, another participant remains; logged).
+  never empty, nothing retired, another participant remains, no confirmed
+  ejection reopened; logged). `State` alone reads it as unknown presence
+  (the label then offers Join); entry still applies the rules above.
 - **Credentials and the close (Daily, measured 2026-11-13).** A token's
   `exp` is checked only at join: a production token (no
   `eject_at_token_exp`) stays in the call past its `exp` (seen at +90 s);
@@ -710,11 +712,18 @@ reason and the instant).
   (coordinator, 2026-11-13, on the presence lag; pending owner
   confirmation):** a slot presence shows is confirmed only by an open
   connection (a join event with no leave event for the shown session) or by
-  the same session shown in readbacks at least `PresenceDepartureLag` apart
-  (`GateRecord.Shown` keeps, per slot, the session and since when every
-  readback showed it). Until then the answer is `checking_devices` with
-  `retryAfter` at most the lag, so a person who closes a tab and reopens
-  within ~45 s waits instead of being refused. Wire shape (unchanged
+  a listing in a readback taken at least `PresenceDepartureLag` after the
+  person's device check (review 3 D1): the first `checking_devices` of an
+  attempt sequence opens a challenge on the gate (`GateRecord.Challenges`,
+  one per person; dropped on their admission, on a `too_many_devices`
+  answer, and `ChallengeTTL` = 90 s after it). A listing proves only that
+  the device was connected at some time within the lag before the
+  readback, so only a readback that late proves it was connected after the
+  person pressed Join elsewhere; how long the device has been in the call
+  proves nothing. A listed session whose leave event is recorded
+  (`GateRecord.Shown[].Left`) never confirms. Until then the answer is
+  `checking_devices` with `retryAfter` at most the lag, so a person who
+  closes a tab and reopens within ~45 s waits instead of being refused. Wire shape (unchanged
   fields): `{"outcome":"refused","attempt":"refused_retry","reason":
   "checking_devices","class":"retry","retryAfter":45}` plus `Retry-After`;
   the UI waits and enters again with a new request id, and never offers to
@@ -725,6 +734,23 @@ reason and the instant).
   member's own stale slot stays a product decision (below).
   "Newest device wins" was rejected: it contradicts `pg-two-devices` (the
   first two stay connected) and the no-displacement ruling.
+  **"Duplicate user_id" (Daily) under this server** (facts established by
+  review 3; for the UI copy). The provider user id is `alias-slot`: one
+  alias per person per epoch, one id per device slot, and every entry gets
+  its own credential on a free slot; a further device is refused before
+  any token exists. Daily therefore sees one user id on two connections
+  only when the SAME slot is used twice: (a) the same credential used by two
+  connections within its 60-120 s lifetime (a second tab or device handed
+  the same token, or a client reconnect opening a new session while the
+  old one is still listed); (b) the supersede path re-issuing a slot a
+  readback left out, which happens only after the old credential's expiry
+  plus skew, so it collides only if Daily lets the old device's connection
+  resume without a fresh token (still unqualified). Two different devices
+  that each press Join never share a user id. Re-entry ("rejoin here") is a
+  new entry under the slot rules: admitted on a free slot with the other
+  connection left connected, or `checking_devices` / `too_many_devices`.
+  It never disconnects or displaces another connection: the server never
+  issues a token for a slot presence shows busy.
 
 ### Host and product surface (F11)
 
@@ -732,8 +758,10 @@ reason and the instant).
 |---|---|---|
 | Host (sneat-go) | `meetingus.NewRoomModule(opts...)` | Additive: `.Config` is exactly `ModuleWithRoom(opts...)`; `.Room` is the `*room4meetingus.Service` |
 | Host | `Room.Tick(ctx) (TickResult, error)` | Sweeps up to 50 due epochs by the room clock (within 20 s); call again at `NextDueAt`, at once while `More`, and at least every minute (cron or delayed task; the test clock calls it after travelling) |
-| Host | `Room.ParkedSweeps(ctx) (int, error)` | Alert when non-zero: queue rows resting after repeated failed sweeps, or invalid (`TickResult.Parked` counts this Tick's). Tick retries each about hourly on its own |
-| Host | `Room.RequeueParked(ctx) (int, error)` | Operator action once the cause is fixed: every parked row of the bound products is due at once, attempts reset |
+| Host | `Room.ParkedSweeps(ctx) (int, error)` | Alert when non-zero: queue rows resting after repeated failed sweeps (`TickResult.Parked` counts this Tick's parkings). Tick retries each about hourly on its own; returns to 0 once they sweep |
+| Host | `Room.RequeueParked(ctx) (int, error)` | Operator action once the cause is fixed: every retryable parked row of the bound products is due at once, attempts reset |
+| Host | `Room.InvalidSweeps(ctx) (int, error)` / `Room.PurgeInvalidSweeps(ctx)` | Alert when non-zero: parked rows no service can ever sweep (a bug or a hand-written row; never retried). Inspect, then purge to clear |
+| Host | `Room.StaleSweeps(ctx) (int, error)` | Alert when non-zero: queue rows over 1 h past due, of any product: a product no running service is bound to (its rows are invisible to every Tick), or Tick not running |
 | Host | `Room.SweepRoom(ctx, loc) (SweepOutcome, error)` | One room now (optional) |
 | Host | give `Room` to the product as `contract4meetingus.RoomLifecycle` | |
 | Product (CommittedMe) | `RoomLifecycle.ScheduleChangedInTx(ctx, tx, c.ScheduleChange{Subject, Revision, Cancelled})` | In the move or cancel transaction, before its writes; on `errors.Is(err, c.ErrRoomOpen)` refuse the move (`*c.RoomOpenError.ClosesAt` says until when) |

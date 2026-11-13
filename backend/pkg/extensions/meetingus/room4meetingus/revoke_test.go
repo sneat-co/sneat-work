@@ -448,3 +448,15 @@ func TestBanConfirmationAtTheLagEdge(t *testing.T) {
 		t.Fatalf("%+v bans=%d", ej, e.tr.bans.Load())
 	}
 }
+
+// Review 3 minor 3: a truncated listing never reopens a confirmed ejection.
+func TestTruncatedListingKeepsConfirmedEjections(t *testing.T) {
+	e := newEnv(t)
+	at := tStart
+	ej := EjectionEntry{UserID: "u2", Alias: "a2", ConfirmedAt: &at}
+	snap := presenceSnapshot{At: tStart.Add(time.Minute), Truncated: true}
+	n := 0
+	if e.svc.applyEjection(&GateRecord{}, &ej, providerWork{snap: &snap, probed: true}, snap.At, &n) || ej.ConfirmedAt == nil {
+		t.Fatalf("%+v", ej)
+	}
+}
