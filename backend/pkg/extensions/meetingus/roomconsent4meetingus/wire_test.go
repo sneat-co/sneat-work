@@ -124,3 +124,31 @@ func TestWireHeldGolden(t *testing.T) {
 		Held View `json:"held"`
 	}{e.view("u2")})
 }
+
+// TestWireNoRevisionGolden pins the views and refusals of a meeting whose
+// schedule has no OccurrenceRevision (follow-up A5): series consent works,
+// a call ask and a yes_call are consent_unavailable.
+func TestWireNoRevisionGolden(t *testing.T) {
+	e := newEnv(t)
+	s := baseSchedule()
+	s.OccurrenceRevision = ""
+	e.sched.Set(s, nil)
+	e.inRoom(gateWith("u1", "u2", "u3"))
+	fresh := e.view("u2")
+	callAsk := e.ask("u1", ScopeCall)
+	e.clk.Add(time.Minute)
+	seriesAsk := e.ask("u1", ScopeSeries)
+	yesCall := e.answerReq("u2", YesCall)
+	yesCallRefused := e.answer(yesCall)
+	yesSeries := e.answerReq("u2", YesSeries)
+	recorded := e.answer(yesSeries)
+	golden(t, "consent-no-revision-wire.json", struct {
+		Fresh          View         `json:"fresh"`
+		CallAsk        AskResult    `json:"callAsk"`
+		SeriesAsk      AskResult    `json:"seriesAsk"`
+		YesCallBody    any          `json:"yesCallBody"`
+		YesCallRefused AnswerResult `json:"yesCallRefused"`
+		YesSeriesBody  any          `json:"yesSeriesBody"`
+		Recorded       AnswerResult `json:"recorded"`
+	}{fresh, callAsk, seriesAsk, answerBody(yesCall), yesCallRefused, answerBody(yesSeries), recorded})
+}

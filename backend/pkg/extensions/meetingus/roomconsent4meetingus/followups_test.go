@@ -340,3 +340,48 @@ func TestRepairFailures(t *testing.T) {
 	}
 	e.db.setFault(nil)
 }
+
+// A5: a schedule without an OccurrenceRevision makes only the call-scoped
+// prompt and answers unavailable; series consent keeps working.
+func TestNoRevisionSeriesOnly(t *testing.T) {
+	e := newEnv(t)
+	s := baseSchedule()
+	s.OccurrenceRevision = ""
+	e.sched.Set(s, nil)
+	e.inRoom(gateWith("u1", "u2", "u3"))
+	if v := e.view("u2"); v.Reason != "" || v.Disclosure == nil || v.Occurrence.Revision != "" {
+		t.Fatalf("series consent is available: %+v", v)
+	}
+	if res := e.ask("u1", ScopeCall); res.Outcome != OutcomeRefused || res.Reason != ReasonConsentUnavailable {
+		t.Fatal("no call ask", res)
+	}
+	e.clk.Add(time.Minute)
+	if res := e.ask("u1", ScopeSeries); res.Outcome != OutcomeRequested {
+		t.Fatal(res)
+	}
+	if res := e.answer(e.answerReq("u2", YesCall)); res.Reason != ReasonConsentUnavailable {
+		t.Fatal("no call yes", res)
+	}
+	for _, u := range []string{"u1", "u2", "u3"} {
+		e.answered(u, YesSeries)
+	}
+	if ok, _, _, err := e.mayRecord(); !ok || err != nil {
+		t.Fatal("series consent records", ok, err)
+	}
+	// a call refusal is still accepted (against the series prompt: no mismatch)
+	if res := e.answered("u2", NoCall); res.Mismatch || res.View.Mine != MineSeriesExceptCall {
+		t.Fatal(res)
+	}
+	if ok, _, _, _ := e.mayRecord(); ok {
+		t.Fatal("refused")
+	}
+	// a call request stored without a revision is not shown
+	r := e.requests()
+	r.SeriesAsk = nil
+	r.CallAsks = []Ask{{ID: "q1", Scope: ScopeCall, MeetingID: meetingID, OccurrenceStart: tStart, AskedBy: "u1", ClientRequestID: "client-request-0001",
+		LapsesAt: tStart.Add(time.Hour)}}
+	e.put(RequestsKey(loc, series), &r)
+	if v := e.view("u3"); v.Request != nil {
+		t.Fatal(v.Request)
+	}
+}

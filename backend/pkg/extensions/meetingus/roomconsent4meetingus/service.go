@@ -79,8 +79,15 @@ type current struct {
 	facts     string            // canonical facts JSON
 	locales   []string          // normalised, in the product's order (the first is the default)
 	byLocale  map[string]string // locale -> series prompt hash
-	call      map[string]string // locale -> call prompt hash (the room's occurrence)
+	// call: locale -> call prompt hash (the room's occurrence); nil when the
+	// schedule gives no OccurrenceRevision: a call prompt cannot name its
+	// call, so call-scoped asks and yeses are unavailable while series
+	// consent keeps working (follow-up A5)
+	call map[string]string
 }
+
+// callable: call prompts exist (the schedule names the call's revision).
+func (cur *current) callable() bool { return cur.call != nil }
 
 // disclosure is the domain disclosure of a locale (call: of a call prompt).
 func (cur *current) disclosure(locale string, call bool) consent.Disclosure {
@@ -96,7 +103,10 @@ func (cur *current) disclosure(locale string, call bool) consent.Disclosure {
 func (cur *current) all() []consent.Disclosure {
 	out := make([]consent.Disclosure, 0, 2*len(cur.locales))
 	for _, l := range cur.locales {
-		out = append(out, cur.disclosure(l, false), cur.disclosure(l, true))
+		out = append(out, cur.disclosure(l, false))
+		if cur.callable() {
+			out = append(out, cur.disclosure(l, true))
+		}
 	}
 	return out
 }
@@ -115,7 +125,10 @@ func validate(d c.ConsentDisclosure, kind c.SessionKind, occ Occurrence) (*curre
 		l, _ := NormalizeLocale(raw)
 		digests[l] = dg
 	}
-	cur := &current{wordingID: d.WordingID, version: d.Version, kind: d.Kind, byLocale: map[string]string{}, call: map[string]string{}}
+	cur := &current{wordingID: d.WordingID, version: d.Version, kind: d.Kind, byLocale: map[string]string{}}
+	if occ.Revision != "" {
+		cur.call = map[string]string{}
+	}
 	for _, raw := range d.Locales {
 		l, ok := NormalizeLocale(raw)
 		if !ok {
@@ -132,13 +145,16 @@ func validate(d c.ConsentDisclosure, kind c.SessionKind, occ Occurrence) (*curre
 		if err != nil {
 			return nil, err
 		}
-		in.Occurrence = &occ
-		callCanon, _, err := CanonicalOf(in)
-		if err != nil {
-			return nil, err
-		}
 		cur.facts = facts
-		cur.byLocale[l], cur.call[l] = Hash(canon), Hash(callCanon)
+		cur.byLocale[l] = Hash(canon)
+		if cur.callable() {
+			in.Occurrence = &occ
+			callCanon, _, err := CanonicalOf(in)
+			if err != nil {
+				return nil, err
+			}
+			cur.call[l] = Hash(callCanon)
+		}
 		cur.locales = append(cur.locales, l)
 	}
 	if len(digests) > len(cur.locales) {

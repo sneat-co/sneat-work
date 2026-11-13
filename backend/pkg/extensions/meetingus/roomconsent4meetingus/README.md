@@ -58,7 +58,14 @@ confirmation.
      its old call yes no longer counts and the person is asked again (round
      2 ruling; the domain sees only the start).
      A series prompt names no one call and its hash has no occurrence, so a
-     series "yes" survives a call being moved;
+     series "yes" survives a call being moved.
+     **No revision (follow-up A5, 2026-11-13).** A schedule with an empty
+     `OccurrenceRevision` cannot name its call, so only the call prompt is
+     unavailable: a call ask and a `yes_call` are refused
+     `consent_unavailable`, a stored call ask is not shown, and no call yes
+     counts; series consent (asks, yeses, the gate) keeps working, and call
+     refusals and withdrawals are still accepted. Golden
+     `testdata/consent-no-revision-wire.json`;
    - `textDigest` is present only when the product gives one
      (`ConsentDisclosure.TextDigests`, per locale, 64 lower-case hex);
    - every object's keys are sorted;

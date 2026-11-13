@@ -120,8 +120,8 @@ func (s *Service) Ask(ctx context.Context, req AskRequest) (AskResult, error) {
 // with no reason: a replay).
 func decideAsk(st *state, req AskRequest, now time.Time) (string, *RequestsRecord, error) {
 	switch {
-	case st.cur == nil:
-		return ReasonConsentUnavailable, nil, nil
+	case st.cur == nil, req.Scope == ScopeCall && !st.cur.callable():
+		return ReasonConsentUnavailable, nil, nil // a call ask needs the call's revision (A5)
 	case !st.rights.CanRequest || st.sched.Cancelled:
 		return ReasonNotAllowed, nil, nil
 	}

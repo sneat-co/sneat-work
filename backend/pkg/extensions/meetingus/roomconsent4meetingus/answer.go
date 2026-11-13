@@ -317,8 +317,8 @@ func decideYes(st *state, w *writer, req AnswerRequest, now time.Time) (decision
 		}
 	}
 	yesID = w.unique(yesID)
-	if cur == nil || highest(w.base) > cur.version {
-		return decision{reason: ReasonConsentUnavailable}, nil
+	if cur == nil || highest(w.base) > cur.version || req.Choice == YesCall && !cur.callable() {
+		return decision{reason: ReasonConsentUnavailable}, nil // no call prompt without the call's revision (A5)
 	}
 	occ := st.occurrence()
 	if req.Choice == YesCall && (req.OccurrenceID != occ.ID || req.OccurrenceRevision != occ.Revision || req.OccurrenceStart != occ.startString()) {
@@ -330,7 +330,7 @@ func decideYes(st *state, w *writer, req AnswerRequest, now time.Time) (decision
 	}
 	ask := st.reqs.byID(req.RequestID, req.MeetingID, occ, now)
 	disc := cur.disclosure(locale, ask != nil && ask.Scope == ScopeCall)
-	hashOK := req.Hash == disc.Hash || ask == nil && req.Hash == cur.disclosure(locale, true).Hash
+	hashOK := req.Hash == disc.Hash || ask == nil && cur.callable() && req.Hash == cur.disclosure(locale, true).Hash
 	if req.WordingID != cur.wordingID || req.Locale != locale || req.Version != cur.version || !hashOK || req.Kind != string(cur.kind) {
 		return decision{reason: ReasonStaleDisclosure}, nil
 	}
@@ -394,7 +394,7 @@ func decideBlocking(st *state, w *writer, req AnswerRequest, now time.Time) (dec
 		locale, _ := NormalizeLocale(req.Locale)
 		_, has := st.cur.byLocale[locale]
 		mismatch = !has || req.WordingID != st.cur.wordingID || req.Locale != locale || req.Version != st.cur.version ||
-			req.Hash != st.cur.byLocale[locale] && req.Hash != st.cur.call[locale] || req.Kind != string(st.cur.kind)
+			req.Hash != st.cur.byLocale[locale] && (!st.cur.callable() || req.Hash != st.cur.call[locale]) || req.Kind != string(st.cur.kind)
 	}
 	annex := consentstore4meetingus.Annex{RequestID: req.RequestID, Choice: string(req.Choice), Mismatch: mismatch}
 	if st.cur != nil {

@@ -274,6 +274,9 @@ func (s *Service) view(ctx context.Context, tx dal.ReadTransaction, loc room4mee
 	locale, supported := cur.locale(asked)
 	occ := st.occurrence()
 	ask := st.reqs.open(occ, now)
+	if ask != nil && ask.Scope == ScopeCall && !cur.callable() {
+		ask = nil // no call prompt without the call's revision (A5)
+	}
 	v := View{Locales: cur.locales, Occurrence: &OccurrenceDTO{ID: occ.ID, Revision: occ.Revision, Start: occ.startString()}, Mine: mine(st, cur, ask != nil, now),
 		MineHeld: st.hold.held(st.series, loc.MeetingID), BasedOnSeq: basedOn(st), Recording: RecordingOff, CanRequest: st.rights.CanRequest, CanControlRecording: st.rights.CanControl}
 	if supported {
