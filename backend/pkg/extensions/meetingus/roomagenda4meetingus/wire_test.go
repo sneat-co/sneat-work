@@ -48,7 +48,8 @@ func TestWireGoldens(t *testing.T) {
 		NotModified         View `json:"notModified"`
 		NotFound            View `json:"notFound"`
 		ScheduleUnavailable View `json:"scheduleUnavailable"`
-	}{v, nm, reasonView(c.ReasonNotFound), reasonView(c.ReasonScheduleUnavailable)})
+		PlanUnavailable     View `json:"planUnavailable"`
+	}{v, nm, reasonView(c.ReasonNotFound), reasonView(c.ReasonScheduleUnavailable), reasonView(ReasonPlanUnavailable)})
 
 	applied := e.adjust("u1", KindExtend60)
 	stale := e.adjust("u1", KindSkip, func(r *AdjustRequest) { r.BasedOnSlot.Attempt++ })
@@ -62,8 +63,10 @@ func TestWireGoldens(t *testing.T) {
 		Stale    AdjustWire `json:"stale"`
 		Refused  AdjustWire `json:"refused"`
 		Cooldown AdjustWire `json:"cooldown"`
-	}{applied.Wire(), stale.Wire(), refused.Wire(), cooldown.Wire()})
-	if applied.Outcome != OutcomeApplied || stale.Outcome != OutcomeStale || refused.Reason != "not_master" ||
+		PlanDown AdjustWire `json:"planUnavailable"`
+	}{applied.Wire(), stale.Wire(), refused.Wire(), cooldown.Wire(), AdjustResult{Outcome: OutcomeRefused, Reason: string(ReasonPlanUnavailable),
+		View: reasonView(ReasonPlanUnavailable)}.Wire()})
+	if applied.Outcome != OutcomeApplied || stale.Outcome != OutcomeStale || stale.StaleBecause != StaleSpeakerChanged || refused.Reason != "not_master" ||
 		cooldown.Reason != ReasonAdjustmentLimit || cooldown.Wire().RetryAfter == nil {
 		t.Fatal(applied, stale, refused, cooldown)
 	}

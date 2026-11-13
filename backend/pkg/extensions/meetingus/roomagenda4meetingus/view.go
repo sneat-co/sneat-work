@@ -53,15 +53,24 @@ type View struct {
 	// (always so after the start once anyone entered). false before the
 	// start (the live plan, still editable) and, after the start, while no
 	// pin exists: then nothing is allowed (README B1).
-	PlanPinned *bool            `json:"planPinned,omitempty"`
-	Timeline   *agenda.Timeline `json:"timeline,omitempty"`
-	Allowed    *Allowed         `json:"allowed,omitempty"`
+	PlanPinned *bool `json:"planPinned,omitempty"`
+	// PlanUnavailable: the product's plan source failed before a frozen pin;
+	// the timeline is the last pin's and nothing is allowed (R2-M1).
+	PlanUnavailable bool             `json:"planUnavailable,omitempty"`
+	Timeline        *agenda.Timeline `json:"timeline,omitempty"`
+	Allowed         *Allowed         `json:"allowed,omitempty"`
 	// ETag changes exactly when anything in the view other than the clock
 	// readings changes (see README "Version and ETag").
 	ETag string `json:"etag,omitempty"`
 }
 
-func reasonView(r c.Reason) View { return View{Reason: r, Class: r.Class()} }
+func reasonView(r c.Reason) View {
+	cl := r.Class()
+	if r == ReasonPlanUnavailable {
+		cl = c.ClassService
+	}
+	return View{Reason: r, Class: cl}
+}
 
 // notModified is the answer to a request whose etag is current.
 func notModified(v View) View { return View{NotModified: true, ServerNow: v.Timeline.ServerNow} }
@@ -70,18 +79,19 @@ func notModified(v View) View { return View{NotModified: true, ServerNow: v.Time
 type computed struct {
 	in  agenda.Input
 	res agenda.Result
-	// pinned: the plan is the epoch's pin; changed: the live plan differs.
-	pinned, changed bool
+	// pinned: the plan is the epoch's pin; changed: the live plan differs;
+	// unavailable: the plan source failed, the plan is the last pin (R2-M1).
+	pinned, changed, unavailable bool
 }
 
 // allowed derives the viewer's flags from the one result (no Compute).
 func (cp computed) allowed(viewer string) Allowed {
-	if !cp.pinned && !cp.in.Now.Before(cp.in.Start) {
-		return Allowed{} // after the start an unpinned plan offers nothing (B1)
+	if cp.unavailable || !cp.pinned && !cp.in.Now.Before(cp.in.Start) {
+		return Allowed{} // after the start an unpinned plan, or an unavailable one, offers nothing (B1, R2-M1)
 	}
 	res, adjs, now := cp.res, cp.in.Adjustments, cp.in.Now
 	ok := func(k agenda.AdjustmentKind, order []string) bool {
-		if reason, _ := budget(adjs, viewer, k, now); reason != "" {
+		if reason, _ := budget(adjs, res, viewer, k, now); reason != "" {
 			return false
 		}
 		return res.Check(k, viewer, order) == ""
@@ -107,21 +117,23 @@ func (cp computed) view(viewer string) View {
 	tl := cp.timeline()
 	al := cp.allowed(viewer)
 	pinned := cp.pinned
-	return View{Viewer: &Viewer{ParticipantID: viewer}, PlanPinned: &pinned, Timeline: &tl, Allowed: &al, ETag: etag(viewer, pinned, tl, al)}
+	return View{Viewer: &Viewer{ParticipantID: viewer}, PlanPinned: &pinned, PlanUnavailable: cp.unavailable, Timeline: &tl, Allowed: &al,
+		ETag: etag(viewer, pinned, cp.unavailable, tl, al)}
 }
 
 // etag hashes the view without the fields that only tick with the clock
 // (serverNow, effectiveNow and the elapsed/remaining counters), so equal
 // etags mean equal views apart from those readings.
-func etag(viewer string, pinned bool, tl agenda.Timeline, al Allowed) string {
+func etag(viewer string, pinned, unavailable bool, tl agenda.Timeline, al Allowed) string {
 	tl.ServerNow, tl.EffectiveNow = "", ""
 	tl.SlotElapsedMs, tl.SlotRemainingMs, tl.MeetingElapsedMs, tl.MeetingRemainingMs = 0, 0, 0, 0
 	b, _ := json.Marshal(struct { // only plain, always-encodable fields
 		V string          `json:"v"`
 		P bool            `json:"p"`
+		U bool            `json:"u"`
 		T agenda.Timeline `json:"t"`
 		A Allowed         `json:"a"`
-	}{viewer, pinned, tl, al})
+	}{viewer, pinned, unavailable, tl, al})
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:16])
 }

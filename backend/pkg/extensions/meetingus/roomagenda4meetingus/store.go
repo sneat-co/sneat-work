@@ -16,51 +16,97 @@ const (
 	// an entry: well under the 1 MiB document limit). A full log refuses
 	// further adjustments with adjustment_limit; the timeline keeps working.
 	MaxAdjustments = 256
-	// ReservedAdjustments of the log are kept for votes, done and early-end
-	// proposals: no other kind may fill the log beyond MaxAdjustments -
-	// ReservedAdjustments (PR 79 M1).
+	// ReservedAdjustments of the log are kept for done and early-end
+	// approvals ONLY: no other kind may fill the log beyond MaxAdjustments -
+	// ReservedAdjustments (PR 79 R2-M2).
 	ReservedAdjustments = 32
-	// PersonalAdjustments is how many adjustments one person may store per
-	// epoch (votes excepted: a capped person can still vote, so their limit
-	// never blocks an early end the others want) (PR 79 M1).
+	// PersonalAdjustments is how many adjustments other than votes and done
+	// one person may store per epoch (M1). Votes and done never count.
 	PersonalAdjustments = 40
+	// PersonalVotes is how many votes (approve or decline) one person may
+	// store per epoch, on their own counter (R2-M2).
+	PersonalVotes = 20
+	// PersonalProposals is how many early-end proposals one person may make
+	// per epoch (R2-M2).
+	PersonalProposals = 3
+	// ProposalCooldown follows a person's declined, lapsed or moot proposal
+	// before they may propose again (R2-M2).
+	ProposalCooldown = 60 * time.Second
 	// MasterSetCooldown is how often one person may take the master seat.
 	MasterSetCooldown = 30 * time.Second
 )
 
-// reserved kinds may use the reserved part of the log.
-func reserved(k agenda.AdjustmentKind) bool {
-	return k == agenda.AdjEndEarlyApprove || k == agenda.AdjEndEarlyDecline || k == agenda.AdjDone || k == agenda.AdjEndEarlyRequest
-}
+// Done by the current speaker is ALWAYS accepted, even with the log full
+// (R2-M2): it bypasses every budget and may take the log past
+// MaxAdjustments. It stays bounded without a counter: the core applies a
+// done only by the owner of the current turn, once per turn attempt (the
+// turn ends), and a turn has at most two attempts, so at most 2 * maxRoster
+// = 512 dones are ever stored (about 150 KB, far inside the 1 MiB limit).
 
 func vote(k agenda.AdjustmentKind) bool {
 	return k == agenda.AdjEndEarlyApprove || k == agenda.AdjEndEarlyDecline
 }
 
 // budget is the room's refusal of kind by "by" at now given the stored
-// adjustments: adjustment_limit, with the wait for a master_set cooldown.
-// One person's limit refuses only that person.
-func budget(adjs []agenda.Adjustment, by string, kind agenda.AdjustmentKind, now time.Time) (string, time.Duration) {
-	mine := 0
+// adjustments and the result they compute to: adjustment_limit, with the
+// wait for a cooldown. One person's limit refuses only that person.
+func budget(adjs []agenda.Adjustment, res agenda.Result, by string, kind agenda.AdjustmentKind, now time.Time) (string, time.Duration) {
+	if kind == agenda.AdjDone {
+		return "", 0
+	}
+	var actions, votes, proposals int
 	var lastSet time.Time
 	for _, a := range adjs {
 		if a.By != by {
 			continue
 		}
-		mine++
+		switch {
+		case vote(a.Kind):
+			votes++
+		case a.Kind != agenda.AdjDone:
+			actions++
+		}
+		if a.Kind == agenda.AdjEndEarlyRequest {
+			proposals++
+		}
 		if a.Kind == agenda.AdjMasterSet && a.At.After(lastSet) {
 			lastSet = a.At
 		}
 	}
+	reserved := kind == agenda.AdjEndEarlyApprove
 	switch {
 	case len(adjs) >= MaxAdjustments,
-		!reserved(kind) && len(adjs) >= MaxAdjustments-ReservedAdjustments,
-		!vote(kind) && mine >= PersonalAdjustments:
+		!reserved && len(adjs) >= MaxAdjustments-ReservedAdjustments,
+		vote(kind) && votes >= PersonalVotes,
+		!vote(kind) && actions >= PersonalAdjustments,
+		kind == agenda.AdjEndEarlyRequest && proposals >= PersonalProposals:
 		return ReasonAdjustmentLimit, 0
 	case kind == agenda.AdjMasterSet && !lastSet.IsZero() && now.Sub(lastSet) < MasterSetCooldown:
 		return ReasonAdjustmentLimit, MasterSetCooldown - now.Sub(lastSet)
+	case kind == agenda.AdjEndEarlyRequest:
+		if until := proposalCooldown(res, by); now.Before(until) {
+			return ReasonAdjustmentLimit, until.Sub(now)
+		}
 	}
 	return "", 0
+}
+
+// proposalCooldown is when by may propose again after their last proposal
+// ended without an early end (declined at DeclinedAt; lapsed or moot by
+// LapsesAt): 60 s later. Zero when none.
+func proposalCooldown(res agenda.Result, by string) time.Time {
+	var until time.Time
+	for _, e := range res.EarlyEnds {
+		if e.RequestedBy != by || e.Outcome == agenda.EarlyEndPending || e.Outcome == agenda.EarlyEndApproved {
+			continue
+		}
+		end := e.LapsesAt
+		if e.Outcome == agenda.EarlyEndDeclined {
+			end = e.DeclinedAt
+		}
+		until = end.Add(ProposalCooldown)
+	}
+	return until
 }
 
 // LogKey is .../rooms/{product~meetingID}/epochs/{e}/agendaAdjustments/log:

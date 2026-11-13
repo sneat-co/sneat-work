@@ -224,33 +224,6 @@ func TestOneMemberCannotExhaustTheLog(t *testing.T) {
 	}
 }
 
-// M1: the last ReservedAdjustments entries are for votes, done and
-// proposals only.
-func TestReservedLogEntries(t *testing.T) {
-	e := started(t)
-	l := e.logRecord()
-	for len(l.Entries) < MaxAdjustments-ReservedAdjustments {
-		l.Seq++
-		l.Entries = append(l.Entries, LogEntry{Seq: l.Seq, Kind: agenda.AdjMasterSet, At: tStart, By: fmt.Sprintf("c-filler-%03d", l.Seq),
-			UserID: "filler", RequestID: fmt.Sprintf("filler-request-%04d", l.Seq)})
-	}
-	e.put(LogKey(loc, 1), &l)
-	refusedWith(t, e.adjust("u1", KindPause), ReasonAdjustmentLimit)
-	if v := fresh(e, "u1"); v.Allowed.Pause || !v.Allowed.EarlyEndPropose {
-		t.Fatalf("%+v", *v.Allowed)
-	}
-	e.applied("u2", KindEarlyEndPropose)
-	e.applied("u3", KindEarlyEndVote, func(r *AdjustRequest) { r.Vote = VoteDecline })
-	l = e.logRecord()
-	for len(l.Entries) < MaxAdjustments {
-		l.Seq++
-		l.Entries = append(l.Entries, LogEntry{Seq: l.Seq, Kind: agenda.AdjDone, At: tStart.Add(61 * time.Second), By: "c-filler",
-			UserID: "filler", RequestID: fmt.Sprintf("filler-request-%04d", l.Seq)})
-	}
-	e.put(LogKey(loc, 1), &l)
-	refusedWith(t, e.adjust("u1", KindEarlyEndPropose), ReasonAdjustmentLimit)
-}
-
 // P2 (m3): an early end in the last seconds.
 func TestEarlyEndInTheLastSeconds(t *testing.T) {
 	end := 20 * time.Minute
@@ -362,7 +335,8 @@ func TestOneComputePerSnapshot(t *testing.T) {
 }
 
 // m6: the snapshot load reads the gate once; the adjustment transaction
-// reads no connection facts (it validates against the snapshot's).
+// reads only the actor's own connection facts (R2-m2; the rest are the
+// snapshot's).
 func TestTransactionFootprint(t *testing.T) {
 	e := started(t)
 	var gateReads atomic.Int32
@@ -378,15 +352,26 @@ func TestTransactionFootprint(t *testing.T) {
 		t.Fatalf("the load read the gate %d times", gateReads.Load())
 	}
 	v := e.view("u1") // warm snapshot
+	own := map[string]bool{}
+	for _, pe := range e.gate().Participants {
+		if pe.ContactID == "c-u1" {
+			own[room4meetingus.ConnectionsKey(loc, 1, pe.Alias).String()] = true
+		}
+	}
+	var ownReads atomic.Int32
 	e.db.setFault(func(op, key string) error {
+		if op == "read" && own[key] {
+			ownReads.Add(1) // R2-m2: the actor's own connections only
+			return nil
+		}
 		if op == "read" && (strings.Contains(key, "/connections/") || strings.HasPrefix(key, "query")) {
-			return errors.New("the adjustment transaction must not read connection facts")
+			return errors.New("the adjustment transaction must not read others' connection facts")
 		}
 		return nil
 	})
 	res, err := e.ag.Adjust(e.ctx, AdjustRequest{UserID: "u1", Location: loc, RequestID: "footprint-request", Kind: KindExtend60, BasedOnSlot: slotRef(v)})
-	if err != nil || res.Outcome != OutcomeApplied {
-		t.Fatal(res, err)
+	if err != nil || res.Outcome != OutcomeApplied || ownReads.Load() == 0 {
+		t.Fatal(res, err, ownReads.Load())
 	}
 }
 

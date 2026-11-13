@@ -165,7 +165,7 @@
    "early_end_propose": true,
    "early_end_vote": false
   },
-  "etag": "bf2dd37715c78ea28d58b08e90f0245f"
+  "etag": "15c498b89dfd7860b68367730dd9ef9f"
  },
  "notModified": {
   "notModified": true,
@@ -177,6 +177,10 @@
  },
  "scheduleUnavailable": {
   "reason": "schedule_unavailable",
+  "class": "service"
+ },
+ "planUnavailable": {
+  "reason": "plan_unavailable",
   "class": "service"
  }
 }

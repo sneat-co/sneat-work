@@ -167,11 +167,12 @@
     "early_end_propose": true,
     "early_end_vote": false
    },
-   "etag": "55557d1e23e3d69543f9868190c3173d"
+   "etag": "576305540f6a0ee524f9535d58983f0a"
   }
  },
  "stale": {
   "outcome": "stale",
+  "staleBecause": "speaker_changed",
   "view": {
    "viewer": {
     "participantId": "c-u1"
@@ -338,7 +339,7 @@
     "early_end_propose": true,
     "early_end_vote": false
    },
-   "etag": "55557d1e23e3d69543f9868190c3173d"
+   "etag": "576305540f6a0ee524f9535d58983f0a"
   }
  },
  "refused": {
@@ -510,7 +511,7 @@
     "early_end_propose": true,
     "early_end_vote": false
    },
-   "etag": "a2658f2c0322d9bc69fd8615afc520ba"
+   "etag": "347871665d39d8ef1650c6d659c6f9f1"
   }
  },
  "cooldown": {
@@ -683,7 +684,15 @@
     "early_end_propose": true,
     "early_end_vote": false
    },
-   "etag": "4eba371d85ad3bd306170ebe8e36b7de"
+   "etag": "62565d567127a218c29b656916bf1c45"
+  }
+ },
+ "planUnavailable": {
+  "outcome": "refused",
+  "reason": "plan_unavailable",
+  "view": {
+   "reason": "plan_unavailable",
+   "class": "service"
   }
  }
 }

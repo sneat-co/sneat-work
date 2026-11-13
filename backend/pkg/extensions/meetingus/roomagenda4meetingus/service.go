@@ -67,6 +67,11 @@ type Request struct {
 // the pinned one (B1): the difference is ignored, the session is flagged.
 const ReviewPlanChanged = "plan_changed"
 
+// ReasonPlanUnavailable: the product's plan source failed and no pin is
+// frozen (R2-M1). With a pin the view is the last pin's timeline with
+// planUnavailable and no adjustments; without one there is no timeline.
+const ReasonPlanUnavailable c.Reason = "plan_unavailable"
+
 // snapshot is one consistent read of a room's agenda state at one instant:
 // one Compute, from which every viewer's view is derived (m5).
 type snapshot struct {
@@ -96,13 +101,15 @@ func (s *snapshot) view(viewer string) View {
 type state struct {
 	plan c.AgendaPlan
 	// pinned: plan is the epoch's frozen pin; changed: the live plan's hash
-	// differs from it; bad: the pin cannot be decoded (fail closed).
-	pinned, changed, bad bool
-	epoch                int
-	gate                 *room4meetingus.GateRecord
-	gateRec              record.Record
-	log                  LogRecord
-	conns                map[string][]agenda.Interval
+	// differs from it; bad: the pin cannot be decoded (fail closed);
+	// unavailable: the live plan source failed before a frozen pin, so plan
+	// is the last pin (noPlan: there is none) (R2-M1).
+	pinned, changed, bad, unavailable, noPlan bool
+	epoch                                     int
+	gate                                      *room4meetingus.GateRecord
+	gateRec                                   record.Record
+	log                                       LogRecord
+	conns                                     map[string][]agenda.Interval
 }
 
 func (s *Service) livePlan(ctx context.Context, tx dal.ReadTransaction, b room4meetingus.ProductBinding, loc room4meetingus.Location) (c.AgendaPlan, error) {
@@ -127,28 +134,50 @@ func readEpoch(ctx context.Context, tx dal.ReadTransaction, loc room4meetingus.L
 	return nil
 }
 
-// resolvePlan sets the plan the agenda uses at now (B1): the epoch's pin
-// once it is frozen (from the start), else the live plan. compare reads the
-// live plan too, to flag plan_changed (the read path; the adjustment
-// transaction does not read the live plan once pinned, m6).
+// resolvePlan sets the plan the adjustment transaction uses at now (B1):
+// the epoch's pin once it is frozen (from the start), else the live plan,
+// whose failure aborts the transaction.
 func (s *Service) resolvePlan(ctx context.Context, tx dal.ReadTransaction, b room4meetingus.ProductBinding, loc room4meetingus.Location,
-	st *state, now time.Time, compare bool) error {
-	if st.gate == nil || !st.gate.AgendaPlan.Frozen(st.gate.StartsAt, now) {
-		p, err := s.livePlan(ctx, tx, b, loc)
-		st.plan = p
-		return err
+	st *state, now time.Time) error {
+	if st.gate != nil && st.gate.AgendaPlan.Frozen(st.gate.StartsAt, now) {
+		st.pinned = true
+		st.usePin()
+		return nil
 	}
-	pin := st.gate.AgendaPlan
-	p, err := pin.Plan()
-	st.plan, st.pinned, st.bad = p, true, err != nil
-	if compare {
-		live, err := s.livePlan(ctx, tx, b, loc)
-		if err != nil {
-			return err
-		}
-		st.changed = room4meetingus.PlanHash(live) != pin.Hash
+	var err error
+	st.plan, err = s.livePlan(ctx, tx, b, loc)
+	return err
+}
+
+// snapshotPlan is resolvePlan for the read-only snapshot, which also
+// compares the live plan with a frozen pin (plan_changed) and never fails on
+// the plan source (R2-M1): with a frozen pin the comparison is skipped;
+// before one the last pin (if any) is used and the state is unavailable.
+func (s *Service) snapshotPlan(ctx context.Context, tx dal.ReadTransaction, b room4meetingus.ProductBinding, loc room4meetingus.Location,
+	st *state, now time.Time) {
+	live, err := s.livePlan(ctx, tx, b, loc)
+	if err != nil {
+		logus.Errorf(ctx, "roomagenda4meetingus: live agenda plan unavailable: %v", err)
 	}
-	return nil
+	switch {
+	case st.gate != nil && st.gate.AgendaPlan.Frozen(st.gate.StartsAt, now):
+		st.pinned = true
+		st.usePin()
+		st.changed = err == nil && room4meetingus.PlanHash(live) != st.gate.AgendaPlan.Hash
+	case err == nil:
+		st.plan = live
+	case st.gate == nil || st.gate.AgendaPlan == nil:
+		st.unavailable, st.noPlan = true, true
+	default:
+		st.unavailable = true
+		st.usePin()
+	}
+}
+
+// usePin decodes the gate's pin into plan (bad when it cannot be decoded).
+func (st *state) usePin() {
+	p, err := st.gate.AgendaPlan.Plan()
+	st.plan, st.bad = p, err != nil
 }
 
 // read reads the room's agenda state through tx at now for a snapshot: the
@@ -167,9 +196,7 @@ func (s *Service) read(ctx context.Context, tx dal.ReadTransaction, b room4meeti
 			return state{}, err
 		}
 	}
-	if err := s.resolvePlan(ctx, tx, b, loc, &st, now, true); err != nil {
-		return state{}, err
-	}
+	s.snapshotPlan(ctx, tx, b, loc, &st, now)
 	if st.gate == nil {
 		return st, nil // nobody has entered yet: no evidence, no adjustments
 	}
@@ -188,7 +215,7 @@ func (st state) compute(loc room4meetingus.Location, now time.Time, extra ...age
 	}
 	in := buildInput(st.plan, st.conns, append(st.log.adjustments(), extra...), Grace, now)
 	res, err := compute(in)
-	return computed{in: in, res: res, pinned: st.pinned, changed: st.changed}, err == nil
+	return computed{in: in, res: res, pinned: st.pinned, changed: st.changed, unavailable: st.unavailable}, err == nil
 }
 
 func (s *Service) binding(loc room4meetingus.Location) (room4meetingus.ProductBinding, bool) {
@@ -267,6 +294,10 @@ func (s *Service) load(ctx context.Context, b room4meetingus.ProductBinding, loc
 		return nil, err
 	}
 	snap := &snapshot{at: at, views: map[string]View{}, epoch: st.epoch, conns: st.conns}
+	if st.noPlan {
+		snap.reason = ReasonPlanUnavailable
+		return snap, nil
+	}
 	var valid bool
 	if snap.cp, valid = st.compute(loc, at); !valid {
 		logus.Errorf(ctx, "roomagenda4meetingus: invalid agenda plan for %s/%s/%s", loc.Product, loc.SpaceID, loc.MeetingID)

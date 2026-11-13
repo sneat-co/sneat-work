@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math"
 	"slices"
 	"time"
@@ -16,6 +17,7 @@ import (
 
 	agenda "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/agenda4meetingus"
 	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
+	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/feed4meetingus"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/room4meetingus"
 )
 
@@ -69,7 +71,9 @@ type AdjustRequest struct {
 	// touches, so unrelated evidence never makes an action stale):
 	//   - BasedOnSlot (required for extend_60, done and skip, absent
 	//     otherwise): the current slot's id and attempt;
-	//   - BasedOnVersion (reorder and early_end_propose): the timelineVersion;
+	//   - BasedOnVersion (reorder only): the timelineVersion;
+	//   - early_end_propose: no open proposal and the structured part
+	//     running (R2-m3; a disconnected proposer is the core's refusal);
 	//   - RequestedAt (required for early_end_vote, absent otherwise): the
 	//     requestedAt of the open early-end request;
 	//   - pause / resume: the paused flag the kind implies (pause on a paused
@@ -104,9 +108,21 @@ const (
 	ReasonRetry = "retry"
 )
 
+// Why a stale adjustment is stale (R2-m3): what changed since the view the
+// client acted on.
+const (
+	StaleSpeakerChanged  = "speaker_changed"
+	StaleMasterChanged   = "master_changed"
+	StalePausedChanged   = "paused_changed"
+	StaleProposalChanged = "proposal_changed"
+	StaleTimelineChanged = "timeline_changed"
+)
+
 // AdjustResult is the outcome and the viewer's fresh view (none for not_found).
 type AdjustResult struct {
 	Outcome Outcome
+	// StaleBecause is set for OutcomeStale.
+	StaleBecause string
 	// Reason: not_found, an agenda core Error code (not_master,
 	// already_extended, ...), adjustment_limit, retry or
 	// schedule_unavailable; "" when applied or stale.
@@ -117,8 +133,9 @@ type AdjustResult struct {
 
 // AdjustWire is the room_agenda_adjust response body (README wire table).
 type AdjustWire struct {
-	Outcome Outcome `json:"outcome"`
-	Reason  string  `json:"reason,omitempty"`
+	Outcome      Outcome `json:"outcome"`
+	StaleBecause string  `json:"staleBecause,omitempty"`
+	Reason       string  `json:"reason,omitempty"`
 	// RetryAfter is whole seconds (at least 1) whenever the server asks the
 	// client to wait (retry, the master_set cooldown); also the Retry-After
 	// header.
@@ -128,7 +145,7 @@ type AdjustWire struct {
 
 // Wire is the response body of the result.
 func (r AdjustResult) Wire() AdjustWire {
-	w := AdjustWire{Outcome: r.Outcome, Reason: r.Reason, View: r.View}
+	w := AdjustWire{Outcome: r.Outcome, StaleBecause: r.StaleBecause, Reason: r.Reason, View: r.View}
 	if r.RetryAfter > 0 {
 		secs := max(int64(math.Ceil(r.RetryAfter.Seconds())), 1)
 		w.RetryAfter = &secs
@@ -257,6 +274,13 @@ func (s *Service) adjust(ctx context.Context, tx dal.ReadwriteTransaction, b roo
 	if !ok {
 		return AdjustResult{Outcome: OutcomeRefused, Reason: string(c.ReasonNotFound), View: reasonView(c.ReasonNotFound)}, false, nil
 	}
+	if snap.reason == ReasonPlanUnavailable || snap.cp.unavailable { // R2-M1: nothing is adjustable
+		v := reasonView(ReasonPlanUnavailable)
+		if snap.reason == "" {
+			v = snap.view(m.ContactID)
+		}
+		return AdjustResult{Outcome: OutcomeRefused, Reason: string(ReasonPlanUnavailable), View: v}, false, nil
+	}
 	if snap.epoch < 1 { // nobody had entered the room at the snapshot: nobody is connected
 		if snap.reason != "" {
 			return scheduleUnavailable(), false, nil
@@ -264,11 +288,21 @@ func (s *Service) adjust(ctx context.Context, tx dal.ReadwriteTransaction, b roo
 		return AdjustResult{Outcome: OutcomeRefused, Reason: string(agenda.ErrNotConnected), View: snap.view(m.ContactID)}, false, nil
 	}
 	at := stamp(s.room.Now()) // the adjustment's server instant
-	st := state{epoch: snap.epoch, conns: snap.conns}
+	st := state{epoch: snap.epoch, conns: maps.Clone(snap.conns)}
 	if err := readEpoch(ctx, tx, loc, &st); err != nil {
 		return AdjustResult{}, false, err
 	}
-	if err := s.resolvePlan(ctx, tx, b, loc, &st, at, false); err != nil {
+	// R2-m2: the actor's own connection is read fresh, so an actor who has
+	// just left is refused at commit (never applied, then dropped).
+	mine, err := feed4meetingus.ContactIntervals(ctx, tx, loc, st.epoch, *st.gate, m.ContactID)
+	if err != nil {
+		return AdjustResult{}, false, err
+	}
+	delete(st.conns, m.ContactID)
+	if len(mine) > 0 {
+		st.conns[m.ContactID] = mine
+	}
+	if err := s.resolvePlan(ctx, tx, b, loc, &st, at); err != nil {
 		return AdjustResult{}, false, err
 	}
 	if s.afterReads != nil {
@@ -290,14 +324,14 @@ func (s *Service) adjust(ctx context.Context, tx dal.ReadwriteTransaction, b roo
 		}
 		return AdjustResult{Outcome: OutcomeApplied, View: base.view(m.ContactID)}, false, nil
 	}
-	if reason, wait := budget(base.in.Adjustments, m.ContactID, req.core(), at); reason != "" {
+	if reason, wait := budget(base.in.Adjustments, base.res, m.ContactID, req.core(), at); reason != "" {
 		return refuse(reason, wait), false, nil
 	}
 	if last := st.log.lastAt(); last.After(at) {
 		return refuse(ReasonRetry, last.Sub(at)), false, nil
 	}
-	if stale(req, base.res, m.ContactID) {
-		return AdjustResult{Outcome: OutcomeStale, View: base.view(m.ContactID)}, false, nil
+	if why := stale(req, base.res, m.ContactID); why != "" {
+		return AdjustResult{Outcome: OutcomeStale, StaleBecause: why, View: base.view(m.ContactID)}, false, nil
 	}
 	entry := LogEntry{Seq: st.log.Seq + 1, Kind: req.core(), At: at, By: m.ContactID, UserID: req.UserID, RequestID: req.RequestID,
 		Order: req.Order, Digest: req.digest()}
@@ -328,33 +362,48 @@ func (s *Service) adjust(ctx context.Context, tx dal.ReadwriteTransaction, b roo
 	return AdjustResult{Outcome: OutcomeApplied, View: after.view(m.ContactID)}, true, nil
 }
 
-// stale reports an adjustment made on an outdated view of what it touches
-// (m1): the current slot attempt, the paused flag, the master seat, the
-// version (reorder, propose) or the open early-end request (a vote with no
-// open request is the core's refusal).
-func stale(req AdjustRequest, base agenda.Result, viewer string) bool {
+// stale reports why an adjustment was made on an outdated view of what it
+// touches ("": it is not) (m1, R2-m3): the current slot attempt, the paused
+// flag, the master seat, the open early-end request, or the structured part
+// running (propose) and the version (reorder only).
+func stale(req AdjustRequest, base agenda.Result, viewer string) string {
+	pending := func() (agenda.EarlyEndRecord, bool) {
+		for _, e := range base.EarlyEnds {
+			if e.Outcome == agenda.EarlyEndPending {
+				return e, true
+			}
+		}
+		return agenda.EarlyEndRecord{}, false
+	}
+	is := func(stale bool, why string) string {
+		if stale {
+			return why
+		}
+		return ""
+	}
 	switch req.Kind {
 	case KindExtend60, KindDone, KindSkip:
 		if base.CurrentIndex < 0 {
-			return true
+			return StaleSpeakerChanged
 		}
 		cur := base.Slots[base.CurrentIndex]
-		return cur.ID != req.BasedOnSlot.ID || cur.Attempt != req.BasedOnSlot.Attempt
+		return is(cur.ID != req.BasedOnSlot.ID || cur.Attempt != req.BasedOnSlot.Attempt, StaleSpeakerChanged)
 	case KindPause:
-		return base.Paused
+		return is(base.Paused, StalePausedChanged)
 	case KindResume:
-		return !base.Paused
+		return is(!base.Paused, StalePausedChanged)
 	case KindMasterSet:
-		return base.Master != ""
+		return is(base.Master != "", StaleMasterChanged)
 	case KindMasterRelease:
-		return base.Master != viewer
+		return is(base.Master != viewer, StaleMasterChanged)
 	case KindEarlyEndVote:
-		for _, e := range base.EarlyEnds {
-			if e.Outcome == agenda.EarlyEndPending {
-				return !e.RequestedAt.Equal(req.RequestedAt)
-			}
+		e, open := pending()
+		return is(open && !e.RequestedAt.Equal(req.RequestedAt), StaleProposalChanged)
+	case KindEarlyEndPropose:
+		if _, open := pending(); open {
+			return StaleProposalChanged
 		}
-		return false
+		return is(base.Phase != agenda.PhaseStructured && base.Phase != agenda.PhaseWaiting, StaleTimelineChanged)
 	}
-	return req.BasedOnVersion != base.Version // reorder, early_end_propose
+	return is(req.BasedOnVersion != base.Version, StaleTimelineChanged) // reorder
 }

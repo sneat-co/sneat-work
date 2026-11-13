@@ -100,12 +100,15 @@ pending founder confirmation.
      `master_release`, `reorder` (with `order`), `early_end_propose`, and
      `early_end_vote` with `vote` = `approve` or `decline`.
    - The request is validated against the agenda snapshot's connection facts
-     (at most `CacheTTL` old; decision 15). Then one read-write transaction
-     runs these steps, in order:
+     (at most `CacheTTL` old; decision 15), except the actor's own, which the
+     transaction reads fresh (decision 16). A snapshot whose plan source
+     failed refuses `plan_unavailable` (decision 16). Then one read-write
+     transaction runs these steps, in order:
      1. Authority is checked.
-     2. The epoch's gate (the pinned plan) and the log are read; the live
-        plan is read only while no pin is frozen. All reads happen before the
-        write.
+     2. The epoch's gate (the pinned plan), the log and the actor's own
+        connections documents are read; the live plan is read only while no
+        pin is frozen (its failure there is `service_unavailable`). All reads
+        happen before the write.
      3. `Compute` at the stamp (invalid plan: `schedule_unavailable`).
      4. A replay is checked.
      5. The budget is checked (decision 11).
@@ -127,17 +130,18 @@ pending founder confirmation.
    - **Grace (finding m4):** if the stamp is older than now − Grace when the
      write is about to happen (a slow transaction), the request is refused
      `retry`.
-   - **Stale (PR 79 m1): scoped to what the kind touches.** Unrelated
+   - **Stale (PR 79 m1, R2-m3): scoped to what the kind touches.** Unrelated
      evidence (a mentor leaving, a slot boundary of no concern) never makes
-     an action stale:
+     an action stale. A stale answer carries `staleBecause`:
 
-     | kind | stale when |
-     |---|---|
-     | `extend_60`, `done`, `skip` | the current slot's `{id, attempt}` differs from `basedOnSlot` (or there is no current slot) |
-     | `pause` / `resume` | the agenda is already paused / is not paused |
-     | `master_set` / `master_release` | the seat is taken / is not the viewer's |
-     | `reorder`, `early_end_propose` | `basedOnVersion` differs from `timelineVersion` |
-     | `early_end_vote` | the open request's `requestedAt` differs (no open request: the core's refusal) |
+     | kind | stale when | `staleBecause` |
+     |---|---|---|
+     | `extend_60`, `done`, `skip` | the current slot's `{id, attempt}` differs from `basedOnSlot` (or there is no current slot) | `speaker_changed` |
+     | `pause` / `resume` | the agenda is already paused / is not paused | `paused_changed` |
+     | `master_set` / `master_release` | the seat is taken / is not the viewer's | `master_changed` |
+     | `early_end_propose` | a proposal is open / the structured part is not running (a disconnected proposer is the core's `not_connected`) | `proposal_changed` / `timeline_changed` |
+     | `early_end_vote` | the open request's `requestedAt` differs (no open request: the core's refusal) | `proposal_changed` |
+     | `reorder` | `basedOnVersion` differs from `timelineVersion` | `timeline_changed` |
 
      A stale request gets `stale` with the fresh view and resubmits on it if
      the intent still holds.
@@ -165,7 +169,8 @@ pending founder confirmation.
      requestID, order, digest). It is append-only and written with one
      whole-document `Set` per transaction, so no field paths conflict.
    - The log is bounded at `MaxAdjustments` = 256 entries, about 80 KB. A
-     full log refuses `adjustment_limit`, and the timeline keeps working.
+     full log refuses `adjustment_limit`, and the timeline keeps working;
+     only `done` by the current speaker may go past it (decision 16).
    - The pinned plan is a field of the epoch's gate (`room4meetingus`
      README, "The agenda plan is pinned on the epoch").
 8. **Evidence is the current epoch only.** A room rollover (a new epoch)
@@ -181,9 +186,10 @@ pending founder confirmation.
 10. **B1: the plan is pinned.** A product edit of the plan mid-session used
     to rewrite the past (final slots changed, `timelineVersion` decreased,
     a lapsed early end became approved after a `Voters` edit).
-    - The entry transaction stores a snapshot of the plan (exact JSON and
-      SHA-256) on the epoch's gate whenever an entry commits before
-      `StartsAt` (latest wins); from `StartsAt` the pin is frozen.
+    - Each entry reads the plan before its transaction and stores it (exact
+      JSON and SHA-256) on the epoch's gate when it commits before
+      `StartsAt` (latest read wins); from `StartsAt` the pin is frozen. A
+      failing plan source never blocks entry (decision 16).
     - If no pin exists at or after the start, the first entry or the first
       **applied** adjustment pins the live plan (a refused one writes
       nothing).
@@ -199,12 +205,12 @@ pending founder confirmation.
     `master_release` could fill the 256-entry log and freeze every control,
     the early-end vote included, for everyone.
     - A person (contact id) may store at most `PersonalAdjustments` = 40
-      adjustments per epoch. Votes are exempt, so a capped person can still
-      vote and their limit never blocks an early end the others want.
+      adjustments per epoch, votes and `done` not counted (refined by
+      decision 16).
     - `master_set` by the same person at most once per `MasterSetCooldown` =
       30 s: refused `adjustment_limit` with `retryAfter` (and `Retry-After`).
-    - The last `ReservedAdjustments` = 32 entries of the log are for votes,
-      `done` and `early_end_propose` only.
+    - The last `ReservedAdjustments` = 32 entries of the log are reserved
+      (for `done` and approvals only since decision 16).
     - Master changes are refused (`structured_ended`, in the core) once the
       structured part has ended.
     - `adjustment_limit` for one person never refuses another person.
@@ -223,12 +229,55 @@ pending founder confirmation.
 14. **m5:** one `Compute` per snapshot (decision 4).
 15. **m6: the transaction footprint.** The snapshot load reads the gate once
     (`FactsOf`). The adjustment transaction reads only the authority
-    decision, the epoch's gate (pinned plan) and the log; it validates
-    against the connection facts of the at most 1 s old snapshot. Trade-off:
-    the transaction never contends with webhook or entry writes, but
-    evidence received in the last `CacheTTL` before the stamp is not seen.
-    A later `Compute` that sees it may reject the adjustment (shown in
-    `rejected[]`); the window is at most 1 s, far inside Grace.
+    decision, the epoch's gate (pinned plan), the log and (since R2-m2) the
+    actor's own connections documents; it validates everyone else against
+    the connection facts of the at most 1 s old snapshot. Trade-off: the
+    transaction contends only with the actor's own webhooks, but other
+    members' evidence received in the last `CacheTTL` before the stamp is
+    not seen. A later `Compute` that sees it may reject the adjustment
+    (shown in `rejected[]`); the window is at most 1 s, far inside Grace.
+
+## PR 79 round 2 rulings (2026-11-13, pending founder confirmation)
+
+16. - **R2-M1: a failing plan source never blocks entry** (room4meetingus
+      README). The agenda snapshot never fails on the plan source either:
+      - with a frozen pin the live plan is only needed for `plan_changed`;
+        its failure is logged and the comparison skipped;
+      - before a frozen pin with a pin: the view is the pin's timeline with
+        `planUnavailable: true` and `allowed` all false; an adjustment is
+        refused `plan_unavailable` (with that view);
+      - with no pin at all: `reason: plan_unavailable`, `class: service`, no
+        timeline; an adjustment is refused `plan_unavailable`.
+      Fail-closed choice where the ruling is silent: a live-plan failure
+      INSIDE the adjustment transaction (the snapshot was fine less than
+      1 s earlier) is `service_unavailable`, never an adjustment computed on
+      a stale plan. A non-member still gets `not_found` first.
+    - **R2-M2: budgets by kind.**
+      - Votes (approve and decline) have their own counter, `PersonalVotes`
+        = 20 per person per epoch, and never count against other actions.
+      - `early_end_propose`: at most `PersonalProposals` = 3 per person per
+        epoch, and `ProposalCooldown` = 60 s after the person's last
+        proposal ended declined (from `declinedAt`), lapsed or moot (from
+        `lapsesAt`): refused `adjustment_limit` with `retryAfter`. At most
+        one proposal is open at a time (a second is `stale`
+        `proposal_changed`).
+      - The reserve (the last 32 entries) is for `done` and approvals only.
+      - `done` is never refused by a budget, even with the log full: it may
+        take the log past 256 entries. Chosen as the simplest safe design
+        (no second field): the core applies `done` only by the current
+        speaker and once per turn attempt, a turn has at most two attempts,
+        so at most 2 × 256 (`maxRoster`) dones exist, about 150 KB, inside
+        the 1 MiB document limit. Other `done` requests are refused by the
+        core and never stored (`TestFullLogStillTakesDone`).
+      - Every other action keeps `PersonalAdjustments` = 40.
+    - **R2-m2:** the transaction reads the actor's own connections
+      documents (`feed4meetingus.ContactIntervals`) and replaces the
+      actor's snapshot intervals with them, so an actor whose leave was
+      received after the snapshot is refused `not_connected` at commit
+      (`TestJustDisconnectedActorIsRefused`).
+    - **R2-m3:** `early_end_propose` is not version-checked
+      (`basedOnVersion` is ignored for it); `staleBecause` (table above) is
+      on every stale answer.
 
 ### Kept as is, for founder confirmation
 
@@ -243,8 +292,9 @@ pending founder confirmation.
 ## Wire format (M2: the final shape; the UI mirrors the goldens)
 
 Golden bodies: `testdata/agenda-view-wire.json` (a view, `notModified`,
-`not_found`, `schedule_unavailable`) and `testdata/agenda-adjust-wire.json`
-(applied, stale, refused, cooldown). Regenerate with
+`not_found`, `schedule_unavailable`, `plan_unavailable`) and
+`testdata/agenda-adjust-wire.json` (applied, stale, refused, cooldown,
+`plan_unavailable`). Regenerate with
 `UPDATE_GOLDEN=1 go test -run TestWireGoldens` after a deliberate change.
 Instants are RFC 3339 UTC with milliseconds; durations are integer
 milliseconds (`...Ms`); ids are contact ids.
@@ -262,9 +312,10 @@ milliseconds (`...Ms`); ids are contact ids.
 |---|---|---|
 | `notModified` | bool, only `true` | the held view is current; then only `serverNow` follows |
 | `serverNow` | instant | with `notModified` only (otherwise in `timeline`) |
-| `reason`, `class` | string | instead of a view: `not_found`/`policy` or `schedule_unavailable`/`service` |
+| `reason`, `class` | string | instead of a view: `not_found`/`policy`, `schedule_unavailable`/`service` or `plan_unavailable`/`service` (decision 16) |
 | `viewer.participantId` | contact id | the caller |
 | `planPinned` | bool | decision 10 |
+| `planUnavailable` | bool, only `true` | the plan source failed before a frozen pin: the timeline is the last pin's, nothing is allowed (decision 16) |
 | `timeline` | object | `agenda4meetingus` README "Timeline wire shape", including `scheduledEnd` (instant), `next` (`{slotId, ownerId}` of the next speaker, or `null`), `reviewReasons` (may include `plan_changed`), `rejected[]` (`{index, seq, kind, vote?, err}` with the request vocabulary), `earlyEnds[].outcome` (`pending`, `approved`, `lapsed`, `declined`, `moot`) |
 | `allowed` | object of bool | keys `extend_60`, `done`, `skip`, `pause`, `resume`, `master_set`, `master_release`, `reorder`, `early_end_propose`, `early_end_vote` |
 | `etag` | string | decision 5 |
@@ -277,7 +328,7 @@ milliseconds (`...Ms`); ids are contact ids.
 | `requestID` | string `[A-Za-z0-9_-]{16,64}` | idempotency key |
 | `kind` | string | one of the `allowed` keys |
 | `basedOnSlot` | `{id, attempt}` | required for `extend_60`, `done`, `skip`; absent otherwise |
-| `basedOnVersion` | integer | checked for `reorder`, `early_end_propose` |
+| `basedOnVersion` | integer | checked for `reorder` only (decision 16) |
 | `vote` | `approve` / `decline` | `early_end_vote` only |
 | `requestedAt` | instant | `early_end_vote` only: the voted request's `requestedAt` |
 | `order` | contact ids | `reorder` only: the pending turn owners in their new order |
@@ -287,8 +338,9 @@ milliseconds (`...Ms`); ids are contact ids.
 | field | type | notes |
 |---|---|---|
 | `outcome` | `applied` / `refused` / `stale` | |
-| `reason` | string, optional | refused: `not_found`, `schedule_unavailable`, `adjustment_limit`, `retry`, or a core code (`not_master`, `not_connected`, `already_extended`, `end_early_too_late`, `structured_ended`, ...) |
-| `retryAfter` | integer seconds, optional | `retry` and the `master_set` cooldown; also the `Retry-After` header |
+| `staleBecause` | string, with `stale` only | `speaker_changed`, `master_changed`, `paused_changed`, `proposal_changed`, `timeline_changed` |
+| `reason` | string, optional | refused: `not_found`, `schedule_unavailable`, `plan_unavailable`, `adjustment_limit`, `retry`, or a core code (`not_master`, `not_connected`, `already_extended`, `end_early_too_late`, `structured_ended`, ...) |
+| `retryAfter` | integer seconds, optional | `retry`, the `master_set` cooldown and the proposal cooldown; also the `Retry-After` header |
 | `view` | object | the caller's fresh view (the `room_agenda` body) |
 
 Errors: 400 `invalid_request` (malformed, or a request id replayed with

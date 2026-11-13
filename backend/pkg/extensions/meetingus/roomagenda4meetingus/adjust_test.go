@@ -61,7 +61,6 @@ func TestCoreRefusals(t *testing.T) {
 		{name: "done by a non-speaker", who: func(e *env) string { return notSpeaker(e.view("u1")) }, kind: KindDone, reason: agenda.ErrNotSpeaker},
 		{name: "reorder mismatch", uid: "u1", kind: KindReorder, mod: func(r *AdjustRequest) { r.Order = []string{"c-u1"} }, reason: agenda.ErrReorderMismatch},
 		{name: "vote with no request", uid: "u2", kind: KindEarlyEndVote, mod: func(r *AdjustRequest) { r.RequestedAt = tStart }, reason: agenda.ErrNoEndEarlyRequest},
-		{name: "propose twice", setup: func(e *env) { e.applied("u2", KindEarlyEndPropose) }, uid: "u3", kind: KindEarlyEndPropose, reason: agenda.ErrEndEarlyInProgress},
 		{name: "requester votes", setup: func(e *env) { e.applied("u2", KindEarlyEndPropose) }, uid: "u2", kind: KindEarlyEndVote, reason: agenda.ErrAlreadyApproved},
 		{name: "requester declines", setup: func(e *env) { e.applied("u2", KindEarlyEndPropose) }, uid: "u2", kind: KindEarlyEndVote,
 			mod: func(r *AdjustRequest) { r.Vote = VoteDecline }, reason: agenda.ErrAlreadyApproved},
@@ -131,35 +130,39 @@ func TestDoneBySpeakerAndDecline(t *testing.T) {
 
 // TestStale (m1): staleness is scoped to what the kind touches.
 func TestStale(t *testing.T) {
-	e := started(t)
-	stale := func(uid string, kind Kind, mod ...func(*AdjustRequest)) {
+	var e *env
+	stale := func(why, uid string, kind Kind, mod ...func(*AdjustRequest)) {
 		t.Helper()
 		before := e.logRecord().Seq
-		if res := e.adjust(uid, kind, mod...); res.Outcome != OutcomeStale || res.Reason != "" || res.View.Timeline == nil || e.logRecord().Seq != before {
+		res := e.adjust(uid, kind, mod...)
+		if res.Outcome != OutcomeStale || res.StaleBecause != why || res.Wire().StaleBecause != why || res.Reason != "" || res.View.Timeline == nil ||
+			e.logRecord().Seq != before {
 			t.Fatalf("%s: %+v", kind, res)
 		}
 	}
-	stale("u1", KindSkip, func(r *AdjustRequest) { r.BasedOnSlot.Attempt++ })
-	stale("u1", KindExtend60, func(r *AdjustRequest) { r.BasedOnSlot.ID = "turn-c-nobody" })
-	stale("u1", KindReorder, func(r *AdjustRequest) { r.BasedOnVersion--; r.Order = owners(e.view("u1")) })
-	stale("u2", KindEarlyEndPropose, func(r *AdjustRequest) { r.BasedOnVersion-- })
-	stale("u2", KindMasterSet)     // the seat is taken
-	stale("u2", KindMasterRelease) // not the viewer's seat
-	stale("u1", KindResume)        // not paused
+	e = started(t)
+	stale(StaleSpeakerChanged, "u1", KindSkip, func(r *AdjustRequest) { r.BasedOnSlot.Attempt++ })
+	stale(StaleSpeakerChanged, "u1", KindExtend60, func(r *AdjustRequest) { r.BasedOnSlot.ID = "turn-c-nobody" })
+	stale(StaleTimelineChanged, "u1", KindReorder, func(r *AdjustRequest) { r.BasedOnVersion--; r.Order = owners(e.view("u1")) })
+	stale(StaleMasterChanged, "u2", KindMasterSet)     // the seat is taken
+	stale(StaleMasterChanged, "u2", KindMasterRelease) // not the viewer's seat
+	stale(StalePausedChanged, "u1", KindResume)        // not paused
 	e.applied("u1", KindPause)
-	stale("u1", KindPause) // already paused
+	stale(StalePausedChanged, "u1", KindPause) // already paused
 	e.applied("u1", KindResume)
-	e.applied("u2", KindEarlyEndPropose)
-	stale("u3", KindEarlyEndVote, func(r *AdjustRequest) { r.RequestedAt = r.RequestedAt.Add(-time.Millisecond) })
+	// R2-m3: a proposal is not version-checked, only the open request matters
+	e.applied("u2", KindEarlyEndPropose, func(r *AdjustRequest) { r.BasedOnVersion = -1 })
+	stale(StaleProposalChanged, "u3", KindEarlyEndPropose)
+	stale(StaleProposalChanged, "u3", KindEarlyEndVote, func(r *AdjustRequest) { r.RequestedAt = r.RequestedAt.Add(-time.Millisecond) })
 	// a vote is not version-checked: other changes do not make it stale
 	e.applied("u1", KindExtend60)
 	e.applied("u3", KindEarlyEndVote, func(r *AdjustRequest) { r.BasedOnVersion = -1 })
 	// no current slot at all: a slot action is stale
-	e2 := started(t)
-	e2.at(20*time.Minute - time.Second)
-	if res := e2.adjust("u1", KindSkip); res.Outcome != OutcomeStale {
-		t.Fatalf("closing: %+v", res)
-	}
+	e = started(t)
+	e.at(20*time.Minute - time.Second)
+	stale(StaleSpeakerChanged, "u1", KindSkip)
+	e.at(20*time.Minute + time.Second) // the structured part is over: a proposal is stale
+	stale(StaleTimelineChanged, "u2", KindEarlyEndPropose)
 }
 
 // m1 probe (P8): an observer's leave moves timelineVersion, but a skip based
@@ -448,8 +451,9 @@ func TestAdjustFailures(t *testing.T) {
 	e = started(t)
 	e.plan.Set(c.AgendaPlan{}, errors.New("plan down"))
 	e.ag.cache.invalidate(loc)
-	if _, err := e.ag.Adjust(e.ctx, AdjustRequest{UserID: "u1", Location: loc, RequestID: "failing-request-03", Kind: KindPause}); !errors.Is(err, room4meetingus.ErrServiceUnavailable) {
-		t.Fatal("the snapshot compares with the live plan", err)
+	if r, err := e.ag.Adjust(e.ctx, AdjustRequest{UserID: "u1", Location: loc, RequestID: "failing-request-03", Kind: KindPause}); err != nil ||
+		r.Outcome != OutcomeApplied || r.View.PlanUnavailable || r.View.Timeline.NeedsReview {
+		t.Fatal("a frozen pin does not need the live plan (R2-M1)", r, err)
 	}
 	// Before the start the transaction reads the live plan; the snapshot is cached.
 	e = newEnv(t)
@@ -462,6 +466,15 @@ func TestAdjustFailures(t *testing.T) {
 		t.Fatal("live plan in the transaction", err)
 	}
 	e.plan.Set(basePlan(20*time.Minute), nil)
+	e.db.setFault(func(op, key string) error {
+		if op == "read" && strings.Contains(key, "/connections/") {
+			return errors.New("read failed")
+		}
+		return nil
+	})
+	if _, err := e.ag.Adjust(e.ctx, AdjustRequest{UserID: "u1", Location: loc, RequestID: "failing-request-06", Kind: KindMasterSet}); !errors.Is(err, room4meetingus.ErrServiceUnavailable) {
+		t.Fatal("the actor's connections read in the transaction (R2-m2)", err)
+	}
 	e.db.setFault(func(op, key string) error {
 		if op == "read" && strings.Contains(key, adjustmentsCollection) {
 			return errors.New("read failed")
