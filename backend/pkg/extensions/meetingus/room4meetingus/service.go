@@ -43,7 +43,7 @@ func call(f func()) {
 func New(opts ...Option) (*Service, error) {
 	cf := config{lifetime: DefaultTokenLifetime, admissionTTL: DefaultAdmissionTTL, presenceTTL: DefaultPresenceTTL,
 		freshness: DefaultPresenceFreshness, claimTTL: DefaultClaimTTL, poll: DefaultPollInterval, sleep: sleepTimer,
-		readback: DefaultReadbackInterval, confirm: DefaultConfirmInterval}
+		readback: DefaultReadbackInterval, confirm: DefaultConfirmInterval, sweep: DefaultSweepInterval}
 	for _, o := range opts {
 		o(&cf)
 	}
@@ -162,6 +162,9 @@ type verdict struct {
 	// byAuthority: the product authority itself refused with a policy reason
 	// (the person is not admissible: nothing is read beyond it).
 	byAuthority bool
+	// extension: now is in the informal extension of the schedule (from
+	// EndsAt, before EndsAt + extension): only a reconnect may enter.
+	extension bool
 }
 
 // authorize runs the product authority and then the schedule through the
@@ -200,10 +203,11 @@ func (s *Service) authorize(ctx context.Context, tx dal.ReadTransaction, b Produ
 		v.reason = c.ReasonCancelled
 	case now.Before(sched.OpensAt):
 		v.reason = c.ReasonOpensLater
-	case !now.Before(sched.EndsAt):
-		// Fail-closed: reconnection during the informal extension is the
-		// lifecycle task's; until then entry ends at the scheduled end.
+	case !now.Before(closesAt(sched)):
 		v.reason = c.ReasonEnded
+	case !now.Before(sched.EndsAt):
+		// the informal extension: reconnects only (joinEpoch, F11)
+		v.extension = true
 	}
 	return v, nil
 }

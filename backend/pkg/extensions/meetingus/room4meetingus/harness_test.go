@@ -77,7 +77,34 @@ type recDB struct {
 	reads      []string // every key read inside a read-write transaction
 	failRW     func(n int) error
 	fault      func(op, key string) error // "read" | "write"; consulted before the operation runs
+	queryErr   func(n int) error          // fails the n-th (1-based) query run outside transactions (Tick)
+	queries    int
+	nextErr    error // fails the first Next of a query run outside transactions
 }
+
+func (d *recDB) ExecuteQueryToRecordsReader(ctx context.Context, q dal.Query) (dal.RecordsReader, error) {
+	d.mu.Lock()
+	d.queries++
+	qf, n, ne := d.queryErr, d.queries, d.nextErr
+	d.mu.Unlock()
+	if qf != nil {
+		if err := qf(n); err != nil {
+			return nil, err
+		}
+	}
+	r, err := d.DB.ExecuteQueryToRecordsReader(ctx, q)
+	if err != nil || ne == nil {
+		return r, err
+	}
+	return nextFailReader{RecordsReader: r, err: ne}, nil
+}
+
+type nextFailReader struct {
+	dal.RecordsReader
+	err error
+}
+
+func (r nextFailReader) Next() (record.Record, error) { return nil, r.err }
 
 // failNth fails the n-th (1-based) op on a key containing substr.
 func failNth(op, substr string, n int) func(string, string) error {
@@ -421,6 +448,56 @@ type countingTransport struct {
 	ensureHook, presenceHook   func()
 	ensureCtx                  atomic.Value // context.Context of the last EnsureRoom
 	tokenOverride              func(p.TokenRequest) (p.Credential, error)
+	// lifecycle calls (F11), each failing with its *Err when set
+	closes, ejects, gets, bans atomic.Int32
+	closeErr, ejectErr, getErr atomic.Value // error
+	banErr                     atomic.Value // error
+}
+
+func loadErr(v *atomic.Value) error {
+	if e, _ := v.Load().(error); e != nil && !errors.Is(e, errCleared) {
+		return e
+	}
+	return nil
+}
+
+// errCleared clears a stored fault (an atomic.Value cannot hold nil).
+var errCleared = &p.Error{Kind: "cleared"} // the same concrete type as every stored fault
+
+func clearErr(v *atomic.Value) { v.Store(errCleared) }
+
+func (t *countingTransport) CloseRoom(ctx context.Context, name string) error {
+	t.closes.Add(1)
+	if e := loadErr(&t.closeErr); e != nil {
+		return e
+	}
+	return t.Transport.CloseRoom(ctx, name)
+}
+func (t *countingTransport) Eject(ctx context.Context, room string, ids ...string) error {
+	t.ejects.Add(1)
+	if e := loadErr(&t.ejectErr); e != nil {
+		return e
+	}
+	return t.Transport.Eject(ctx, room, ids...)
+}
+func (t *countingTransport) GetRoom(ctx context.Context, name string) (p.Room, error) {
+	t.gets.Add(1)
+	if e := loadErr(&t.getErr); e != nil {
+		return p.Room{}, e
+	}
+	return t.Transport.GetRoom(ctx, name)
+}
+func (t *countingTransport) BanAlias(ctx context.Context, room string, a p.Alias) (p.BanResult, error) {
+	t.bans.Add(1)
+	if e := loadErr(&t.banErr); e != nil {
+		return p.BanResult{Unconfirmed: []int{1}}, e
+	}
+	return t.Transport.BanAlias(ctx, room, a)
+}
+
+// providerCalls counts every lifecycle-relevant provider call.
+func (t *countingTransport) providerCalls() int32 {
+	return t.ensures.Load() + t.tokens.Load() + t.presences.Load() + t.closes.Load() + t.ejects.Load() + t.gets.Load() + t.bans.Load()
 }
 
 func (t *countingTransport) EnsureRoom(ctx context.Context, name string, prof p.RoomProfile) (p.Room, error) {
@@ -443,7 +520,7 @@ func (t *countingTransport) Presence(ctx context.Context, room string) ([]p.Pres
 	if t.presenceHook != nil {
 		t.presenceHook()
 	}
-	if e, _ := t.presenceErr.Load().(error); e != nil {
+	if e := loadErr(&t.presenceErr); e != nil {
 		return nil, e
 	}
 	return t.Transport.Presence(ctx, room)

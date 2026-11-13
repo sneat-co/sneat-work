@@ -18,6 +18,7 @@ by `meetingus.ModuleWithRoom(...)`; `meetingus.Module()` is unchanged.
 | `.../epochs/{e}/connections/{alias}` | `ConnectionsRecord`: the alias's provider connection history, one `SessionFact` per provider session (written by `ApplyConnection`, see `feed4meetingus`) |
 | `ext/meetingus/entryAttempts/{userID~requestID}` | `AttemptRecord`: the intent, written first, with the room it names (product, space, meeting) as data |
 | `ext/meetingus/roomLocators/{digest(account,mode,room)}` | `LocatorRecord`: provider room name back to room and epoch |
+| `ext/meetingus/roomSweeps/{digest(product,space,meeting,epoch)}` | `SweepRecord`: the lifecycle work queue, one per epoch with work due (F11) |
 
 The canonical `Meeting` (`spaces/{s}/ext/{product}/meetings/{meetingID}`) is
 created through the product's factory when absent, with the session roster's
@@ -25,6 +26,8 @@ contact ids (`*` plus `{space}_{contactID}` per roster entry).
 
 `ext/meetingus/entryAttempts` is a new root path; it needs a client-deny rule
 in the Firestore rules (the deny-rules task, sneat-firebase).
+`ext/meetingus/roomSweeps` sits under the same `ext/meetingus/**` parent and
+needs the same rule.
 
 ## Enter
 
@@ -100,9 +103,9 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
 9. **Window.** `now >= OpensAt` enters (T-5 exactly allocates); earlier is
    `opens_later` with zero provider calls and zero documents under the space
    (only the neutral intent; tested by scanning every committed write).
-   `now >= EndsAt` is `ended`: new entries stop at the scheduled end.
-   **Known deviation:** the spec allows reconnects during the extension; until
-   the lifecycle task adds them, a reconnect after `EndsAt` is refused too. The provider room
+   New entries stop at the scheduled end: from `EndsAt` only a reconnect
+   enters, during the informal extension (see "Lifecycle"); from
+   `EndsAt + ExtensionMinutes` everything is `ended`. The provider room
    expiry is `EndsAt + ExtensionMinutes`, truncated to whole seconds.
 10. **Room name and locator.** The name comes from crypto entropy
     (`GroupRoomName`); an entropy failure is `provider_unavailable`. An
@@ -443,10 +446,67 @@ a voter list) used to rewrite the past: final slots changed and
 - tx2, tx3 and every other gate writer read and write the whole record, so
   the pin survives them.
 
+## Lifecycle (F11; rulings 2026-11-13, pending founder confirmation)
+
+The lifecycle runs only when called: the host calls `Service.Tick(ctx, now)`
+(no timers, no goroutines), and every entry and status call evaluates it
+lazily. Gate states: `open` -> `closing` -> `closed`; the close reasons are
+`ended`, `emptied`, `cancelled`, `moved`, `provider_failed`. Every transition
+is appended to `GateRecord.Events` (`opened`, `closing`, `closed`, with the
+reason and the instant).
+
+- **Opening.** The room opens at `OpensAt` (T-5, the product's schedule).
+  The epoch, gate and provider room are created by the first entry only: a
+  session nobody enters makes zero provider calls and stores no room
+  (`pg-empty-session-no-room`).
+- **Work queue.** Each open or closing epoch has a `SweepRecord` whose `due`
+  string (`UTC instant ~ id`) orders the queue. `Tick` sweeps up to
+  `TickBatch` (50) epochs due at `now` and returns counts, `More` (a full
+  batch) and `NextDueAt` (the earliest remaining due instant, zero when
+  nothing is queued). The host should call `Tick` again at `NextDueAt`, at
+  once when `More`, and at least every minute. An open epoch is due at least
+  every `SweepInterval` (default 1 min, `WithSweepInterval`, 5 s..10 min), at
+  `EndsAt`, at `ClosesAt`, when a credential becomes retirable, and during
+  the extension every `max(ReadbackInterval, ConfirmInterval/2)`. A queue row
+  whose gate is gone is dropped.
+- **Extension (`pg-extension-*`).** From `EndsAt` to `ClosesAt` only a
+  participant of the epoch (someone who entered it) may enter, and only while
+  a presence snapshot shows another alias in the room. A throttled snapshot is
+  `checking_devices` (retry later), a failed one `presence_unavailable`; a
+  never-entered person or an empty room is `ended`. **Ruling:** the spec says
+  "reconnect while another participant remains"; "participant" is read as
+  "anyone the snapshot shows", fail-closed on the snapshot.
+- **Emptiness.** Two empty readbacks at or after `EndsAt`, at least
+  `ConfirmInterval` (20 s) apart, with no entry under way (an open admission
+  before its deadline, or an unretired credential before its expiry + skew +
+  F), close the epoch `emptied`. A readback that shows someone resets the
+  run. Before `EndsAt` an empty room stays open and re-enterable until the
+  end. Lost leaves are healed by the sweep's readbacks (the R4.1 retirement
+  rules), so a stale marker never keeps a room open.
+- **Deadline.** At `ClosesAt` the epoch closes `ended` for everyone. An entry
+  that finds an open epoch past its own `ClosesAt` closes it in its tx1
+  (lazy close) and queues it due now. `State` never writes: it derives
+  `closing` from the instant.
+- **Close.** `closing` refuses every entry (also an entrant between its
+  transactions: the provider claim, tx2 and tx3 re-read the gate). The sweep
+  then reads presence, ejects every session (best effort), deletes the
+  provider room and reads it back: only a readback that finds no room
+  finishes the close (`closed`), retires every remaining credential
+  (`room_closed`, moved to the credential log) and removes the queue row. Any
+  failure (delete transient or permanent, readback failure, the room still
+  present) keeps `closing` with `Cleanup.Attempts`, `LastFailure` and a
+  backoff (5 s doubling, at most 5 min); the next due sweep repeats it. A
+  creation claim still held delays the cleanup to the claim's end. An epoch
+  whose provider room was never claimed closes without a provider call. A
+  closed epoch is never re-entered.
+- **Concurrency.** Every lifecycle change is one read-write transaction on
+  the gate and its queue row (all reads first, whole-document writes);
+  concurrent ticks, sweeps and entries agree on exactly one `closing` and one
+  `closed` event (tested with `-count=30`).
+
 ## Later work (not in this package yet)
 
-Recording holds (`held`), revocation and ejection, lifecycle close, extension
-reconnection and epoch rollover, reconciliation of abandoned admissions and
+Recording holds (`held`), reconciliation of abandoned admissions and
 of crash-abandoned `received` intents, binding `IntentRecovery` to a delayed
 task, and participant briefs on the canonical Meeting (it gets contact ids
 only: the room core has no Contactus contract).

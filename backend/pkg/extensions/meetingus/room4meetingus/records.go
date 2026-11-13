@@ -312,6 +312,97 @@ type GateRecord struct {
 	// B1): written by every entry that commits before StartsAt (latest
 	// wins) and frozen from StartsAt; nil until a pin (see PinnedPlan).
 	AgendaPlan *PinnedPlan `json:"agendaPlan,omitempty" firestore:"agendaPlan,omitempty"`
+
+	// Lifecycle (F11). CloseReason, ClosingAt and ClosedAt are set by the
+	// transitions open -> closing -> closed (see lifecycle.go); a closed
+	// epoch is never entered again.
+	CloseReason CloseReason `json:"closeReason,omitempty" firestore:"closeReason,omitempty"`
+	ClosingAt   *time.Time  `json:"closingAt,omitempty" firestore:"closingAt,omitempty"`
+	ClosedAt    *time.Time  `json:"closedAt,omitempty" firestore:"closedAt,omitempty"`
+	// Cleanup is the provider side of a closing epoch (eject, delete, readback).
+	Cleanup *CleanupRecord `json:"cleanup,omitempty" firestore:"cleanup,omitempty"`
+	// EmptySince is the first of the run of presence readbacks taken from
+	// EndsAt on that showed nobody in the room (the extension's emptiness
+	// rule); a readback that shows anyone clears it.
+	EmptySince *time.Time `json:"emptySince,omitempty" firestore:"emptySince,omitempty"`
+	// Ejections are the revoked participants of this epoch (C3) and how far
+	// their removal from the provider room has got.
+	Ejections []EjectionEntry `json:"ejections,omitempty" firestore:"ejections,omitempty"`
+	// Events are the epoch's lifecycle facts, in order: opened, closing,
+	// closed, and one revoked per revoked participant.
+	Events []LifecycleEvent `json:"events,omitempty" firestore:"events,omitempty"`
+}
+
+// CloseReason is why an epoch closed.
+type CloseReason string
+
+const (
+	CloseEnded          CloseReason = "ended"           // the deadline EndsAt + extension passed
+	CloseEmptied        CloseReason = "emptied"         // everyone left during the extension (confirmed by readbacks)
+	CloseCancelled      CloseReason = "cancelled"       // the product cancelled the occurrence
+	CloseMoved          CloseReason = "moved"           // the product moved the occurrence (new revision)
+	CloseProviderFailed CloseReason = "provider_failed" // the provider room under the epoch's name is unusable
+)
+
+// Lifecycle event types.
+const (
+	EventOpened  = "opened"  // the epoch was created by its first admitted entry
+	EventClosing = "closing" // new entries stop; the provider room is being ejected and deleted
+	EventClosed  = "closed"  // the provider room is confirmed gone and every credential retired
+	EventRevoked = "revoked" // the product revoked a participant (C3)
+)
+
+// LifecycleEvent is one lifecycle fact of an epoch.
+type LifecycleEvent struct {
+	Type   string    `json:"type" firestore:"type"`
+	Reason string    `json:"reason,omitempty" firestore:"reason,omitempty"`
+	UserID string    `json:"userID,omitempty" firestore:"userID,omitempty"`
+	At     time.Time `json:"at" firestore:"at"`
+}
+
+// CleanupRecord is the provider cleanup of a closing epoch.
+type CleanupRecord struct {
+	Attempts int       `json:"attempts" firestore:"attempts"`
+	NextAt   time.Time `json:"nextAt" firestore:"nextAt"`
+	// Ejected: the sessions a readback showed were ejected (best effort).
+	Ejected int `json:"ejected,omitempty" firestore:"ejected,omitempty"`
+	// LastFailure is the provider error kind of the last failed attempt.
+	LastFailure string `json:"lastFailure,omitempty" firestore:"lastFailure,omitempty"`
+}
+
+// EjectionEntry is one revoked participant of an epoch: banned from the
+// provider room (every device slot of the alias) and confirmed gone by a
+// readback taken after the ban.
+type EjectionEntry struct {
+	UserID      string     `json:"userID" firestore:"userID"`
+	Alias       string     `json:"alias" firestore:"alias"`
+	Reason      c.Reason   `json:"reason" firestore:"reason"`
+	RevokedAt   time.Time  `json:"revokedAt" firestore:"revokedAt"`
+	BannedAt    *time.Time `json:"bannedAt,omitempty" firestore:"bannedAt,omitempty"`
+	ConfirmedAt *time.Time `json:"confirmedAt,omitempty" firestore:"confirmedAt,omitempty"`
+	Attempts    int        `json:"attempts" firestore:"attempts"`
+	NextAt      time.Time  `json:"nextAt" firestore:"nextAt"`
+}
+
+// RevocationRecord is spaces/{s}/ext/meetingus/rooms/{id}/revocations/{userID}:
+// the product revoked the person's right to be in the session (C3). It
+// survives epochs; every entry transaction reads it.
+type RevocationRecord struct {
+	UserID    string    `json:"userID" firestore:"userID"`
+	Reason    c.Reason  `json:"reason" firestore:"reason"`
+	RevokedAt time.Time `json:"revokedAt" firestore:"revokedAt"`
+}
+
+// SweepRecord is ext/meetingus/roomSweeps/{digest(product, space, meeting,
+// epoch)}: an epoch with lifecycle work due at DueAt (Tick's work queue).
+// Due is the fixed-width DueAt plus "~" plus the id, for one ordered field.
+type SweepRecord struct {
+	Product   string    `json:"product" firestore:"product"`
+	SpaceID   string    `json:"spaceID" firestore:"spaceID"`
+	MeetingID string    `json:"meetingID" firestore:"meetingID"`
+	Epoch     int       `json:"epoch" firestore:"epoch"`
+	DueAt     time.Time `json:"dueAt" firestore:"dueAt"`
+	Due       string    `json:"due" firestore:"due"`
 }
 
 // RecordingUnsafe reports a room where some person may now have more

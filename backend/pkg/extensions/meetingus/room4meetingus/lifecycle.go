@@ -1,0 +1,567 @@
+package room4meetingus
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
+	"github.com/sneat-co/sneat-go-core/coretypes"
+	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/strongo/logus"
+
+	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
+	p "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/provider4meetingus"
+)
+
+// Lifecycle is the room's lifecycle as the UI shows it (room_state).
+type Lifecycle string
+
+const (
+	LifecycleNotOpen   Lifecycle = "not_open"  // before OpensAt (T-5)
+	LifecycleOpen      Lifecycle = "open"      // entries are admitted (during the extension: reconnects only)
+	LifecycleClosing   Lifecycle = "closing"   // closed for entry; ejection and provider deletion pending confirmation
+	LifecycleClosed    Lifecycle = "closed"    // closed for good: never entered again
+	LifecycleCancelled Lifecycle = "cancelled" // the occurrence was cancelled
+	LifecycleMoved     Lifecycle = "moved"     // the occurrence moved: the room opens again at OpensAt
+)
+
+const (
+	retiredRoomClosed = "room_closed" // the epoch closed: its provider room is confirmed gone
+	// cleanupBackoffMax caps the wait between two provider cleanup attempts.
+	cleanupBackoffMax = 5 * time.Minute
+)
+
+// mayHaveProviderRoom: a provider room may exist under the epoch's name (a
+// creation claim was ever taken). An epoch without one makes no provider call.
+func (g *GateRecord) mayHaveProviderRoom() bool {
+	return g.Provider.Attempts > 0 || g.Provider.State != ProviderNone
+}
+
+func (g *GateRecord) event(typ, reason, userID string, at time.Time) {
+	g.Events = append(g.Events, LifecycleEvent{Type: typ, Reason: reason, UserID: userID, At: at})
+}
+
+// beginClose moves an open gate to closing; it reports false (and changes
+// nothing) for a gate that is not open, so concurrent closers agree.
+func (g *GateRecord) beginClose(r CloseReason, now time.Time) bool {
+	if g.State != GateOpen {
+		return false
+	}
+	at := now
+	g.State, g.CloseReason, g.ClosingAt, g.EmptySince = GateClosing, r, &at, nil
+	g.Cleanup = &CleanupRecord{NextAt: now}
+	g.event(EventClosing, string(r), "", now)
+	return true
+}
+
+// finishClose closes a closing gate for good once its provider room is
+// confirmed gone (or never existed): every outstanding credential is retired
+// (nothing can be admitted to a room that does not exist) and every pending
+// ejection is confirmed.
+func (g *GateRecord) finishClose(now time.Time) bool {
+	if g.State != GateClosing {
+		return false
+	}
+	at := now
+	g.State, g.ClosedAt = GateClosed, &at
+	for i := range g.Credentials {
+		if g.Credentials[i].RetiredAt == nil {
+			g.Credentials[i].RetiredAt, g.Credentials[i].RetiredBy = &at, retiredRoomClosed
+		}
+	}
+	for i := range g.Ejections {
+		if g.Ejections[i].ConfirmedAt == nil {
+			g.Ejections[i].ConfirmedAt = &at
+		}
+	}
+	g.event(EventClosed, string(g.CloseReason), "", now)
+	return true
+}
+
+// closedRefusal is the refusal of an entry into an epoch that is not open.
+func (g *GateRecord) closedRefusal() c.Reason {
+	switch g.CloseReason {
+	case CloseCancelled:
+		return c.ReasonCancelled
+	case CloseMoved:
+		return c.ReasonMoved
+	case CloseProviderFailed:
+		return c.ReasonProviderUnavailable
+	}
+	return c.ReasonEnded
+}
+
+// entering reports an entry still under way at `at`: an open admission, or an
+// unretired credential whose token could still admit a join a readback does
+// not show yet (expiry plus the token skew plus F after at).
+func (g *GateRecord) entering(at time.Time, freshness time.Duration) bool {
+	for _, oa := range g.OpenAdmissions {
+		if at.Before(oa.Deadline) {
+			return true
+		}
+	}
+	for _, cr := range g.Credentials {
+		if cr.RetiredAt == nil && cr.expiry().Add(p.TokenSkew+freshness).After(at) {
+			return true
+		}
+	}
+	return false
+}
+
+// enteringUntil is when entering stops being true (zero: it is not).
+func (g *GateRecord) enteringUntil(at time.Time, freshness time.Duration) time.Time {
+	var until time.Time
+	later := func(t time.Time) {
+		if t.After(at) && t.After(until) {
+			until = t
+		}
+	}
+	for _, oa := range g.OpenAdmissions {
+		later(oa.Deadline)
+	}
+	for _, cr := range g.Credentials {
+		if cr.RetiredAt == nil {
+			later(cr.expiry().Add(p.TokenSkew + freshness))
+		}
+	}
+	return until
+}
+
+// dueAt is when the epoch next needs a sweep; zero for a closed epoch.
+func (g *GateRecord) dueAt(now time.Time, cf *config) time.Time {
+	switch g.State {
+	case GateClosed:
+		return time.Time{}
+	case GateClosing:
+		at := now
+		if g.Cleanup != nil {
+			at = g.Cleanup.NextAt
+		}
+		if g.Provider.State == ProviderCreating && g.Provider.ClaimUntil.After(at) {
+			at = g.Provider.ClaimUntil // an entrant may still be creating the room: delete after its claim
+		}
+		return at
+	}
+	due := now.Add(cf.sweep)
+	sooner := func(t time.Time) {
+		if t.Before(due) {
+			due = t
+		}
+	}
+	sooner(g.ClosesAt)
+	if now.Before(g.EndsAt) {
+		sooner(g.EndsAt)
+	} else { // the extension: watch for emptiness
+		switch {
+		case g.EmptySince != nil:
+			sooner(g.EmptySince.Add(cf.confirm))
+		default:
+			sooner(now.Add(max(cf.readback, cf.confirm/2)))
+		}
+		if until := g.enteringUntil(now, cf.freshness); !until.IsZero() {
+			sooner(until)
+		}
+	}
+	for _, ej := range g.Ejections {
+		if ej.ConfirmedAt == nil {
+			sooner(ej.NextAt)
+		}
+	}
+	// credential retirement and lost-leave healing need readbacks
+	// ConfirmInterval apart once a credential is past its expiry plus F
+	for _, cr := range g.Credentials {
+		if cr.RetiredAt == nil {
+			if at := cr.expiry().Add(cf.freshness); at.After(now) {
+				sooner(at)
+			} else {
+				sooner(now.Add(cf.confirm))
+			}
+		}
+	}
+	if len(g.LiveSuperseded) > 0 {
+		sooner(now.Add(cf.confirm))
+	}
+	if due.Before(now) {
+		return now
+	}
+	return due
+}
+
+// cleanupBackoff is the wait after the n-th failed cleanup attempt: 5 s doubling, capped.
+func cleanupBackoff(n int) time.Duration {
+	d := 5 * time.Second
+	for i := 1; i < n && d < cleanupBackoffMax; i++ {
+		d *= 2
+	}
+	return min(d, cleanupBackoffMax)
+}
+
+// dueKey orders sweep records by due time, then id (fixed-width UTC time).
+func dueKey(at time.Time, id string) string {
+	return at.UTC().Format("20060102T150405.000000000Z") + "~" + id
+}
+
+// sweepRecord is the work-queue record of an epoch due at `at`.
+func sweepRecord(loc Location, epoch int, at time.Time) record.Record {
+	return record.NewRecordWithData(SweepKey(loc, epoch), &SweepRecord{Product: string(loc.Product), SpaceID: string(loc.SpaceID),
+		MeetingID: loc.MeetingID, Epoch: epoch, DueAt: at, Due: dueKey(at, sweepID(loc, epoch))})
+}
+
+// SweepOutcome is what one sweep of an epoch did.
+type SweepOutcome struct {
+	Epoch       int
+	State       GateState
+	CloseReason CloseReason
+	Transitions int // lifecycle transitions made (open -> closing, closing -> closed)
+	Ejected     int // revoked participants confirmed gone
+	Retired     int // credentials retired by the sweep's readback
+	Failed      bool
+	// NextDue is when the epoch needs its next sweep; zero: never (closed, or no room).
+	NextDue time.Time
+}
+
+// providerWork is what a sweep's provider step found, applied by advance.
+type providerWork struct {
+	snap    *presenceSnapshot // a readback of an open epoch's room
+	attempt bool              // closing: a cleanup attempt was made
+	gone    bool              // closing: the provider room is confirmed gone, or never existed
+	failure string            // closing: the kind of the failed step
+	ejected int               // closing: sessions ejected
+	failed  bool              // open: the readback failed
+}
+
+// SweepRoom sweeps the room's current epoch now: lifecycle transitions,
+// revocation ejections, credential retirement by readback and, for a closing
+// epoch, the provider cleanup. A room nobody entered is nothing to sweep
+// (zero provider calls). Idempotent; safe under concurrent sweeps and entries.
+func (s *Service) SweepRoom(ctx context.Context, loc Location) (SweepOutcome, error) {
+	if !loc.valid() {
+		return SweepOutcome{}, ErrInvalidRequest
+	}
+	if _, ok := s.cf.products[loc.Product]; !ok {
+		return SweepOutcome{}, ErrInvalidRequest
+	}
+	var epoch int
+	if err := s.ro(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		room := &RoomRecord{}
+		rec := record.NewRecordWithData(RoomKey(loc), room)
+		if err := tx.GetMulti(ctx, []record.Record{rec}); err != nil {
+			return err
+		}
+		if rec.Exists() {
+			epoch = room.CurrentEpoch
+		}
+		return nil
+	}); err != nil {
+		return SweepOutcome{}, err
+	}
+	if epoch < 1 {
+		return SweepOutcome{}, nil
+	}
+	return s.sweepEpoch(ctx, loc, epoch)
+}
+
+// sweepEpoch: advance (transitions that need no provider) -> for an open
+// epoch the provider step (bans, readback) and advance again -> for a closing
+// epoch whose cleanup is due the provider cleanup and advance again.
+func (s *Service) sweepEpoch(ctx context.Context, loc Location, epoch int) (SweepOutcome, error) {
+	b, ok := s.cf.products[loc.Product]
+	if !ok {
+		return SweepOutcome{}, ErrInvalidRequest
+	}
+	out := SweepOutcome{Epoch: epoch}
+	g, err := s.advance(ctx, b, loc, epoch, providerWork{}, &out)
+	if err != nil || g == nil {
+		return out, err
+	}
+	if g.State == GateOpen {
+		if g, err = s.advance(ctx, b, loc, epoch, s.maintainOpen(ctx, loc, epoch, g, &out), &out); err != nil || g == nil {
+			return out, err
+		}
+	}
+	if g.State == GateClosing && !g.dueAt(s.now(), &s.cf).After(s.now()) {
+		work := s.cleanup(ctx, g)
+		out.Failed = out.Failed || work.failure != ""
+		if g, err = s.advance(ctx, b, loc, epoch, work, &out); err != nil || g == nil {
+			return out, err
+		}
+	}
+	out.State, out.CloseReason, out.NextDue = g.State, g.CloseReason, g.dueAt(s.now(), &s.cf)
+	return out, nil
+}
+
+// advance is the lifecycle transaction of an epoch: it reads the work-queue
+// record, the gate and (for an open gate) the product schedule and the
+// room's revocations, applies the transitions due and what the provider step
+// found, and writes the gate (if it changed) and the work-queue record (its
+// next due time, or its deletion once the epoch is closed). A missing gate
+// removes the record and returns nil.
+func (s *Service) advance(ctx context.Context, b ProductBinding, loc Location, epoch int, work providerWork, out *SweepOutcome) (*GateRecord, error) {
+	var res *GateRecord
+	transitions, ejected := 0, 0
+	err := s.rw(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		res, transitions, ejected = nil, 0, 0
+		idx := &SweepRecord{}
+		gate := &GateRecord{}
+		idxRec, gateRec := record.NewRecordWithData(SweepKey(loc, epoch), idx), record.NewRecordWithData(EpochKey(loc, epoch), gate)
+		if err := tx.GetMulti(ctx, []record.Record{idxRec, gateRec}); err != nil {
+			return err
+		}
+		if !gateRec.Exists() {
+			if idxRec.Exists() {
+				return tx.Delete(ctx, idxRec.Key())
+			}
+			return nil
+		}
+		now := s.now()
+		in := lifecycleInput{work: work}
+		before := gate.State
+		changed := s.applyLifecycle(gate, in, now, &ejected)
+		if gate.State != before {
+			transitions++
+		}
+		var writes []record.Record
+		if changed {
+			w := &gateWrite{gate: gate, rec: gateRec}
+			writes = append(writes, w.records(loc, now)...)
+		}
+		g := *gate
+		res = &g
+		due := gate.dueAt(now, &s.cf)
+		switch {
+		case due.IsZero() && idxRec.Exists():
+			if err := tx.SetMulti(ctx, writes); err != nil {
+				return err
+			}
+			return tx.Delete(ctx, idxRec.Key())
+		case due.IsZero():
+		case !idxRec.Exists() || !idx.DueAt.Equal(due):
+			writes = append(writes, sweepRecord(loc, epoch, due))
+		}
+		return tx.SetMulti(ctx, writes)
+	})
+	if err != nil {
+		return nil, err
+	}
+	out.Transitions += transitions
+	out.Ejected += ejected
+	return res, nil
+}
+
+// lifecycleInput is everything advance decides an open gate's transitions from.
+type lifecycleInput struct {
+	work providerWork
+}
+
+// applyLifecycle applies the transitions due at now to gate and reports
+// whether it changed.
+func (s *Service) applyLifecycle(g *GateRecord, in lifecycleInput, now time.Time, ejected *int) bool {
+	changed := false
+	if g.State == GateOpen {
+		switch {
+		case g.Provider.State == ProviderFailed:
+			changed = g.beginClose(CloseProviderFailed, now)
+		case !now.Before(g.ClosesAt):
+			changed = g.beginClose(CloseEnded, now)
+		case in.work.snap != nil && !now.Before(g.EndsAt):
+			changed = s.applyEmptiness(g, *in.work.snap)
+		}
+	}
+	if g.State == GateClosing && in.work.attempt {
+		if g.Cleanup == nil {
+			g.Cleanup = &CleanupRecord{}
+		}
+		cl := g.Cleanup
+		cl.Ejected += in.work.ejected
+		if in.work.gone {
+			g.finishClose(now)
+		} else {
+			cl.Attempts++
+			cl.NextAt, cl.LastFailure = now.Add(cleanupBackoff(cl.Attempts)), in.work.failure
+		}
+		changed = true
+	}
+	return changed
+}
+
+// applyEmptiness applies a readback taken during the extension: two
+// readbacks at least ConfirmInterval apart that show nobody, while no entry
+// is under way, close the epoch (emptied); any readback showing someone
+// resets the run.
+func (s *Service) applyEmptiness(g *GateRecord, sn presenceSnapshot) bool {
+	if sn.At.Before(g.EndsAt) {
+		return false
+	}
+	if len(sn.Present) > 0 || g.entering(sn.At, s.cf.freshness) {
+		if g.EmptySince == nil {
+			return false
+		}
+		g.EmptySince = nil
+		return true
+	}
+	if g.EmptySince == nil {
+		at := sn.At
+		g.EmptySince = &at
+		return true
+	}
+	if sn.At.Sub(*g.EmptySince) < s.cf.confirm {
+		return false
+	}
+	return g.beginClose(CloseEmptied, sn.At)
+}
+
+// maintainOpen is the provider step of an open epoch: a readback of the room
+// when one is useful (the extension's emptiness, a credential to retire or a
+// lost leave to heal), applied to the connection facts as RetireCredentials
+// does. A room that was never created needs no readback: nobody is in it.
+func (s *Service) maintainOpen(ctx context.Context, loc Location, epoch int, g *GateRecord, out *SweepOutcome) providerWork {
+	now := s.now()
+	if now.Before(g.EndsAt) && !g.retirable(now, s.cf.freshness) {
+		return providerWork{}
+	}
+	if !g.mayHaveProviderRoom() {
+		return providerWork{snap: &presenceSnapshot{At: now}}
+	}
+	sn, err := s.snapshot(ctx, loc, epoch, g.RoomName)
+	switch {
+	case errors.Is(err, errReadbackThrottled):
+		return providerWork{}
+	case errors.Is(err, p.ErrNotFound): // the provider has no such room: nobody is in it
+		sn = presenceSnapshot{At: now}
+	case err != nil:
+		logus.Warningf(ctx, "meetingus room: sweep readback failed: session=%s epoch=%d", loc.MeetingID, epoch)
+		out.Failed = true
+		return providerWork{failed: true}
+	}
+	n, err := s.applyReadback(ctx, loc, epoch, sn, "")
+	if err != nil {
+		out.Failed = true
+		return providerWork{failed: true}
+	}
+	out.Retired += n
+	return providerWork{snap: &sn}
+}
+
+// cleanup is the provider step of a closing epoch: eject whoever a readback
+// shows (best effort), delete the room, and read it back. Only a readback
+// that finds no room confirms it gone. An epoch whose room was never claimed
+// makes no provider call.
+func (s *Service) cleanup(ctx context.Context, g *GateRecord) providerWork {
+	if !g.mayHaveProviderRoom() {
+		return providerWork{attempt: true, gone: true}
+	}
+	t := s.cf.transport
+	work := providerWork{attempt: true}
+	if present, err := t.Presence(ctx, g.RoomName); err == nil && len(present) > 0 {
+		ids := make([]string, 0, len(present))
+		for _, pp := range present {
+			ids = append(ids, pp.SessionID)
+		}
+		if err := t.Eject(ctx, g.RoomName, ids...); err == nil {
+			work.ejected = len(ids)
+		}
+	}
+	if err := t.CloseRoom(ctx, g.RoomName); err != nil {
+		work.failure = string(p.KindOf(err))
+		return work
+	}
+	switch _, err := t.GetRoom(ctx, g.RoomName); {
+	case errors.Is(err, p.ErrNotFound):
+		work.gone = true
+	case err == nil:
+		work.failure = "still_present"
+	default:
+		work.failure = string(p.KindOf(err))
+	}
+	return work
+}
+
+// TickResult is what one Tick did.
+type TickResult struct {
+	Swept       int
+	Transitions int
+	Closed      int
+	Ejected     int
+	Retired     int
+	Failures    int
+	// NextDueAt is the earliest due time of the epochs still queued (zero:
+	// none); the host schedules its next Tick for it.
+	NextDueAt time.Time
+	// More: a full batch was due; call Tick again at once.
+	More bool
+}
+
+// Tick is the host's lifecycle entry point: it sweeps up to TickBatch epochs
+// whose lifecycle work is due at or before now (the host's clock), in order
+// of due time, and reports when the next one is due. No timers, no
+// goroutines: the host calls it (a cron or delayed task) at NextDueAt and at
+// least every SweepInterval while anything is queued. Idempotent and safe
+// to run concurrently with other Ticks and with entries.
+func (s *Service) Tick(ctx context.Context, now time.Time) (TickResult, error) {
+	db, err := facade.GetSneatDB(ctx)
+	if err != nil {
+		return TickResult{}, err
+	}
+	rows, err := querySweeps(ctx, db, dal.WhereField("due", dal.LessThen, dueKey(now, "~")), TickBatch)
+	if err != nil {
+		return TickResult{}, err
+	}
+	var res TickResult
+	for _, r := range rows {
+		loc := Location{Product: coretypes.ExtID(r.Product), SpaceID: coretypes.SpaceID(r.SpaceID), MeetingID: r.MeetingID}
+		if !loc.valid() || r.Epoch < 1 {
+			res.Failures++
+			continue
+		}
+		out, err := s.sweepEpoch(ctx, loc, r.Epoch)
+		res.Swept++
+		res.Transitions, res.Ejected, res.Retired = res.Transitions+out.Transitions, res.Ejected+out.Ejected, res.Retired+out.Retired
+		if out.State == GateClosed && out.Transitions > 0 {
+			res.Closed++
+		}
+		if err != nil || out.Failed {
+			res.Failures++
+			if err != nil {
+				logus.Errorf(ctx, "meetingus room: sweep failed: session=%s epoch=%d: %v", loc.MeetingID, r.Epoch, err)
+			}
+		}
+	}
+	res.More = len(rows) == TickBatch
+	next, err := querySweeps(ctx, db, nil, 1)
+	if err != nil {
+		return res, err
+	}
+	if len(next) == 1 {
+		res.NextDueAt = next[0].DueAt
+	}
+	return res, nil
+}
+
+// querySweeps reads up to limit work-queue records in due order, optionally filtered.
+func querySweeps(ctx context.Context, rs dal.ReadSession, where dal.Condition, limit int) ([]SweepRecord, error) {
+	var qb dal.IQueryBuilder = dal.From(dal.NewCollectionRef(sweepsCollection, "", extKey())).NewQuery()
+	if where != nil {
+		qb = qb.Where(where)
+	}
+	q := qb.OrderBy(dal.AscendingField("due")).Limit(limit).
+		SelectIntoRecord(func() record.Record { return record.NewRecordWithData(SweepKey(Location{}, 0), &SweepRecord{}) })
+	reader, err := rs.ExecuteQueryToRecordsReader(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = reader.Close() }()
+	var out []SweepRecord
+	for len(out) < limit {
+		r, err := reader.Next()
+		if errors.Is(err, dal.ErrNoMoreRecords) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *r.Data().(*SweepRecord)) // SelectIntoRecord above makes every row one
+	}
+	return out, nil
+}

@@ -539,8 +539,12 @@ func (f *Fake) getRoom(name string) (int, []byte) {
 }
 
 func (f *Fake) deleteRoom(name string) (int, []byte) {
-	if _, ok := f.rooms[name]; !ok {
+	r, ok := f.rooms[name]
+	if !ok {
 		return apiError(http.StatusNotFound, "room not found")
+	}
+	for _, s := range r.sessions {
+		f.emit("participant.left", s) // deleting a room disconnects everyone in it
 	}
 	delete(f.rooms, name)
 	return reply(http.StatusOK, map[string]any{"deleted": true, "name": name})

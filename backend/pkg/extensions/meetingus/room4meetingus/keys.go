@@ -22,7 +22,18 @@ const (
 	credentialLogCollection = "credentialLog"
 	// connectionsCollection holds one connection-history document per alias of an epoch.
 	connectionsCollection = "connections"
+	// sweepsCollection is the lifecycle work queue (one record per epoch with work due).
+	sweepsCollection = "roomSweeps"
 )
+
+// SweepKey is ext/meetingus/roomSweeps/{digest(product, space, meeting, epoch)}.
+func SweepKey(l Location, epoch int) *record.Key {
+	return record.NewKeyWithParentAndID(extKey(), sweepsCollection, sweepID(l, epoch))
+}
+
+func sweepID(l Location, epoch int) string {
+	return digest("sweep", string(l.Product), string(l.SpaceID), l.MeetingID, strconv.Itoa(epoch))[:40]
+}
 
 var (
 	productPattern   = regexp.MustCompile(`^[a-z][a-z0-9]{1,31}$`)

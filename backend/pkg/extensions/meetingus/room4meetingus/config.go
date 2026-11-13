@@ -36,6 +36,14 @@ const (
 	MaxGateEntries = 800
 	// DefaultSettleTimeout bounds a final settle transaction (WithSettleTimeout).
 	DefaultSettleTimeout = 10 * time.Second
+	// DefaultSweepInterval is the longest an open epoch goes without a
+	// lifecycle sweep (WithSweepInterval).
+	DefaultSweepInterval = time.Minute
+	// MaxEpochs bounds the epochs of one room (rollovers after a move or a
+	// failed provider room); beyond it an entry is provider_unavailable.
+	MaxEpochs = 8
+	// TickBatch is the most epochs one Tick sweeps.
+	TickBatch = 50
 	// openAdmissionsSlack: one person may hold maxDevices+2 open admissions.
 	openAdmissionsSlack = 2
 	maxScheduleSpan     = 23 * time.Hour
@@ -136,6 +144,7 @@ type config struct {
 	readback     time.Duration
 	confirm      time.Duration
 	limiter      RateLimiter
+	sweep        time.Duration // the longest an open epoch goes without a lifecycle sweep (Tick)
 	feed         *ProviderFeed
 	bad          bool
 }
@@ -267,6 +276,11 @@ func WithSettleTimeout(d time.Duration) Option { return func(cf *config) { cf.se
 // WithRateLimiter replaces the default in-memory limiter (see DefaultRateLimits); nil keeps the default.
 func WithRateLimiter(l RateLimiter) Option { return func(cf *config) { cf.limiter = l } }
 
+// WithSweepInterval sets the longest an open epoch waits between two
+// lifecycle sweeps (Tick), the safety net for a missed schedule-change or
+// revocation trigger (5s..10min, default DefaultSweepInterval).
+func WithSweepInterval(d time.Duration) Option { return func(cf *config) { cf.sweep = d } }
+
 // WithSleep replaces the wait used between polls (tests).
 func WithSleep(f func(context.Context, time.Duration) error) Option {
 	return func(cf *config) { cf.sleep = f }
@@ -283,7 +297,8 @@ func (cf *config) validate() error {
 		within(cf.freshness, time.Second, time.Minute) && within(cf.claimTTL, 5*time.Second, 2*time.Minute) &&
 		within(cf.poll, time.Millisecond, 5*time.Second) && within(cf.work, 10*time.Second, 10*time.Minute) &&
 		within(cf.readback, time.Second, time.Minute) &&
-		within(cf.confirm, max(5*time.Second, cf.readback), 5*time.Minute) && within(cf.settle, time.Second, time.Minute) && cf.limiter != nil
+		within(cf.confirm, max(5*time.Second, cf.readback), 5*time.Minute) && within(cf.settle, time.Second, time.Minute) && cf.limiter != nil &&
+		within(cf.sweep, 5*time.Second, 10*time.Minute)
 	for id, b := range cf.products {
 		ok = ok && productPattern.MatchString(string(id)) && b.Authority != nil && b.Schedule != nil && b.Meetings != nil &&
 			b.Meetings.ExtensionID() == id && (!b.ConsentMemberStatusVisible || b.Disclosure != nil && b.Roster != nil)

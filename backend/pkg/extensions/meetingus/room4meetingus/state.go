@@ -41,6 +41,16 @@ type StateResult struct {
 	Present       int  // distinct people present (provider readback, cached)
 	PresenceKnown bool // false: the readback failed; the label is then Join
 	Label         Label
+	// Lifecycle (F11, additive) is derived on read from the schedule and the
+	// current epoch, never written by State: not_open, open, closing,
+	// closed, cancelled or moved; empty for a person the product refused.
+	Lifecycle Lifecycle
+	// EndsAt is the scheduled end; from it until ClosesAt only reconnects
+	// enter (the informal extension).
+	EndsAt time.Time
+	// RetryAfter is how long until the room opens (not_open, moved); zero
+	// otherwise.
+	RetryAfter time.Duration
 }
 
 func notFound() StateResult {
@@ -67,7 +77,7 @@ func (s *Service) State(ctx context.Context, req StateRequest) (StateResult, err
 	err := s.ro(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
 		var err error
 		gate = nil
-		if v, err = s.authorize(ctx, tx, b, req.UserID, req.Location, now, c.MinDecisionHorizon); err != nil || v.reason != "" {
+		if v, err = s.authorize(ctx, tx, b, req.UserID, req.Location, now, c.MinDecisionHorizon); err != nil || !lifecycleReason(v) {
 			return err
 		}
 		room := &RoomRecord{}
@@ -88,9 +98,26 @@ func (s *Service) State(ctx context.Context, req StateRequest) (StateResult, err
 	}
 	res := StateResult{Reason: v.reason, Class: v.reason.Class(), Label: LabelNone}
 	if !v.sched.OpensAt.IsZero() && v.reason.Class() != c.ClassService {
-		res.OpensAt, res.StartsAt, res.ClosesAt = v.sched.OpensAt, v.sched.StartsAt, closesAt(v.sched)
+		res.OpensAt, res.StartsAt, res.ClosesAt, res.EndsAt = v.sched.OpensAt, v.sched.StartsAt, closesAt(v.sched), v.sched.EndsAt
+		if gate != nil && gate.OccurrenceRevision == v.sched.OccurrenceRevision {
+			res.ClosesAt = gate.ClosesAt // the epoch's deadline, read when it was created
+		}
 	}
-	if v.reason != "" {
+	if lifecycleReason(v) {
+		_, known := gateParticipant(gate, req.UserID)
+		res.Lifecycle = lifecycleOf(v, gate, now, known)
+		if res.Lifecycle == LifecycleNotOpen || res.Lifecycle == LifecycleMoved {
+			res.RetryAfter = ceilSecond(v.sched.OpensAt.Sub(now))
+		}
+	}
+	if v.reason != "" || res.Lifecycle != LifecycleOpen {
+		if res.Reason == "" { // the epoch closed (or the extension has nobody to reconnect to)
+			r := c.ReasonEnded
+			if gate != nil {
+				r = gate.closedRefusal()
+			}
+			res.Reason, res.Class = r, r.Class()
+		}
 		return res, nil
 	}
 	res.Open, res.Label, res.PresenceKnown = true, LabelStart, true
@@ -106,6 +133,52 @@ func (s *Service) State(ctx context.Context, req StateRequest) (StateResult, err
 		res.Label = LabelJoin
 	}
 	return res, nil
+}
+
+// lifecycleReason: a verdict whose room lifecycle State reports (admissible,
+// or refused by the room's window or the occurrence's cancellation).
+func lifecycleReason(v verdict) bool {
+	switch v.reason {
+	case "", c.ReasonOpensLater, c.ReasonEnded, c.ReasonCancelled:
+		return true
+	}
+	return false
+}
+
+func gateParticipant(g *GateRecord, userID string) (ParticipantEntry, bool) {
+	if g == nil {
+		return ParticipantEntry{}, false
+	}
+	return g.participant(userID)
+}
+
+// lifecycleOf derives the room lifecycle on read (no write) from the verdict
+// at now and the current epoch's gate (nil: nobody ever entered), as the
+// person sees it: during the extension the room is open only to a person
+// who entered the epoch (known), a reconnect; for anyone else it is closed.
+func lifecycleOf(v verdict, gate *GateRecord, now time.Time, known bool) Lifecycle {
+	moved := gate != nil && v.sched.OccurrenceRevision != "" && gate.OccurrenceRevision != v.sched.OccurrenceRevision
+	switch {
+	case v.reason == c.ReasonCancelled:
+		return LifecycleCancelled
+	case moved && v.reason == c.ReasonOpensLater:
+		return LifecycleMoved
+	case v.reason == c.ReasonOpensLater:
+		return LifecycleNotOpen
+	case moved && v.reason == "" && !v.extension:
+		return LifecycleOpen // the next entry rolls the room over to a new epoch
+	case moved, gate == nil && v.reason != "", v.extension && !known:
+		return LifecycleClosed // the session ended (nobody ever entered, or its occurrence moved away)
+	case gate == nil:
+		return LifecycleOpen
+	case gate.State == GateClosed && gate.CloseReason == CloseCancelled, gate.State == GateClosing && gate.CloseReason == CloseCancelled:
+		return LifecycleCancelled
+	case gate.State == GateClosed:
+		return LifecycleClosed
+	case gate.State == GateClosing, !now.Before(gate.ClosesAt), v.reason == c.ReasonEnded:
+		return LifecycleClosing // the close is due or under way: "ending" until confirmed
+	}
+	return LifecycleOpen
 }
 
 // StatusRequest asks for the state of one earlier Enter request of the user.

@@ -104,3 +104,19 @@ func TestSignWebhookCompactsAndSignsAnyBody(t *testing.T) {
 		t.Fatal(w)
 	}
 }
+
+func TestDeletingARoomDisconnectsItsSessions(t *testing.T) {
+	f, _ := newFake(WithWebhooks(hookKey))
+	call(t, f, "POST", "/v1/rooms", createBody(roomName, t0.Unix()+3600, 5, true))
+	now := t0.Unix()
+	s, err := f.Join(roomName, mint(t, f, roomName, "alias-a-1", now, now+60))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.TakeWebhooks()
+	call(t, f, "DELETE", "/v1/rooms/"+roomName, "")
+	hs := decodeHooks(t, f.TakeWebhooks())
+	if len(hs) != 1 || hs[0].Type != "participant.left" || hs[0].Payload.SessionID != s || f.Leave(s) == nil {
+		t.Fatalf("%+v", hs)
+	}
+}

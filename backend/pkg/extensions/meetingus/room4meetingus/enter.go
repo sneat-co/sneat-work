@@ -94,6 +94,10 @@ type entry struct {
 	// plan is the agenda plan read after tx1 admitted the requester (nil:
 	// none or unavailable), pinned in tx2 (PR 79 R3-m3).
 	plan *PinnedPlan
+	// reconnect: an entry during the informal extension whose snapshot
+	// showed another participant still in the room (F11); tx2 and tx3 admit
+	// an extension entry only with it.
+	reconnect bool
 }
 
 type budgetDecision struct {
@@ -119,6 +123,10 @@ type step struct {
 	adm        AdmissionRecord
 	gate       GateRecord
 	checkSlots bool // every slot looks busy: decide them against a presence snapshot (ruling R2-M2)
+	// checkPeers: an entry during the extension: a snapshot must show
+	// another participant still in the room (alias is the requester's).
+	checkPeers bool
+	alias      string
 }
 
 // valid checks every client-supplied field before anything is stored.
@@ -306,10 +314,14 @@ func (e *entry) run(ctx context.Context) EnterResult {
 	}
 	e.owner = true
 	if _, err := e.ensureProvider(ctx, s1.epoch); err != nil {
+		var ce *closedError
+		if errors.As(err, &ce) {
+			return e.abandon(ctx, s1.epoch, ce.reason, false)
+		}
 		return e.abandon(ctx, s1.epoch, serviceReason(err), false)
 	}
 	call(e.s.hooks.afterProvider)
-	if s1.checkSlots {
+	if s1.checkSlots || s1.checkPeers {
 		// Every slot looks busy: decide them on a presence snapshot of the room
 		// at once (ruling R2-M2). Still finding out is the retryable
 		// checking_devices; a failed readback is the SERVICE refusal
@@ -323,10 +335,19 @@ func (e *entry) run(ctx context.Context) EnterResult {
 			logus.Warningf(ctx, "meetingus room: presence readback for entry failed: session=%s attempt=%s", e.loc.MeetingID, e.id)
 			return e.abandon(ctx, s1.epoch, c.ReasonPresenceUnavailable, false)
 		}
-		if _, err := e.s.applyReadback(ctx, e.loc, s1.epoch, sn, e.req.UserID); err != nil {
-			return e.abandon(ctx, s1.epoch, serviceReason(err), false)
+		if s1.checkSlots {
+			if _, err := e.s.applyReadback(ctx, e.loc, s1.epoch, sn, e.req.UserID); err != nil {
+				return e.abandon(ctx, s1.epoch, serviceReason(err), false)
+			}
 		}
 		e.snap = &sn
+		if s1.checkPeers {
+			// the extension admits a reconnect only while another participant
+			// remains (REQ:informal-extension)
+			if e.reconnect = sn.showsOther(s1.alias); !e.reconnect {
+				return e.abandon(ctx, s1.epoch, c.ReasonEnded, false)
+			}
+		}
 	}
 	// The agenda plan is read only for a requester tx1 admitted (PR 79
 	// R3-m3: a non-member causes no plan read) and pinned in tx2.
@@ -408,6 +429,10 @@ func (e *entry) tx1(ctx context.Context) (st step, err error) {
 			return err
 		}
 		if !roomRec.Exists() {
+			if v.extension { // nobody ever entered: there is nobody to reconnect to
+				st.done, st.res = true, refused(c.ReasonEnded, time.Time{})
+				return putAttempt(ctx, tx, att, attRec, attemptStateFor(c.ReasonEnded), c.ReasonEnded, now)
+			}
 			return e.createEpoch(ctx, tx, &st, v, meetingRec, att, attRec, now)
 		}
 		return e.joinEpoch(ctx, tx, &st, v, room.CurrentEpoch, att, attRec, now)
@@ -455,6 +480,7 @@ func (e *entry) createEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st
 		ClosesAt: closesAt(v.sched), Provider: ProviderRecord{State: ProviderNone, UpdatedAt: now},
 		Participants: []ParticipantEntry{}, Credentials: []CredentialEntry{}, Connections: []ConnectionEntry{},
 		OpenAdmissions: []OpenAdmissionEntry{{AdmissionID: adm.ID, UserID: adm.UserID, Deadline: adm.Deadline}}, Seq: 1, CreatedAt: now}
+	gate.event(EventOpened, "", "", now)
 	*loc = LocatorRecord{Account: cf.account, Mode: string(cf.mode), RoomName: name, Product: string(e.loc.Product),
 		SpaceID: string(e.loc.SpaceID), MeetingID: e.loc.MeetingID, Epoch: epoch, CreatedAt: now}
 	room := &RoomRecord{Product: string(e.loc.Product), SpaceID: string(e.loc.SpaceID), MeetingID: e.loc.MeetingID,
@@ -464,6 +490,7 @@ func (e *entry) createEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st
 		record.NewRecordWithData(EpochKey(e.loc, epoch), gate),
 		locRec,
 		record.NewRecordWithData(AdmissionKey(e.loc, epoch, adm.ID), &adm),
+		sweepRecord(e.loc, epoch, gate.dueAt(now, cf)), // the lifecycle work queue (Tick)
 	}
 	if !meetingRec.Exists() {
 		canonicalMeeting(meetingRec, string(e.loc.SpaceID), v.sched.RosterContactIDs)
@@ -497,14 +524,21 @@ func (e *entry) joinEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st *
 	w.tidy(now)
 	var r c.Reason
 	var wait time.Duration
-	pe, _ := gate.participant(e.req.UserID)
+	pe, known := gate.participant(e.req.UserID)
+	var lazy []record.Record // a lifecycle transition this entry found due (F11)
 	switch {
 	case gate.OccurrenceRevision != v.sched.OccurrenceRevision:
 		r = c.ReasonMoved // a moved occurrence never enters the old epoch; epoch rollover is the lifecycle task's
 	case gate.State != GateOpen:
-		r = c.ReasonEnded
+		r = gate.closedRefusal()
 	case gate.Provider.State == ProviderFailed:
 		r = c.ReasonProviderUnavailable
+	case !now.Before(gate.ClosesAt):
+		// the epoch's own deadline (read when it was created) has passed
+		gate.beginClose(CloseEnded, now)
+		lazy, r = append(w.records(e.loc, now), sweepRecord(e.loc, epoch, now)), c.ReasonEnded
+	case !now.Before(gate.EndsAt) && !known:
+		r = c.ReasonEnded // the extension admits reconnects only: this person never entered the epoch
 	case gate.openOf(e.req.UserID) >= v.dec.MaxDevices+openAdmissionsSlack:
 		r = c.ReasonTooManyDevices // one person cannot fill the gate with open admissions
 	case gate.freeSlot(e.req.UserID, pe.Alias, v.dec.MaxDevices) == 0:
@@ -523,8 +557,12 @@ func (e *entry) joinEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st *
 	if r != "" {
 		st.done, st.res, st.checkSlots = true, refused(r, time.Time{}), false
 		st.res.RetryAfter = wait
+		if err := tx.SetMulti(ctx, lazy); err != nil {
+			return err
+		}
 		return putAttempt(ctx, tx, att, attRec, attemptStateFor(r), r, now)
 	}
+	st.checkPeers, st.alias = !now.Before(gate.EndsAt), pe.Alias
 	*adm = e.newAdmission(v, epoch, now)
 	gate.OpenAdmissions = append(gate.OpenAdmissions, OpenAdmissionEntry{AdmissionID: adm.ID, UserID: adm.UserID, Deadline: adm.Deadline})
 	if err := tx.SetMulti(ctx, append(w.records(e.loc, now), admRec)); err != nil {
@@ -553,8 +591,10 @@ func (e *entry) noSlot(sc slotCheck, sn presenceSnapshot, now time.Time) (c.Reas
 	return c.ReasonCheckingDevices, retryAfter(sc, sn, e.s.cf.readback, now)
 }
 
-// recheck is the common fence of tx2 and tx3 against what tx1 bound.
-func recheck(v verdict, adm *AdmissionRecord, gate *GateRecord, now time.Time) c.Reason {
+// recheck is the common fence of tx2 and tx3 against what tx1 bound. During
+// the extension only a reconnect (a snapshot showed another participant)
+// passes.
+func recheck(v verdict, adm *AdmissionRecord, gate *GateRecord, now time.Time, reconnect bool) c.Reason {
 	switch {
 	case !now.Before(adm.Deadline):
 		return c.ReasonAdmissionExpired
@@ -565,6 +605,8 @@ func recheck(v verdict, adm *AdmissionRecord, gate *GateRecord, now time.Time) c
 	case v.sched.OccurrenceRevision != adm.OccurrenceRevision || adm.OccurrenceRevision != gate.OccurrenceRevision:
 		return c.ReasonMoved
 	case gate.State != GateOpen:
+		return gate.closedRefusal()
+	case !now.Before(gate.ClosesAt), !now.Before(gate.EndsAt) && !reconnect:
 		return c.ReasonEnded
 	case gate.Provider.State != ProviderReady:
 		return c.ReasonProviderUnavailable
@@ -660,7 +702,7 @@ func (e *entry) tx2(ctx context.Context, epoch int) (st step, err error) {
 		o.w.tidy(now)
 		r := v.reason
 		if r == "" {
-			r = recheck(v, adm, gate, now)
+			r = recheck(v, adm, gate, now, e.reconnect)
 		}
 		var alias string
 		var slot int
@@ -767,7 +809,7 @@ func (e *entry) tx3(ctx context.Context, epoch int, issued time.Time) (st step, 
 		}
 		r := v.reason
 		if r == "" {
-			r = recheck(v, adm, gate, now)
+			r = recheck(v, adm, gate, now, e.reconnect)
 		}
 		i := gate.credentialOf(adm.ID)
 		if r == "" && (i < 0 || gate.Credentials[i].RetiredAt != nil) {
