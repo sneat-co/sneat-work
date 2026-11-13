@@ -565,6 +565,16 @@ reason and the instant).
   concurrent ticks, sweeps and entries agree on exactly one `closing` and one
   `closed` event (tested with `-count=30`).
 
+- **Device slots (item 4, `pg-two-devices`).** A person enters on up to
+  `maxDevices` devices (the product's decision; 2 for a group member), each
+  on its own slot. A further device is refused `too_many_devices` (policy)
+  when the readback shows every slot connected, `checking_devices` (retry)
+  while it cannot tell yet (rulings R2-M1/R2-M2). **Ruling:** there is no
+  "Continue here?" displacement: a further device never ejects, bans or
+  supersedes a connected one; a slot frees only by the retirement rule (a
+  leave or two readbacks, after expiry + F). The post-expiry eject of the
+  member's own stale slot stays a product decision (below).
+
 ## Later work (not in this package yet)
 
 Recording holds (`held`), reconciliation of abandoned admissions and
