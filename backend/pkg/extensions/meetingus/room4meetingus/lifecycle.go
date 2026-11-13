@@ -302,6 +302,9 @@ type SweepOutcome struct {
 	Ejected     int // revoked participants confirmed gone
 	Retired     int // credentials retired by the sweep's readback
 	Failed      bool
+	// AccountMismatch: the epoch's room belongs to another provider account
+	// or mode; no provider step ran (review minor 7, review 2 minor 4).
+	AccountMismatch bool
 	// NextDue is when the epoch needs its next sweep; zero: never (closed, or no room).
 	NextDue time.Time
 }
@@ -382,6 +385,7 @@ func (s *Service) sweepEpoch(ctx context.Context, loc Location, epoch int) (Swee
 	if g.State == GateClosing && !g.dueAt(s.now(), &s.cf).After(s.now()) {
 		work := s.cleanup(ctx, g)
 		out.Failed = out.Failed || work.failure != ""
+		out.AccountMismatch = out.AccountMismatch || work.failure == failureAccountMismatch
 		if g, err = s.advance(ctx, b, loc, epoch, work, &out); err != nil || g == nil {
 			return out, err
 		}
@@ -524,6 +528,10 @@ func (s *Service) applyLifecycle(g *GateRecord, in lifecycleInput, now time.Time
 		cl := g.Cleanup
 		cl.Ejected += in.work.ejected
 		if in.work.gone {
+			if cl.GoneAt == nil {
+				at := now
+				cl.GoneAt = &at
+			}
 			g.finishClose(now)
 		} else {
 			cl.Attempts++
@@ -575,7 +583,7 @@ func (s *Service) maintainOpen(ctx context.Context, loc Location, epoch int, g *
 		return providerWork{snap: &presenceSnapshot{At: now}, noRoom: true}
 	}
 	if !s.sameAccount(ctx, g) {
-		out.Failed = true
+		out.Failed, out.AccountMismatch = true, true
 		return providerWork{probed: true, failed: true}
 	}
 	work := s.ban(ctx, g.RoomName, bans)
@@ -614,7 +622,12 @@ func (s *Service) cleanup(ctx context.Context, g *GateRecord) providerWork {
 		return providerWork{attempt: true, gone: true}
 	}
 	if !s.sameAccount(ctx, g) {
-		return providerWork{attempt: true, failure: "account_mismatch"}
+		return providerWork{attempt: true, failure: failureAccountMismatch}
+	}
+	if g.Cleanup != nil && g.Cleanup.GoneAt != nil {
+		// a readback already found no room (a close finishing in batches,
+		// review 2 minor 5): no provider call again
+		return providerWork{attempt: true, gone: true}
 	}
 	t := s.cf.transport
 	work := providerWork{attempt: true}
@@ -662,6 +675,8 @@ func (s *Service) sameAccount(ctx context.Context, g *GateRecord) bool {
 	return false
 }
 
+const failureAccountMismatch = "account_mismatch"
+
 // TickResult is what one Tick did.
 type TickResult struct {
 	Swept       int
@@ -678,6 +693,9 @@ type TickResult struct {
 	// Restored counts parked rows this Tick put back in the queue after
 	// ParkedRetryAfter (they are swept like any other row).
 	Restored int
+	// AccountMismatch counts epochs swept whose room belongs to another
+	// provider account or mode (no provider step; a configuration error).
+	AccountMismatch int
 	// NextDueAt is the earliest due time of the epochs still queued (zero:
 	// none); the host schedules its next Tick for it.
 	NextDueAt time.Time
@@ -783,6 +801,9 @@ func (s *Service) tickRow(ctx context.Context, r sweepRow, res *TickResult) {
 	res.Transitions, res.Ejected, res.Retired = res.Transitions+out.Transitions, res.Ejected+out.Ejected, res.Retired+out.Retired
 	if out.State == GateClosed && out.Transitions > 0 {
 		res.Closed++
+	}
+	if out.AccountMismatch {
+		res.AccountMismatch++
 	}
 	switch {
 	case err != nil:

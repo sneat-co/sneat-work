@@ -573,6 +573,8 @@ func (e *entry) joinEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st *
 	case r != "":
 	case gate.State != GateOpen:
 		r = gate.closedRefusal()
+	case gate.Account != e.s.cf.account || gate.Mode != string(e.s.cf.mode):
+		r = c.ReasonProviderUnavailable // another account's room: no provider call, no token (review 2 minor 4)
 	case !now.Before(gate.ClosesAt):
 		// the epoch's own deadline (read when it was created) has passed
 		gate.beginClose(CloseEnded, now)
@@ -650,6 +652,18 @@ func (e *entry) noSlot(g *GateRecord, alias string, maxDevices int, sc slotCheck
 // recheck is the common fence of tx2 and tx3 against what tx1 bound. During
 // the extension only a reconnect (a snapshot showed another participant)
 // passes.
+func (e *entry) recheck(v verdict, adm *AdmissionRecord, gate *GateRecord, now time.Time) c.Reason {
+	if r := recheck(v, adm, gate, now, e.reconnect); r != "" {
+		return r
+	}
+	if gate.Account != e.s.cf.account || gate.Mode != string(e.s.cf.mode) {
+		// a token from this account cannot open a room of another (review 2
+		// minor 4); the sweep logs and counts the mismatch
+		return c.ReasonProviderUnavailable
+	}
+	return ""
+}
+
 func recheck(v verdict, adm *AdmissionRecord, gate *GateRecord, now time.Time, reconnect bool) c.Reason {
 	switch {
 	case !now.Before(adm.Deadline):
@@ -769,7 +783,7 @@ func (e *entry) tx2(ctx context.Context, epoch int) (st step, err error) {
 		o.w.tidy(now)
 		r := v.reason
 		if r == "" {
-			r = recheck(v, adm, gate, now, e.reconnect)
+			r = e.recheck(v, adm, gate, now)
 		}
 		var alias string
 		var slot int
@@ -876,7 +890,7 @@ func (e *entry) tx3(ctx context.Context, epoch int, issued time.Time) (st step, 
 		}
 		r := v.reason
 		if r == "" {
-			r = recheck(v, adm, gate, now, e.reconnect)
+			r = e.recheck(v, adm, gate, now)
 		}
 		i := gate.credentialOf(adm.ID)
 		if r == "" && (i < 0 || gate.Credentials[i].RetiredAt != nil) {

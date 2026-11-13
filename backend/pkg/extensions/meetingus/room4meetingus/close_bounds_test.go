@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/internal/dailyfake"
 )
 
@@ -28,12 +29,17 @@ func TestCloseRetiresInBoundedTransactions(t *testing.T) {
 	for _, cr := range g.Credentials {
 		live += btoi(cr.RetiredAt == nil)
 	}
-	if g.State != GateClosing || live == 0 || live > 51 {
-		t.Fatalf("%s live=%d", g.State, live)
+	if g.State != GateClosing || live == 0 || live > 51 || g.Cleanup.GoneAt == nil {
+		t.Fatalf("%s live=%d %+v", g.State, live, g.Cleanup)
 	}
+	// review 2 minor 5: the next batch makes no provider call again
+	calls := e.tr.providerCalls()
 	e.clk.Add(time.Second)
 	e.tick()
 	e.assertClosed(1, CloseEnded)
+	if e.tr.providerCalls() != calls {
+		t.Fatal("provider cleanup repeated", e.tr.providerCalls()-calls)
+	}
 }
 
 // Review minor 6: a create with an unknown outcome keeps its claim; a
@@ -63,11 +69,19 @@ func TestCleanupRefusesAnotherAccount(t *testing.T) {
 	e.editGate(func(g *GateRecord) { g.Account = "other" })
 	calls := e.tr.providerCalls()
 	e.clk.Set(tStart.Add(21 * time.Minute))
-	if r := e.tick(); r.Failures != 1 || e.tr.providerCalls() != calls {
+	if r := e.tick(); r.Failures != 1 || r.AccountMismatch != 1 || e.tr.providerCalls() != calls {
+		t.Fatalf("%+v", r)
+	}
+	// review 2 minor 4: no entry mints a token for a room of another account
+	tokens := e.tr.tokens.Load()
+	if r := e.enter("u1", 7); r.Reason != c.ReasonProviderUnavailable || e.tr.tokens.Load() != tokens || e.tr.providerCalls() != calls {
 		t.Fatalf("%+v", r)
 	}
 	e.clk.Set(tStart.Add(30 * time.Minute))
 	e.tick()
+	if r := e.tick(); r.AccountMismatch != 0 { // backing off: not swept again yet
+		t.Fatalf("%+v", r)
+	}
 	if g := e.gate(1); g.State != GateClosing || g.Cleanup == nil || g.Cleanup.LastFailure != "account_mismatch" || e.tr.providerCalls() != calls {
 		t.Fatalf("%+v", g.Cleanup)
 	}
@@ -78,5 +92,17 @@ func TestFinishCloseSkipsRetired(t *testing.T) {
 	g := &GateRecord{State: GateClosing, Credentials: []CredentialEntry{{AdmissionID: "a", RetiredAt: &at, RetiredBy: "leave"}, {AdmissionID: "b"}}}
 	if !g.finishClose(tStart) || g.State != GateClosed || g.Credentials[0].RetiredBy != "leave" || g.Credentials[1].RetiredBy != retiredRoomClosed {
 		t.Fatalf("%+v", g)
+	}
+}
+
+// The tx2/tx3 fence: a gate whose account changed after tx1 mints nothing.
+func TestEntryFenceRefusesAnotherAccount(t *testing.T) {
+	e := newEnv(t)
+	e.clk.Set(tStart)
+	e.mustAdmit("u1", 1)
+	tokens := e.tr.tokens.Load()
+	e.svc.hooks.afterTx1 = func() { e.editGate(func(g *GateRecord) { g.Mode = "live" }) }
+	if r := e.enter("u2", 2); r.Reason != c.ReasonProviderUnavailable || e.tr.tokens.Load() != tokens {
+		t.Fatalf("%+v", r)
 	}
 }

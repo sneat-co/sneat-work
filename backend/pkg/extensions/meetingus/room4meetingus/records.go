@@ -378,6 +378,9 @@ type CleanupRecord struct {
 	Ejected int `json:"ejected,omitempty" firestore:"ejected,omitempty"`
 	// LastFailure is the provider error kind of the last failed attempt.
 	LastFailure string `json:"lastFailure,omitempty" firestore:"lastFailure,omitempty"`
+	// GoneAt: when a readback first found no provider room; later sweeps
+	// of the close (credential retirement in batches) make no provider call.
+	GoneAt *time.Time `json:"goneAt,omitempty" firestore:"goneAt,omitempty"`
 }
 
 // EjectionEntry is one revoked participant of an epoch: banned from the
