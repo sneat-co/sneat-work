@@ -87,8 +87,9 @@ const EndEarlyLapse = 60 * time.Second
 // before the scheduled end (m3, 2026-11-13).
 const EndEarlyMargin = 5 * time.Second
 
-// SlotKind classifies a plan slot. Only KindTurn slots can be skipped,
-// extended or reordered and take part in late-joiner appending. KindClosing is
+// SlotKind classifies a plan slot. Only KindTurn and KindTopic slots can be
+// skipped, extended or marked done; only KindTurn slots are reordered, wait
+// for an absent owner and are listed in Result.Pending. KindClosing is
 // anchored to the scheduled end. Any other non-empty kind is accepted and run
 // in plan order.
 type SlotKind string
@@ -98,18 +99,28 @@ const (
 	KindOpening SlotKind = "opening"
 	KindTurn    SlotKind = "turn"
 	KindClosing SlotKind = "closing"
+	// KindTopic is a timeboxed agenda item (T1, 2026-11-13): a planned
+	// duration, a Title and an optional owner who presents it. A topic never
+	// waits for or skips an absent owner; it runs in plan order like a turn
+	// and follows the same MinTurn / no_time rules.
+	KindTopic SlotKind = "topic"
 )
 
 // PlanSlot is one product-supplied slot.
 type PlanSlot struct {
-	// ID is unique within the plan and non-empty.
+	// ID is unique within the plan and non-empty. For a KindTopic slot a
+	// product should use its own stable item id, so decisions, follow-ups and
+	// carry-over can be keyed by the slot id of the result.
 	ID   string
 	Kind SlotKind
 	// Duration is the planned duration, > 0.
 	Duration time.Duration
 	// OwnerID is the participant who speaks. Required and unique for KindTurn
 	// (the plan lists the expected members in the product's order); optional otherwise.
+	// A topic's owner presents it but is not a gate and is not added to the roster.
 	OwnerID string
+	// Title is passed through to SlotResult.Title and the wire slot (optional).
+	Title string
 }
 
 // Plan is the product-supplied ordered plan. The package applies no product
@@ -145,7 +156,9 @@ const (
 	AdjEndEarlyRequest AdjustmentKind = "end_early_request"
 	AdjEndEarlyApprove AdjustmentKind = "end_early_approve"
 	// AdjDone: the current turn's owner ends their own turn early; it is
-	// done (not re-queued) and the next slot starts at once.
+	// done (not re-queued) and the next slot starts at once. For a topic: its
+	// owner, or the master when the topic has no owner or the owner is not
+	// connected.
 	AdjDone AdjustmentKind = "done"
 	// AdjEndEarlyDecline: a voter declines the open end-early request; it
 	// cannot pass (every voter must approve), so it ends at once as declined.
@@ -238,6 +251,8 @@ type SlotResult struct {
 	ID      string
 	Kind    SlotKind
 	OwnerID string
+	// Title is the plan slot's title ("" for late-joiner turns).
+	Title   string
 	Attempt int
 	// Late marks a turn appended for a late joiner.
 	Late     bool
@@ -266,6 +281,14 @@ type SlotResult struct {
 type PendingTurn struct {
 	SlotID  string
 	OwnerID string
+}
+
+// NextSlot is the first turn or topic that has not started (Result.Next).
+type NextSlot struct {
+	SlotID  string
+	OwnerID string
+	Kind    SlotKind
+	Title   string
 }
 
 // EarlyEndOutcome is the state of an end-early request.
@@ -314,7 +337,8 @@ const (
 	WaitGrace WaitReason = "grace"
 	// WaitAbsent: every remaining turn-owner is absent.
 	WaitAbsent WaitReason = "absent"
-	// WaitNoFit: someone is connected but less than MinTurn remains before the closing.
+	// WaitNoFit: someone is connected (or a topic is queued) but less than MinTurn remains
+	// before the closing. For lists the connected turn owners (none for a topic).
 	WaitNoFit WaitReason = "no_fit"
 )
 
@@ -387,8 +411,11 @@ type Result struct {
 	// Observers are participants with evidence who are not expected members; they never get a turn.
 	Observers []string
 	// Master is the current meeting master ("" for none).
-	Master  string
+	Master string
+	// Pending lists the turns (only) that have not started, in start order.
 	Pending []PendingTurn
+	// Next is the first turn or topic that has not started (nil when none).
+	Next *NextSlot
 	// Informal is true in PhaseInformal and PhaseExtension.
 	Informal bool
 	// StructuredEnd is when the structured agenda ends (projected before it has happened) and
