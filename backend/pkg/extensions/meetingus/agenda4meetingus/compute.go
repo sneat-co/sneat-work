@@ -245,10 +245,18 @@ func (s *sim) requeue(sl *slot, r *rec, reason string) {
 	r.Status = StatusDropped
 }
 
-func (s *sim) fits() bool {
+func (s *sim) fits() bool { return s.fitsMin(s.in.Plan.MinTurn) }
+
+// fitsMin: something remains before the closing anchor, at least least.
+func (s *sim) fitsMin(least time.Duration) bool {
 	left := s.c.Sub(s.t)
-	return left > 0 && left >= s.in.Plan.MinTurn
+	return left > 0 && left >= least
 }
+
+// topicFits: a topic starts when at least min(MinTurn, its planned duration)
+// remains before the closing anchor (PR 80 m1: a short topic that fits whole
+// is never dropped for MinTurn).
+func (s *sim) topicFits(sl *slot) bool { return s.fitsMin(min(s.in.Plan.MinTurn, sl.planned)) }
 
 // discover appends a turn for every expected member without a plan turn who has joined (as far as
 // the view at t knows), in order of first join. Without a LateTurnDuration they get no turn.
@@ -313,11 +321,11 @@ func (s *sim) endReason() string {
 // pick returns the index of the first runnable queue entry. A first-attempt
 // turn whose owner is not connected blocks the queue until its boundary has
 // aged Grace (the owner may still arrive); then it is skipped (restart is true).
-// A topic never looks at its owner: it runs when it fits (MinTurn), as a turn would.
+// A topic never looks at its owner: it runs when it fits (topicFits).
 func (s *sim) pick() (idx int, restart bool) {
 	for i, sl := range s.queue {
 		if sl.kind == KindTopic {
-			if s.fits() {
+			if s.topicFits(sl) {
 				return i, false
 			}
 			continue
@@ -808,8 +816,9 @@ func (s *sim) apply(a Adjustment) Error {
 			return ErrNotATurn
 		}
 		if s.cur.owner != a.By {
-			// a topic without an owner, or whose owner is not connected, is closed by the master (T1)
-			if s.cur.kind != KindTopic || s.cur.owner != "" && s.connected(s.cur.owner, a.At) {
+			// a topic without an owner, or whose owner has been gone longer than
+			// Grace (a blip keeps it theirs, PR 80 m2), is closed by the master (T1)
+			if s.cur.kind != KindTopic || s.cur.owner != "" && s.connectedView(s.cur.owner, a.At, a.At, s.g) {
 				return ErrNotSpeaker
 			}
 			if s.master != a.By {

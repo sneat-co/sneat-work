@@ -14,6 +14,7 @@ type controls struct {
 	hasCur              bool
 	curKind             SlotKind
 	curOwner            string
+	curOwnerHeld        bool // the current owner is connected, or gone for at most Grace (PR 80 m2)
 	curExtUsed          bool
 	queueTurns          []string
 	open                bool
@@ -31,6 +32,7 @@ func (s *sim) controls() controls {
 	}
 	if s.cur != nil {
 		c.hasCur, c.curKind, c.curOwner, c.curExtUsed = true, s.cur.kind, s.cur.owner, s.cur.extUsed
+		c.curOwnerHeld = s.cur.owner != "" && s.connectedView(s.cur.owner, s.now, s.now, s.g)
 	}
 	for _, sl := range s.queue {
 		if sl.kind == KindTurn {
@@ -128,7 +130,7 @@ func (c controls) check(kind AdjustmentKind, by string, order []string) Error {
 			return err
 		}
 		if c.curOwner != by {
-			if c.curKind != KindTopic || c.curOwner != "" && c.connected[c.curOwner] {
+			if c.curKind != KindTopic || c.curOwnerHeld {
 				return ErrNotSpeaker
 			}
 			if c.master != by {

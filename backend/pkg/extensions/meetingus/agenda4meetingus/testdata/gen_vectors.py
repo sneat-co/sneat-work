@@ -365,4 +365,19 @@ vec("done-while-paused-next-topic-starts-paused",PZ([ad("master_set",10,"P"),ad(
  cp(150,paused=True,pausedAtSec=120,currentSlot="k2#1",speaker="N",slotElapsedMs=0,slotRemainingMs=200000,
     slotsPartial=[sl("k1","done",60,120,truncated=True),sl("k2","current",120,320)])],
  "T1: the pause stays with the meeting: the next topic starts paused")
+# ---- PR 80 minors (2026-11-13) ------------------------------------------------------------------
+vec("short-topic-fits-whole-under-min-turn",inp(plan={"slots":[op(60),topic("k1",975,None,"Main"),turn("tB","B",30),topic("k2",300,None,"Long"),topic("k3",30,None,"Short"),cl(120)]},
+     allc=["B"],expected=[],minTurnSec=90),[
+ cp(1050,currentSlot="k3#1",speaker="",slotElapsedMs=15000,slotRemainingMs=15000,
+    slotsPartial=[sl("k1","done",60,1035,truncated=False),sl("k3","current",1035,1065,truncated=False)]),
+ cp(1070,phase="waiting",currentSlot="",waitingReason="no_fit",waitingFor=["B"],waitingUntilSec=1080,
+    slotsPartial=[sl("k3","done",1035,1065),sl("tB","dropped",1080,1080,skipReason="no_time"),sl("k2","dropped",1080,1080,skipReason="no_time")]),
+ cp(1100,currentSlot="close#1",slotsPartial=[sl("close","current",1080,1200)])],
+ "PR 80 m1: a topic needs min(MinTurn, its planned duration) before C: at 1035, 45 s remain; the 30 s topic k3 runs whole, while the 30 s turn tB still needs MinTurn 90 s and the 300 s topic k2 needs 90 s: both wait (no_fit) and are dropped no_time at C; a later item that fits uses the time an earlier one cannot")
+vec("master-done-waits-for-the-owner-gone-longer-than-grace",inp(plan={"slots":[op(60),topic("k1",300,"M","Budget"),topic("k2",200),cl(120)]},
+     conns={"P":[J(-60)],"M":[J(-60,100)]},expected=[],
+     adj=[ad("master_set",10,"P"),ad("done",115,"P"),ad("done",140,"P")]),[
+ cp(150,currentSlot="k2#1",speaker="",rejected=[{"index":1,"err":"not_speaker"}],
+    slotsPartial=[sl("k1","done",60,140,truncated=True),sl("k2","current",140,340),sl("close","pending",340,460)])],
+ "PR 80 m2: M left at 100; at 115 (gone 15 s, within Grace 30 s) the topic is still M's: the master's done is not_speaker; at 140 (gone 40 s) the master closes it")
 json.dump({"schema":"agenda4meetingus golden vectors v2 (see ../README.md 'Golden vectors').","epoch":"2026-11-12T19:00:00Z","plans":{"P1":P1},"vectors":V},open(OUT,"w"),indent=1)
