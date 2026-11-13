@@ -115,33 +115,46 @@ func TestStalePresenceNeverRetires(t *testing.T) {
 
 // superseded_live from events is derived from the document, so it does not
 // depend on the order events arrive in; a leave before the supersession
-// clears it.
+// clears it. Each one stays unresolved (unsafe to record) until two clean
+// readbacks follow it (Cleared after it; R3-m2), and stays a gap for good.
 func TestSupersededLiveFromEvents(t *testing.T) {
 	at := tStart.Add(10 * time.Minute)
 	j := at.Add(-time.Minute)
 	sp := Supersession{Slot: 1, At: at, Through: at.Add(-DefaultPresenceFreshness)}
 	before, after := at.Add(-time.Second), at.Add(time.Minute)
 	for _, tc := range []struct {
-		name     string
-		s        SessionFact
-		reappear bool
-		want     bool
+		name       string
+		s          SessionFact
+		reappear   bool
+		cleared    time.Time
+		ever, live bool
 	}{
-		{"left after the supersession", SessionFact{Slot: 1, JoinAt: &j, LeaveAt: &after, JoinReceivedAt: &j}, false, true},
-		{"left before it", SessionFact{Slot: 1, JoinAt: &j, LeaveAt: &before, JoinReceivedAt: &j}, false, false},
-		{"open, join heard of after it", SessionFact{Slot: 1, JoinAt: &j, JoinReceivedAt: &after}, false, true},
-		{"open, known at the supersession (lost leave)", SessionFact{Slot: 1, JoinAt: &j, JoinReceivedAt: &j}, false, false},
-		{"another slot", SessionFact{Slot: 2, JoinAt: &j, LeaveAt: &after, JoinReceivedAt: &j}, false, false},
-		{"a newer device", SessionFact{Slot: 1, JoinAt: &after, LeaveAt: &after, JoinReceivedAt: &after}, false, false},
-		{"no join instant", SessionFact{Slot: 1, LeaveAt: &after}, false, false},
-		{"a readback showed it", SessionFact{Slot: 1, JoinAt: &j, JoinReceivedAt: &j}, true, true},
+		{"left after the supersession", SessionFact{Slot: 1, JoinAt: &j, LeaveAt: &after, JoinReceivedAt: &j}, false, time.Time{}, true, true},
+		{"left after it, cleared after the leave", SessionFact{Slot: 1, JoinAt: &j, LeaveAt: &after, JoinReceivedAt: &j}, false,
+			after.Add(time.Second), true, false},
+		{"left before it", SessionFact{Slot: 1, JoinAt: &j, LeaveAt: &before, JoinReceivedAt: &j}, false, time.Time{}, false, false},
+		{"open, join heard of after it", SessionFact{Slot: 1, JoinAt: &j, JoinReceivedAt: &after}, false, time.Time{}, true, true},
+		{"open, heard of after it, cleared later", SessionFact{Slot: 1, JoinAt: &j, JoinReceivedAt: &after}, false,
+			after.Add(time.Second), true, false},
+		{"open, heard of after it, cleared before", SessionFact{Slot: 1, JoinAt: &j, JoinReceivedAt: &after}, false, after, true, true},
+		{"open, known at the supersession (lost leave)", SessionFact{Slot: 1, JoinAt: &j, JoinReceivedAt: &j}, false, time.Time{}, false, false},
+		{"another slot", SessionFact{Slot: 2, JoinAt: &j, LeaveAt: &after, JoinReceivedAt: &j}, false, time.Time{}, false, false},
+		{"a newer device", SessionFact{Slot: 1, JoinAt: &after, LeaveAt: &after, JoinReceivedAt: &after}, false, time.Time{}, false, false},
+		{"no join instant", SessionFact{Slot: 1, LeaveAt: &after}, false, time.Time{}, false, false},
+		{"a readback showed it", SessionFact{Slot: 1, JoinAt: &j, JoinReceivedAt: &j}, true, time.Time{}, true, true},
+		{"a readback showed it, cleared later", SessionFact{Slot: 1, JoinAt: &j, JoinReceivedAt: &j}, true,
+			after.Add(time.Second), true, false},
 	} {
 		d := ConnectionsRecord{Sessions: []SessionFact{tc.s}, Supersessions: []Supersession{sp}}
 		if tc.reappear {
 			d.Reappeared = []SlotTime{{Slot: 1, At: after}}
 		}
-		if d.SupersededLive() != tc.want {
-			t.Error(tc.name)
+		if !tc.cleared.IsZero() {
+			d.Cleared = &tc.cleared
+		}
+		ever, _ := d.contradictions()
+		if len(ever) > 0 != tc.ever || d.UnresolvedLive() != tc.live || slices.Contains(d.Gaps(), AnomalySupersededLive) != tc.ever {
+			t.Error(tc.name, ever)
 		}
 	}
 	// beyond the cap the last entry widens to every slot

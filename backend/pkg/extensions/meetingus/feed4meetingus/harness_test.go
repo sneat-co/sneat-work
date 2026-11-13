@@ -343,6 +343,12 @@ func verifier(t *testing.T) p.WebhookVerifier {
 
 func newEnv(t *testing.T, fakeOpts ...dailyfake.Option) *env {
 	t.Helper()
+	return newEnvSpan(t, 20*time.Minute, fakeOpts...)
+}
+
+// newEnvSpan is newEnv for a meeting of the given length (plus 10 minutes' extension).
+func newEnvSpan(t *testing.T, span time.Duration, fakeOpts ...dailyfake.Option) *env {
+	t.Helper()
 	e := &env{t: t, clk: &clock{t: tStart.Add(-5 * time.Minute)}, db: newRecDB()}
 	e.fake = dailyfake.New(e.clk.Now, append([]dailyfake.Option{dailyfake.WithWebhooks(hookKey)}, fakeOpts...)...)
 	client, err := daily4meetingus.New(daily4meetingus.Config{Mode: p.ModeTest, RoomHost: "fake.daily.test",
@@ -360,7 +366,7 @@ func newEnv(t *testing.T, fakeOpts ...dailyfake.Option) *env {
 		return allow(q.UserID, q.At, kind), nil
 	})
 	sched := roomtest.NewSchedule(c.Schedule{MeetingID: meetingID, OccurrenceRevision: "rev1", OpensAt: tStart.Add(-5 * time.Minute),
-		StartsAt: tStart, EndsAt: tStart.Add(20 * time.Minute), ExtensionMinutes: 10, Kind: c.SessionGroup, SeriesID: "series1"})
+		StartsAt: tStart, EndsAt: tStart.Add(span), ExtensionMinutes: 10, Kind: c.SessionGroup, SeriesID: "series1"})
 	e.ctx = facade.WithSneatDB(context.Background(), e.db)
 	e.svc, err = room4meetingus.New(room4meetingus.WithClock(e.clk.Now), room4meetingus.WithTransport(account, p.ModeTest, client),
 		room4meetingus.WithAliasKey(p.NewSecret(aliasKey)), room4meetingus.WithIntentRecovery(recovery{}),

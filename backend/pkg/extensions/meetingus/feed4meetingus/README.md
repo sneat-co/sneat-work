@@ -63,13 +63,24 @@ marked where it applies.
      ERROR. The event stays `received` and `pending`. A duplicate delivery of
      a pending event retries it too.
    - **The retry chain cannot be lost (ruling R2-M3).** `Process` itself
-     reschedules on every path that leaves the event pending: a retry that
-     fires before `nextAttemptAt` reschedules for the due time; any storage
-     failure reschedules with backoff by the event's age (each retry about
-     doubles it, 1 min..1 h; 1 min when the event could not even be read).
-     The `EventRetry` contract is at-least-once: the host must retry a
-     failed delayed task rather than drop it, and `ListUnprocessed` remains
-     the safety net.
+     reschedules on every path that leaves the event pending: a run before
+     `nextAttemptAt` makes sure the due time is scheduled; any storage
+     failure reschedules too. The `EventRetry` contract is at-least-once:
+     the host must retry a failed delayed task rather than drop it, and
+     `ListUnprocessed` remains the safety net.
+   - **Scheduling is idempotent (ruling R3-M1).** The inbox record keeps
+     `scheduledFor`, the due time of the retry last asked for. A retry is
+     asked for only when none is recorded at or before the due time and
+     still ahead, so sweeper passes, duplicate deliveries and duplicate tasks
+     add nothing (one unmatched event with a sweeper every minute for 2 h:
+     one schedule per due time). A failed `Process` cannot record, so it
+     asks for the end of a fixed grid window instead (1 min, doubling with
+     the event's age up to 32 min; 1 min when the event could not be read):
+     every failing run in one window asks for the same due time. Each
+     `RetryEvent(eventID, notBefore)` call is identified by
+     `room4meetingus.RetryKey(eventID, notBefore)`; the binding must
+     schedule at most one task per key (a named task) and treat a repeat as
+     success, which collapses the failure path's repeats.
    - `ListUnprocessed(ctx, after, limit)` pages over the pending events in
      order of receipt, with a cursor (`queue`: fixed-width `receivedAt` + `~`
      + id, present only while pending) and a limit of 1..500. Old unmatched
@@ -161,7 +172,10 @@ marked where it applies.
       are decidable, superseding the old credential, which stays in the
       recording safety set; retirement and marker removal need a leave or a
       second readback. A superseded device that reappears is
-      `superseded_live` (manual; the room becomes unsafe to record). Refusals
+      `superseded_live`; a device whose absence two readbacks confirmed that
+      reappears is `retired_live` (R3-m1). Both are manual gaps for good;
+      the room is unsafe to record only while one is unresolved (R3-m2, see
+      `../room4meetingus/README.md`). Refusals
       while the room is still finding out are the retryable
       `checking_devices` with `retryAfter`; `too_many_devices` only when a
       readback shows every slot connected; a failed readback is
@@ -180,7 +194,7 @@ marked where it applies.
       `lost_leave` (open after close + grace, or shown ended by two readbacks),
       `duration_unknown`, `join_unknown`, `overflow`;
     - **(c) always manual** — `conflict`, `malformed`, `expired_unmatched`,
-      `stalled`, `join_unattributed`, `superseded_live`, and the other
+      `stalled`, `join_unattributed`, `superseded_live`, `retired_live`, and the other
       anomalies (`join_after_close`, `join_unrevealed`).
 
     `Complete` is false while any gap of any class exists, including a
@@ -213,8 +227,8 @@ marked where it applies.
 
 | Path | Record |
 |---|---|
-| `ext/meetingus/providerInbox/{digest}` | `InboxRecord`: one provider event in neutral form. It holds `providerAt` and `receivedAt`, the state, `pending`, `queue` and `nextAttemptAt` (retries), `blocksRoom` (completeness), plus the room it was applied to |
-| `spaces/{s}/ext/meetingus/rooms/{id}/epochs/{e}/connections/{alias}` | `room4meetingus.ConnectionsRecord`: the alias's sessions, overflow joins, per-slot omission runs and confirmed absences, the latest applied readback, supersessions and reappearances |
+| `ext/meetingus/providerInbox/{digest}` | `InboxRecord`: one provider event in neutral form. It holds `providerAt` and `receivedAt`, the state, `pending`, `queue`, `nextAttemptAt` and `scheduledFor` (retries), `blocksRoom` (completeness), plus the room it was applied to |
+| `spaces/{s}/ext/meetingus/rooms/{id}/epochs/{e}/connections/{alias}` | `room4meetingus.ConnectionsRecord`: the alias's sessions, overflow joins, per-slot omission runs and confirmed absences (with their first readback), the latest applied readback, supersessions (while a superseded credential is unretired), reappearances, the clean-readback run and `cleared` |
 | `.../epochs/{e}` (gate) `connections`, `liveSuperseded`, credential `supersededAt` | markers and the superseded_live set derived from the connections documents |
 
 ### Deploy notes (rulings m6 and R2-m3)
@@ -232,6 +246,14 @@ marked where it applies.
   `expired_unmatched` and malformed events 90 days after their receipt (the
   attendance review of the session is long settled by then). A later sweeper
   owns this (recorded here, not built).
+- **F19b must store its verdicts (R3-m4).** Deleting `unmatched`,
+  `expired_unmatched` and malformed events removes their `blocksRoom` rows,
+  so a later `ConnectionFacts` read of that epoch would show the gap gone
+  and the facts `Complete` again. F19b must persist each verdict (and the
+  revision it was made on) and never recompute it from facts after inbox
+  retention. The retention sweeper must also leave a per-room tombstone: a
+  counter of the deleted events that were still unresolved (blocking), so
+  the loss stays visible. Both go into F19b's brief and the sweeper's.
 
 ## Transactions
 
@@ -247,8 +269,9 @@ transaction.
 
 - The webhook dispatcher in sneat-go, F13: `/v0/commitius/webhook/daily/{mode}`
   must call `Ingest` and forward `NotOurs` bytes to the mentorship handler.
-- Binding `Retry` to a delayed task (at-least-once, retrying a failed task),
-  and a sweeper over `ListUnprocessed` + `Process` as the safety net.
+- Binding `Retry` to a delayed task (at-least-once, retrying a failed task,
+  one task per `RetryKey`), and a sweeper over `ListUnprocessed` + `Process`
+  as the safety net.
 - The 90-day sweeper of inbox events.
 - The recording interlock (F25) reading `GateRecord.RecordingUnsafe()` and
   the unretired (including superseded) credentials and markers as the safety
@@ -289,4 +312,9 @@ transaction.
     a crash and a provider ghost; a stale presence response that must not
     retire or empty the safety set; early and failed retries rescheduling;
     expiry computed on read; randomised orders with conflicting duplicates;
-    overflow orders).
+    overflow orders);
+  - `review3_test.go`: the r3 probes Q1–Q3 (a sweeper every minute for 2 h
+    schedules once per due time, duplicate tasks collapse, failures on a
+    grid; two devices retired by two omissions that reappear are
+    `retired_live` until two clean readbacks; 70 crash cycles with lost
+    leaves raise no false `superseded_live`).

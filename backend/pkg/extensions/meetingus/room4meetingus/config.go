@@ -3,6 +3,7 @@ package room4meetingus
 import (
 	"context"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/sneat-co/sneat-go-core/coretypes"
@@ -135,13 +136,24 @@ type ProviderFeed struct {
 // EventRetry is the port through which the provider feed asks the host to
 // run feed4meetingus.Feed.Process(eventID) again at or after notBefore.
 //
-// Contract (ruling R2-M3): delivery is at least once (Process is idempotent;
-// a duplicate or early run reschedules itself for the due time). An error
-// from RetryEvent means nothing was scheduled: the feed logs it, and the
-// event stays reachable through ListUnprocessed. A host binding must retry a
-// failed delayed task rather than drop it.
+// Contract (rulings R2-M3, R3-M1):
+//   - Delivery is at least once: Process is idempotent, and a duplicate or
+//     early run finds the retry already recorded and schedules nothing more.
+//   - The pair (eventID, notBefore) is the task's identity: a binding must
+//     schedule at most one task per RetryKey(eventID, notBefore) (a named
+//     task, a scheduled-work key) and treat a repeat as success.
+//   - An error from RetryEvent means nothing was scheduled: the feed logs it,
+//     and the event stays reachable through ListUnprocessed. A binding must
+//     retry a failed delayed task rather than drop it.
 type EventRetry interface {
 	RetryEvent(ctx context.Context, eventID string, notBefore time.Time) error
+}
+
+// RetryKey is the de-duplication key of one EventRetry call: the event id
+// and the due time in Unix nanoseconds ([0-9a-f-] only, so it is a valid
+// task name). Two calls with the same key ask for the same task.
+func RetryKey(eventID string, notBefore time.Time) string {
+	return eventID + "-" + strconv.FormatInt(notBefore.UnixNano(), 10)
 }
 
 // FeedSettings is what the provider-event endpoint is built from: the room's

@@ -18,9 +18,10 @@ var errReadbackThrottled = errors.New("room4meetingus: presence readback throttl
 
 // Bounds of the readback facts of one connections document.
 const (
-	// MaxSupersessionsPerAlias caps ConnectionsRecord.Supersessions; beyond it
-	// the last entry widens (earliest instant, latest Through), which can only
-	// flag more superseded_live, never fewer.
+	// MaxSupersessionsPerAlias caps ConnectionsRecord.Supersessions (those
+	// with an unretired superseded credential); beyond it the last entry
+	// widens (earliest instant, latest Through), which can only flag more
+	// superseded_live, never fewer. A last resort: retired ones are dropped first.
 	MaxSupersessionsPerAlias = 64
 	// maxOmissionsPerSlot caps the readback instants kept per slot while an
 	// omission is not yet confirmed (about ConfirmInterval / ReadbackInterval).
@@ -157,8 +158,9 @@ func (g *GateRecord) supersede(userID string, slot int, at time.Time) {
 	}
 }
 
-// addSupersession records a supersession, widening the last entry beyond
-// MaxSupersessionsPerAlias.
+// addSupersession records a supersession; only beyond
+// MaxSupersessionsPerAlias entries (after prune dropped the retired ones)
+// does the last entry widen.
 func (d *ConnectionsRecord) addSupersession(sp Supersession) {
 	if n := len(d.Supersessions); n >= MaxSupersessionsPerAlias {
 		last := &d.Supersessions[n-1]
@@ -177,27 +179,118 @@ func (d *ConnectionsRecord) addSupersession(sp Supersession) {
 // applies: the supersession covers slot (Slot 0, a widened entry, covers every slot).
 func (sp Supersession) applies(slot int) bool { return sp.Slot == 0 || sp.Slot == slot }
 
-// SupersededLive reports a superseded device shown to be still connected
-// (anomaly superseded_live): a readback showed it, or a session of the slot
-// that joined before the supersession left after it, or is open and its join
-// reached us only after it. A session the room knew of at the supersession
-// and never heard of again is the lost-leave case, not this. Derived from
-// the document alone, so it never depends on the order events arrive in.
-func (d ConnectionsRecord) SupersededLive() bool {
-	if len(d.Reappeared) > 0 {
-		return true
+// holds: cr is a credential this supersession superseded (a widened entry
+// holds every credential superseded at or after its earliest instant).
+func (sp Supersession) holds(cr CredentialEntry) bool {
+	return cr.SupersededAt != nil && sp.applies(cr.Slot) && (cr.SupersededAt.Equal(sp.At) || (sp.Slot == 0 && cr.SupersededAt.After(sp.At)))
+}
+
+// prune drops the supersessions none of whose credentials (of userID) is
+// still unretired on the gate: retirement is a confirmation that those
+// devices are gone (ruling R3-m2). Nothing is dropped while a
+// superseded_live is unresolved: only Cleared resolves it. It reports
+// whether the document changed.
+func (d *ConnectionsRecord) prune(g *GateRecord, userID string) bool {
+	if _, live := d.contradictions(); slices.Contains(live, AnomalySupersededLive) {
+		return false
+	}
+	n := len(d.Supersessions)
+	d.Supersessions = slices.DeleteFunc(d.Supersessions, func(sp Supersession) bool {
+		return !slices.ContainsFunc(g.Credentials, func(cr CredentialEntry) bool {
+			return cr.UserID == userID && cr.RetiredAt == nil && sp.holds(cr)
+		})
+	})
+	return len(d.Supersessions) != n
+}
+
+// keepHistory runs change and stores as anomalies the contradiction codes
+// that change made underivable (a dropped supersession, a newer confirmed
+// absence), so the facts never forget one. It reports whether it stored any.
+func (d *ConnectionsRecord) keepHistory(change func()) bool {
+	before, _ := d.contradictions()
+	change()
+	after, _ := d.contradictions()
+	stored := false
+	for _, code := range before {
+		if !slices.Contains(after, code) {
+			stored = d.addAnomaly(code) || stored
+		}
+	}
+	return stored
+}
+
+// clearedAfter: two clean readbacks at least ConfirmInterval apart came
+// after t, so whatever showed a device live at t is resolved.
+func (d ConnectionsRecord) clearedAfter(t time.Time) bool {
+	return d.Cleared != nil && d.Cleared.After(t)
+}
+
+// contradictions derives, from the document alone (so in any order events
+// arrive in), the sorted codes of devices the room took for gone that were
+// shown connected: ever (each makes the facts incomplete) and live, those
+// not yet resolved (each makes the room unsafe to record; ruling R3-m2).
+//   - superseded_live (R2-M1): a session of a superseded slot that joined
+//     at or before the supersession's Through and left after it, or is open
+//     and was heard of only after it, or a readback showed it (Reappeared).
+//   - retired_live (R3-m1): the same against a confirmed absence: a session
+//     that joined at or before Absent and left after Confirmed, or is open
+//     and was heard of only after it, or a readback showed it (RetiredShown).
+//
+// A session the room knew of when it decided and never heard of again is
+// the lost-leave case, not a contradiction. Each contradiction is resolved
+// once two clean readbacks at least ConfirmInterval apart follow it (its
+// leave, its join's receipt, or the readback that showed it): Cleared.
+func (d ConnectionsRecord) contradictions() (ever, live []string) {
+	flag := func(code string, at time.Time) {
+		if !slices.Contains(ever, code) {
+			ever = append(ever, code)
+		}
+		if !d.clearedAfter(at) && !slices.Contains(live, code) {
+			live = append(live, code)
+		}
 	}
 	for _, sp := range d.Supersessions {
 		for _, s := range d.Sessions {
 			if !sp.applies(s.Slot) || s.JoinAt == nil || s.JoinAt.After(sp.Through) {
 				continue
 			}
-			if (s.LeaveAt != nil && s.LeaveAt.After(sp.At.Add(p.TokenSkew))) || (s.LeaveAt == nil && s.JoinReceivedAt.After(sp.At)) {
-				return true
+			if s.LeaveAt != nil && s.LeaveAt.After(sp.At.Add(p.TokenSkew)) {
+				flag(AnomalySupersededLive, *s.LeaveAt)
+			} else if s.LeaveAt == nil && s.JoinReceivedAt != nil && s.JoinReceivedAt.After(sp.At) {
+				flag(AnomalySupersededLive, *s.JoinReceivedAt)
 			}
 		}
 	}
-	return false
+	for _, r := range d.Reappeared {
+		flag(AnomalySupersededLive, r.At)
+	}
+	for _, ab := range d.Absent {
+		c, _ := slotTime(d.Confirmed, ab.Slot)
+		for _, s := range d.Sessions {
+			if s.Slot != ab.Slot || s.JoinAt == nil || s.JoinAt.After(ab.At) {
+				continue
+			}
+			if s.LeaveAt != nil && s.LeaveAt.After(c.Add(p.TokenSkew)) {
+				flag(AnomalyRetiredLive, *s.LeaveAt)
+			} else if s.LeaveAt == nil && s.JoinReceivedAt != nil && s.JoinReceivedAt.After(c) {
+				flag(AnomalyRetiredLive, *s.JoinReceivedAt)
+			}
+		}
+	}
+	for _, r := range d.RetiredShown {
+		flag(AnomalyRetiredLive, r.At)
+	}
+	slices.Sort(ever)
+	slices.Sort(live)
+	return ever, live
+}
+
+// UnresolvedLive reports an unresolved superseded_live or retired_live: a
+// device the room took for gone may still be connected (the gate's
+// LiveSuperseded, and so RecordingUnsafe).
+func (d ConnectionsRecord) UnresolvedLive() bool {
+	_, live := d.contradictions()
+	return len(live) > 0
 }
 
 // observe applies a snapshot newer than the document's last readback to the
@@ -205,12 +298,36 @@ func (d ConnectionsRecord) SupersededLive() bool {
 // adds the readback to its run, and once two readbacks of the run are at
 // least `confirm` apart the slot is Absent through the earlier one less F
 // (ruling R2-M1 (b)). A shown device that joined before a supersession of
-// its slot is recorded as Reappeared. It reports whether the document changed.
+// its slot is recorded as Reappeared; one that joined at or before the
+// slot's confirmed absence as RetiredShown (R3-m1). A readback that shows
+// neither is clean: two clean ones at least `confirm` apart set Cleared
+// (R3-m2). It reports whether the document changed.
 func (d *ConnectionsRecord) observe(sn presenceSnapshot, alias string, slots []int, confirm, freshness time.Duration) bool {
 	if d.Readback != nil && !sn.At.After(d.Readback.At) {
 		return false
 	}
 	shown := sn.shownSlots(alias)
+	clean := true
+	for _, pp := range sn.Present {
+		a, slot, ok := p.SplitUserID(pp.UserID)
+		if !ok || a.String() != alias {
+			continue
+		}
+		joinedBy := func(t time.Time) bool {
+			return (!pp.JoinedAt.IsZero() && !pp.JoinedAt.After(t)) || d.joinedBy(pp.SessionID, t)
+		}
+		for _, sp := range d.Supersessions {
+			if sp.applies(slot) && joinedBy(sp.Through) {
+				laterSlotTime(&d.Reappeared, slot, sn.At)
+				clean = false
+			}
+		}
+		if through, ok := slotTime(d.Absent, slot); ok && joinedBy(through) {
+			laterSlotTime(&d.RetiredShown, slot, sn.At)
+			clean = false
+		}
+	}
+	d.clear(sn.At, clean, confirm)
 	for _, slot := range slots {
 		if slices.Contains(shown, slot) {
 			d.Omitted = slices.DeleteFunc(d.Omitted, func(o SlotTime) bool { return o.Slot == slot })
@@ -218,19 +335,27 @@ func (d *ConnectionsRecord) observe(sn presenceSnapshot, alias string, slots []i
 			d.omit(slot, sn.At, confirm, freshness)
 		}
 	}
-	for _, pp := range sn.Present {
-		a, slot, ok := p.SplitUserID(pp.UserID)
-		if !ok || a.String() != alias {
-			continue
-		}
-		for _, sp := range d.Supersessions {
-			if sp.applies(slot) && ((!pp.JoinedAt.IsZero() && !pp.JoinedAt.After(sp.Through)) || d.joinedBy(pp.SessionID, sp.Through)) {
-				laterSlotTime(&d.Reappeared, slot, sn.At)
-			}
-		}
-	}
 	d.Readback = &ReadbackFact{At: sn.At, Shown: shown}
 	return true
+}
+
+// clear adds a readback to the clean run (a readback that is not clean ends
+// it) and sets Cleared to the latest run instant at least confirm before at.
+func (d *ConnectionsRecord) clear(at time.Time, clean bool, confirm time.Duration) {
+	if !clean {
+		d.CleanRun = nil
+		return
+	}
+	for _, r := range d.CleanRun {
+		if at.Sub(r) >= confirm && (d.Cleared == nil || r.After(*d.Cleared)) {
+			t := r
+			d.Cleared = &t
+		}
+	}
+	d.CleanRun = append(d.CleanRun, at)
+	if len(d.CleanRun) > maxOmissionsPerSlot {
+		d.CleanRun = d.CleanRun[len(d.CleanRun)-maxOmissionsPerSlot:]
+	}
 }
 
 // joinedBy: the document knows session id as joined at or before t.
@@ -260,8 +385,8 @@ func (d *ConnectionsRecord) omit(slot int, at time.Time, confirm, freshness time
 			run = append(run, o)
 		}
 	}
-	if !best.IsZero() {
-		laterSlotTime(&d.Absent, slot, best.Add(-freshness))
+	if !best.IsZero() && laterSlotTime(&d.Absent, slot, best.Add(-freshness)) {
+		laterSlotTime(&d.Confirmed, slot, best)
 	}
 	run = append(run, SlotTime{Slot: slot, At: at})
 	if len(run) > maxOmissionsPerSlot {
@@ -317,9 +442,11 @@ func (g *GateRecord) retireConfirmed(pe ParticipantEntry, d *ConnectionsRecord, 
 	return n
 }
 
-// unsettled: the participant has an unretired credential or a marker.
+// unsettled: the participant has an unretired credential, a marker, or an
+// unresolved contradiction (only a later readback can resolve it).
 func (g *GateRecord) unsettled(pe ParticipantEntry) bool {
-	return slices.ContainsFunc(g.Credentials, func(cr CredentialEntry) bool { return cr.UserID == pe.UserID && cr.RetiredAt == nil }) ||
+	_, live := slices.BinarySearch(g.LiveSuperseded, pe.Alias)
+	return live || slices.ContainsFunc(g.Credentials, func(cr CredentialEntry) bool { return cr.UserID == pe.UserID && cr.RetiredAt == nil }) ||
 		slices.ContainsFunc(g.Connections, func(cn ConnectionEntry) bool { return cn.Alias == pe.Alias })
 }
 
@@ -357,14 +484,19 @@ func (s *Service) applyReadback(ctx context.Context, loc Location, epoch int, sn
 			if !recs[i].Exists() {
 				*d = ConnectionsRecord{Epoch: epoch, Alias: pe.Alias, Sessions: []SessionFact{}}
 			}
-			if d.observe(sn, pe.Alias, knownSlots(g, d, pe.UserID, pe.Alias), s.cf.confirm, s.cf.freshness) {
+			docChanged := false
+			stored := d.keepHistory(func() {
+				docChanged = d.observe(sn, pe.Alias, knownSlots(g, d, pe.UserID, pe.Alias), s.cf.confirm, s.cf.freshness)
+				changed = g.setMarkers(pe.Alias, d.Markers()) || changed
+				if k := g.retireConfirmed(pe, d, sn, s.cf.freshness); k > 0 {
+					n, changed = n+k, true
+				}
+				docChanged = d.prune(g, pe.UserID) || docChanged
+			})
+			if docChanged || stored {
 				writes = append(writes, recs[i])
 			}
-			changed = g.setMarkers(pe.Alias, d.Markers()) || changed
-			changed = g.setLiveSuperseded(pe.Alias, d.SupersededLive()) || changed
-			if k := g.retireConfirmed(pe, d, sn, s.cf.freshness); k > 0 {
-				n, changed = n+k, true
-			}
+			changed = g.setLiveSuperseded(pe.Alias, d.UnresolvedLive()) || changed
 		}
 		if changed {
 			w := &gateWrite{gate: g, rec: gateRec}
@@ -396,8 +528,15 @@ func knownSlots(g *GateRecord, doc *ConnectionsRecord, userID, alias string) []i
 	for _, s := range doc.Sessions {
 		add(s.Slot)
 	}
-	for _, oj := range doc.OverflowJoins {
-		add(oj.Slot)
+	for _, list := range [][]SlotTime{doc.OverflowJoins, doc.Absent, doc.Reappeared, doc.RetiredShown} {
+		for _, st := range list {
+			add(st.Slot)
+		}
+	}
+	for _, sp := range doc.Supersessions {
+		if sp.Slot != 0 {
+			add(sp.Slot)
+		}
 	}
 	return slots
 }

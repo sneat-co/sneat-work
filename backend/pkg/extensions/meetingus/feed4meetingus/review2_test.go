@@ -137,7 +137,8 @@ func TestReview2StalePresenceKeepsSafetySet(t *testing.T) {
 	}
 }
 
-// R3 / R2-M3: a retry that fires early reschedules itself for the due time.
+// R3 / R2-M3, R3-M1: a retry that fires early leaves the chain on the due
+// time, already scheduled, so it schedules nothing more.
 func TestReview2EarlyRetryReschedules(t *testing.T) {
 	e := newEnv(t)
 	retry := &recordingRetry{}
@@ -149,14 +150,14 @@ func TestReview2EarlyRetryReschedules(t *testing.T) {
 	if st, err := e.feed.Process(e.ctx, r.EventID); err != nil || st != StateUnmatched {
 		t.Fatal(st, err)
 	}
-	if calls := retry.all(); len(calls) != 2 || calls[1] != r.EventID+"@"+due.UTC().Format(time.RFC3339) {
+	if calls := retry.all(); len(calls) != 1 || calls[0] != r.EventID+"@"+due.UTC().Format(time.RFC3339) {
 		t.Fatal(calls)
 	}
 }
 
-// R4 / R2-M3: a retry that fails on storage reschedules with backoff by the
-// event's age (about doubling); one that cannot even read the event uses the
-// first delay.
+// R4 / R2-M3, R3-M1: a retry that fails on storage reschedules at the end of
+// a grid window that about doubles with the event's age; one that cannot
+// even read the event uses the first delay's window.
 func TestReview2FailedRetryReschedules(t *testing.T) {
 	e := newEnv(t)
 	retry := &recordingRetry{}
@@ -193,7 +194,7 @@ func TestReview2FailedRetryReschedules(t *testing.T) {
 		tm, _ := time.Parse(time.RFC3339, ts)
 		got = append(got, id+"@"+tm.Sub(received).String())
 	}
-	if want := []string{at(time.Minute), at(6 * time.Minute), at(4 * time.Minute)}; !slices.Equal(got, want) {
+	if want := []string{at(time.Minute), at(5 * time.Minute), at(4 * time.Minute)}; !slices.Equal(got, want) {
 		t.Fatalf("%v want %v", got, want)
 	}
 	if st, err := e.feed.Process(e.ctx, r.EventID); err != nil || st != StateProcessed {

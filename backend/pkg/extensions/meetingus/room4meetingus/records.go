@@ -227,17 +227,34 @@ type ConnectionsRecord struct {
 	// that both left the slot out (the first one's instant less F; ruling
 	// R2-M1). One readback never sets it.
 	Absent []SlotTime `json:"absent,omitempty" firestore:"absent,omitempty"`
+	// Confirmed: per slot, the first readback instant of the confirmation
+	// behind Absent (Absent plus F). A device of the slot that joined at or
+	// before Absent and is connected after Confirmed contradicts it
+	// (retired_live; ruling R3-m1).
+	Confirmed []SlotTime `json:"confirmed,omitempty" firestore:"confirmed,omitempty"`
 	// Readback: the latest presence readback applied to this alias.
 	Readback *ReadbackFact `json:"readback,omitempty" firestore:"readback,omitempty"`
-	// Supersessions: the slots given to a newer credential on one readback
-	// (at most MaxSupersessionsPerAlias; beyond that the last one widens).
+	// Supersessions: the slots given to a newer credential on one readback,
+	// while a superseded credential of it is unretired (ruling R3-m2); at
+	// most MaxSupersessionsPerAlias, beyond that the last one widens.
 	Supersessions []Supersession `json:"supersessions,omitempty" firestore:"supersessions,omitempty"`
-	// Reappeared: per slot, a readback that showed a device of a superseded
-	// credential still connected (it joined before the supersession).
+	// Reappeared: per slot, the latest readback that showed a device of a
+	// superseded credential still connected (it joined before the supersession).
 	Reappeared []SlotTime `json:"reappeared,omitempty" firestore:"reappeared,omitempty"`
+	// RetiredShown: per slot, the latest readback that showed a device the
+	// slot's confirmed absence covers (it joined at or before Absent).
+	RetiredShown []SlotTime `json:"retiredShown,omitempty" firestore:"retiredShown,omitempty"`
+	// CleanRun: the readbacks since the latest one that showed a device of
+	// Reappeared or RetiredShown (at most 16, the latest kept).
+	CleanRun []time.Time `json:"cleanRun,omitempty" firestore:"cleanRun,omitempty"`
+	// Cleared: the earlier of the latest two clean readbacks at least
+	// ConfirmInterval apart. Every contradiction before it is resolved: two
+	// readbacks after it showed only allowed devices (ruling R3-m2).
+	Cleared *time.Time `json:"cleared,omitempty" firestore:"cleared,omitempty"`
 	// Anomalies is the sorted set of anomaly codes (AnomalyJoinAfterClose,
-	// AnomalyJoinUnrevealed, AnomalyJoinUnattributed); any anomaly makes the
-	// facts incomplete.
+	// AnomalyJoinUnrevealed, AnomalyJoinUnattributed, and AnomalySupersededLive
+	// or AnomalyRetiredLive once the fact that showed it is dropped or
+	// superseded by a newer confirmation); any anomaly makes the facts incomplete.
 	Anomalies []string `json:"anomalies,omitempty" firestore:"anomalies,omitempty"`
 }
 
@@ -271,15 +288,19 @@ type GateRecord struct {
 	// until reconciliation).
 	RetiredCount     int `json:"retiredCount" firestore:"retiredCount"`
 	ExpiredOpenCount int `json:"expiredOpenCount" firestore:"expiredOpenCount"`
-	// LiveSuperseded: the sorted aliases whose superseded device is shown to
-	// be still connected (anomaly superseded_live: more live devices than
-	// allowed). Derived from the connections documents; RecordingUnsafe.
+	// LiveSuperseded: the sorted aliases with an unresolved superseded_live
+	// or retired_live contradiction: a device the room took for gone is shown
+	// connected, so the person may have more live devices than allowed.
+	// Derived from the connections documents (UnresolvedLive); an alias
+	// leaves the set once a later confirmation (a leave, or two readbacks)
+	// shows those devices gone (ruling R3-m2). RecordingUnsafe.
 	LiveSuperseded []string `json:"liveSuperseded,omitempty" firestore:"liveSuperseded,omitempty"`
 }
 
-// RecordingUnsafe reports a room where some person may have more devices
-// connected than the room knows of (a superseded device reappeared): the
-// recording interlock must treat the room as unsafe to record.
+// RecordingUnsafe reports a room where some person may now have more
+// devices connected than the room knows of (an unresolved superseded_live or
+// retired_live): the recording interlock must treat the room as unsafe to
+// record until it is resolved.
 func (g GateRecord) RecordingUnsafe() bool { return len(g.LiveSuperseded) > 0 }
 
 // AdmissionRecord is .../epochs/{e}/admissions/{id}. The id equals the

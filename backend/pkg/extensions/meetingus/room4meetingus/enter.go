@@ -706,7 +706,10 @@ func (e *entry) tx2(ctx context.Context, epoch int) (st step, err error) {
 			if err != nil {
 				return err
 			}
-			doc.addSupersession(Supersession{Slot: slot, At: e.snap.At, Through: e.snap.At.Add(-e.s.cf.freshness)})
+			doc.keepHistory(func() {
+				doc.prune(gate, e.req.UserID) // retired ones go before the cap is applied (R3-m2)
+				doc.addSupersession(Supersession{Slot: slot, At: e.snap.At, Through: e.snap.At.Add(-e.s.cf.freshness)})
+			})
 			gate.supersede(e.req.UserID, slot, e.snap.At)
 			docRec = rec
 		}

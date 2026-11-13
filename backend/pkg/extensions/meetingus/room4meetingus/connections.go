@@ -41,9 +41,14 @@ const (
 	AnomalyJoinUnattributed = "join_unattributed"
 	// AnomalySupersededLive: a device whose slot was given to a newer
 	// credential on one readback is shown still connected: the person had more
-	// live devices than allowed (ruling R2-M1). Derived (SupersededLive), not
-	// stored; the gate's LiveSuperseded makes the room unsafe to record.
+	// live devices than allowed (ruling R2-M1). Derived from the document
+	// (and stored once the supersession is dropped); while unresolved the
+	// gate's LiveSuperseded makes the room unsafe to record.
 	AnomalySupersededLive = "superseded_live"
+	// AnomalyRetiredLive: a device whose absence two readbacks confirmed (so
+	// its credential could retire and its slot be reused) is shown still
+	// connected: the same contradiction as superseded_live (ruling R3-m1).
+	AnomalyRetiredLive = "retired_live"
 )
 
 // Gap codes reported by ConnectionsRecord.Gaps (besides the anomalies).
@@ -191,7 +196,7 @@ func ApplyConnection(ctx context.Context, tx dal.ReadTransaction, in ConnectionI
 		}
 	}
 	markers := gate.setMarkers(alias.String(), doc.Markers())
-	if live := gate.setLiveSuperseded(alias.String(), doc.SupersededLive()); markers || live {
+	if live := gate.setLiveSuperseded(alias.String(), doc.UnresolvedLive()); markers || live {
 		w := &gateWrite{gate: gate, rec: gateRec}
 		writes = append(writes, w.records(loc, now)...)
 	}
@@ -345,10 +350,13 @@ func (d *ConnectionsRecord) merge(in ConnectionInput, slot int, unattributed boo
 	}
 }
 
-func (d *ConnectionsRecord) addAnomaly(code string) {
-	if i, found := slices.BinarySearch(d.Anomalies, code); !found {
+// addAnomaly stores code; it reports whether it was new.
+func (d *ConnectionsRecord) addAnomaly(code string) bool {
+	i, found := slices.BinarySearch(d.Anomalies, code)
+	if !found {
 		d.Anomalies = slices.Insert(d.Anomalies, i, code)
 	}
+	return !found
 }
 
 // gone reports a session that a readback shows ended (every session of its
@@ -406,7 +414,10 @@ func (d ConnectionsRecord) Gaps() []string {
 		}
 	}
 	add(GapOverflow, d.OverflowEvents > 0)
-	add(AnomalySupersededLive, d.SupersededLive())
+	ever, _ := d.contradictions()
+	for _, code := range ever {
+		add(code, true)
+	}
 	for _, s := range d.Sessions {
 		add(GapJoinUnknown, s.JoinAt == nil)
 		add(GapDurationUnknown, s.DurationUnknown)

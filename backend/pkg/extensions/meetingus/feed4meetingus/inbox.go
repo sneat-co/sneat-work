@@ -78,6 +78,10 @@ type InboxRecord struct {
 	Queue string `json:"queue,omitempty" firestore:"queue,omitempty"`
 	// NextAttemptAt: an unmatched event is not retried before this (backoff).
 	NextAttemptAt *time.Time `json:"nextAttemptAt,omitempty" firestore:"nextAttemptAt,omitempty"`
+	// ScheduledFor is the due time of the last retry Process asked the Retry
+	// port for (ruling R3-M1). While it is still ahead, no other retry at or
+	// after it is scheduled, so sweeper passes and duplicate runs add nothing.
+	ScheduledFor *time.Time `json:"scheduledFor,omitempty" firestore:"scheduledFor,omitempty"`
 	// BlocksRoom is the room name while the event keeps that room's facts
 	// incomplete (received, unmatched, malformed); empty otherwise.
 	BlocksRoom string `json:"blocksRoom,omitempty" firestore:"blocksRoom,omitempty"`
@@ -196,13 +200,17 @@ func (f *Feed) Process(ctx context.Context, id string) (EventState, error) {
 		case !ev.Pending:
 			return nil
 		case ev.State == StateUnmatched && !now.Before(ev.ReceivedAt.Add(f.cf.UnmatchedRetention)):
-			ev.State, ev.Pending, ev.Queue, ev.NextAttemptAt, ev.UpdatedAt = StateExpiredUnmatched, false, "", nil, now
+			ev.State, ev.Pending, ev.Queue, ev.NextAttemptAt, ev.ScheduledFor, ev.UpdatedAt = StateExpiredUnmatched, false, "", nil, nil, now
 			state = ev.State
 			return tx.Set(ctx, evRec)
 		case ev.NextAttemptAt != nil && now.Before(*ev.NextAttemptAt):
-			at := *ev.NextAttemptAt
-			retryAt = &at // a retry that fired early: the chain goes on at the due time (R2-M3)
-			return nil
+			// an early run (a sweeper pass, a duplicate task): the chain goes
+			// on at the due time (R2-M3), scheduled once (R3-M1)
+			if retryAt = ev.schedule(*ev.NextAttemptAt, now); retryAt == nil {
+				return nil
+			}
+			ev.UpdatedAt = now
+			return tx.Set(ctx, evRec)
 		}
 		in := room4meetingus.ConnectionInput{Account: ev.Account, Mode: ev.Mode, RoomName: ev.RoomName, Left: ev.Kind == string(p.EventLeft),
 			ProviderUserID: ev.UserID, SessionID: ev.SessionID, DurationKnown: ev.DurationKnown, ReceivedAt: ev.ReceivedAt}
@@ -219,7 +227,7 @@ func (f *Feed) Process(ctx context.Context, id string) (EventState, error) {
 		ev.Attempts++
 		ev.UpdatedAt = now
 		if res.Outcome == room4meetingus.ConnectionApplied {
-			ev.State, ev.Pending, ev.Queue, ev.NextAttemptAt, ev.BlocksRoom, ev.Unmatched = StateProcessed, false, "", nil, "", ""
+			ev.State, ev.Pending, ev.Queue, ev.NextAttemptAt, ev.ScheduledFor, ev.BlocksRoom, ev.Unmatched = StateProcessed, false, "", nil, nil, "", ""
 			ev.Product, ev.SpaceID, ev.MeetingRef, ev.Epoch = string(res.Location.Product), string(res.Location.SpaceID), res.Location.MeetingID, res.Epoch
 			ev.ProcessedAt = &now
 		} else {
@@ -227,7 +235,8 @@ func (f *Feed) Process(ctx context.Context, id string) (EventState, error) {
 			if horizon := ev.ReceivedAt.Add(f.cf.UnmatchedRetention); next.After(horizon) {
 				next = horizon
 			}
-			ev.State, ev.Unmatched, ev.NextAttemptAt, retryAt = StateUnmatched, string(res.Outcome), &next, &next
+			ev.State, ev.Unmatched, ev.NextAttemptAt = StateUnmatched, string(res.Outcome), &next
+			retryAt = ev.schedule(next, now)
 		}
 		state = ev.State
 		return tx.SetMulti(ctx, append(writes, evRec))
@@ -237,19 +246,42 @@ func (f *Feed) Process(ctx context.Context, id string) (EventState, error) {
 		return state, err
 	case err != nil:
 		// every failure reschedules itself, so no retry chain ends on a
-		// storage error (R2-M3): backoff by the event's age when it was read
-		// (each retry about doubles it), else the first delay
+		// storage error (R2-M3); nothing can be recorded, so the due time is
+		// on a fixed grid instead (R3-M1): every failing run in one window
+		// asks for the same (event, due time) key, which the host collapses
 		now := f.cf.Now()
-		delay := firstRetry
-		if !received.IsZero() {
-			delay = min(max(now.Sub(received), firstRetry), maxRetryDelay)
-		}
-		f.scheduleRetry(ctx, id, now.Add(delay))
+		f.scheduleRetry(ctx, id, failureRetryAt(now, received))
 		return "", fmt.Errorf("%w: %w", ErrStorage, err)
 	case retryAt != nil:
 		f.scheduleRetry(ctx, id, *retryAt)
 	}
 	return state, nil
+}
+
+// schedule records a retry due at `due` and returns it, unless one is already
+// scheduled at or before `due` and still ahead of now (then nil: that one
+// will run Process at or before the due time). A recorded retry at or before
+// now has fired, or is firing in this very run.
+func (ev *InboxRecord) schedule(due, now time.Time) *time.Time {
+	if s := ev.ScheduledFor; s != nil && s.After(now) && !s.After(due) {
+		return nil
+	}
+	ev.ScheduledFor = &due
+	return &due
+}
+
+// failureRetryAt is the retry after a failed Process: the end of the grid
+// window holding now. The window is firstRetry doubled while that stays
+// within the event's age and maxRetryDelay (firstRetry when the event could
+// not be read). Every failure in one window asks for the same due time.
+func failureRetryAt(now, received time.Time) time.Time {
+	step := firstRetry
+	if !received.IsZero() {
+		for age := now.Sub(received); step*2 <= age && step*2 <= maxRetryDelay; {
+			step *= 2
+		}
+	}
+	return now.Truncate(step).Add(step)
 }
 
 // inboxRow is one inbox record read by a query.

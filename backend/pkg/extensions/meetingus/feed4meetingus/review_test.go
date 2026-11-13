@@ -233,7 +233,7 @@ func TestReviewUnmatchedBackoffAndExpiry(t *testing.T) {
 	real := e.deliver(e.signed(join("real", e.roomName(), e.userID("u1", 1), "sr", e.clk.Now()).body()))
 	e.db.setFault(nil)
 	if real.Outcome != OutcomeStored || real.State != StateReceived ||
-		retry.all()[k] != real.EventID+"@"+e.clk.Now().Add(firstRetry).UTC().Format(time.RFC3339) {
+		retry.all()[k] != real.EventID+"@"+failureRetryAt(e.clk.Now(), e.clk.Now()).UTC().Format(time.RFC3339) {
 		t.Fatalf("%+v %v", real, retry.all()[k:])
 	}
 	// pages of 10 in receipt order reach the real event; unmatched events are not due, so not rewritten

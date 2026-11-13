@@ -67,10 +67,14 @@ func (g *GateRecord) freeSlot(userID, alias string, maxDevices int) int {
 	return 0
 }
 
-// retirable reports whether the gate has an unretired credential whose
-// expiry plus the freshness bound has passed at `at`, so a readback could
-// retire it.
+// retirable reports whether a readback is due: the gate has an unretired
+// credential whose expiry plus the freshness bound has passed at `at`, so a
+// readback could retire it, or an unresolved contradiction that only later
+// readbacks can resolve (ruling R3-m2).
 func (g *GateRecord) retirable(at time.Time, freshness time.Duration) bool {
+	if len(g.LiveSuperseded) > 0 {
+		return true
+	}
 	for _, cr := range g.Credentials {
 		if cr.RetiredAt == nil && !cr.expiry().Add(freshness).After(at) {
 			return true

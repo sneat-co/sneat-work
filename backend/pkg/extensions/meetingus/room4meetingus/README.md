@@ -251,7 +251,7 @@ slot with a marker. Gap codes
 carry a class (`GapClassOf`: self-healing, settleable, manual). The feed-level
 decisions are in `../feed4meetingus/README.md`.
 
-### Device slots on presence readbacks (rulings M1 and R2-M1, R2-M2, R2-m1; 2026-11-13, pending founder confirmation)
+### Device slots on presence readbacks (rulings M1, R2-M1, R2-M2, R2-m1, R3-m1, R3-m2; 2026-11-13, pending founder confirmation)
 
 **Two effects, split (R2-M1).** One presence response never retires a
 credential and never removes a device from the recording safety set.
@@ -286,6 +286,34 @@ credential and never removes a device from the recording safety set.
   recording interlock (F25) to treat the room as unsafe to record. A device
   the room knew of at the supersession and never hears of again is the
   lost-leave case, not this.
+- **`retired_live` (ruling R3-m1).** A confirmed absence gets the same
+  contradiction rule: a session that joined at or before the slot's
+  `Absent` instant and is shown by a later readback (`RetiredShown`), or
+  leaves after the absence's first readback (`Confirmed`) + skew, or is open
+  and first reaches us after it, is `retired_live`: manual, and
+  `RecordingUnsafe()` like `superseded_live`. Two omissions retire the
+  device and free its slot, so a device they wrongly declared gone is the
+  same "more live devices than allowed" case.
+- **Supersessions are pruned (ruling R3-m2).** A supersession whose
+  superseded credentials have all retired (the confirmed standard) is
+  dropped from the document before the `MaxSupersessionsPerAlias` cap is
+  applied; widening the last entry is a last resort for 64 supersessions
+  with unretired credentials. 70 crash/rejoin cycles with every leave lost
+  (honest presence) stay safe to record, with a handful of entries.
+- **Unsafe only while unresolved (ruling R3-m2, pending founder
+  confirmation).** `RecordingUnsafe()` holds a person only until a later
+  confirmation shows only allowed devices: two readbacks at least
+  `ConfirmInterval` apart, both after the contradicting fact (the readback
+  that showed the device, its leave, or its join's receipt), that show no
+  device the room took for gone (`CleanRun`, `Cleared`). A leave alone does
+  not clear it: it proves that one device gone, not the others the same
+  readbacks missed. The gap stays in the facts for good: a code whose source
+  is dropped or superseded (a pruned supersession, a newer confirmed
+  absence) is stored in `Anomalies`. While a person is unresolved,
+  `RetireCredentials` keeps reading back (`retirable`) and the person stays
+  in the readback set (`unsettled`). The alternative ruling, unsafe for the
+  rest of the session, is one line (never removing an alias from
+  `LiveSuperseded`).
 
 **Refusals (R2-M2).** When every slot looks busy, Enter decides at once on a
 presence snapshot of the room (no "wait until blockers are F old" rule):
@@ -327,6 +355,21 @@ of crash-abandoned `received` intents, binding `IntentRecovery` to a delayed
 task, and participant briefs on the canonical Meeting (it gets contact ids
 only: the room core has no Contactus contract).
 
+Faster rejoin after a crash (r3 recommendation; both are **product
+decisions**, not built):
+
+- **Post-expiry eject of the member's own stale slot**, behind a "You're
+  connected on another device; continue here?" prompt: eject the sessions a
+  snapshot shows on the member's own slot once every credential of that slot
+  is past expiry + skew (such a token can no longer admit a rejoin, so an
+  ejected ghost cannot come back); a later readback that no longer shows it
+  frees the slot. This turns the provider-ghost wait into about the expiry
+  floor. Never before expiry: `Eject` does not prevent a rejoin with a
+  still-valid token, and `Ban` would block the shared `alias-slot` user id.
+  F02 must verify that an ejected client with an expired token cannot rejoin.
+- **A 40 s token lifetime option** (tx3 needs at least 30 s left), saving
+  about 20 s of the rejoin floor.
+
 ## Tests
 
 `dalgo2memory` with the Firestore profile, wrapped in a recorder harness that
@@ -340,4 +383,10 @@ is unavailable on the build VM (no cgo); concurrency tests run with
 `reconcile_test.go` and `connections_test.go` hold the PR 78 ones (lost-leave
 and unresolved-marker lockout, order-independent markers and conflicts,
 attribution through the credential log, and the deterministic `settled`
-admission-read fault of ruling m5).
+admission-read fault of ruling m5); `review3_test.go` the r3 ones
+(`retired_live`, pruning, resolution by two clean readbacks, `RetryKey`, and
+the deterministic `joinEpoch` read fault of R3-m3).
+
+100% coverage is checked per line, not by the rounded total: run the
+coverage of the touched packages 20 times and grep each profile for a block
+with count 0 (`awk '$NF==0'`); none may appear in any run (R3-m3).
