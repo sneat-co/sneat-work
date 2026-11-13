@@ -452,6 +452,7 @@ type countingTransport struct {
 	closes, ejects, gets, bans atomic.Int32
 	closeErr, ejectErr, getErr atomic.Value // error
 	banErr                     atomic.Value // error
+	banNoop                    atomic.Bool  // BanAlias reports success without banning (a provider that did not apply it)
 }
 
 func loadErr(v *atomic.Value) error {
@@ -491,6 +492,9 @@ func (t *countingTransport) BanAlias(ctx context.Context, room string, a p.Alias
 	t.bans.Add(1)
 	if e := loadErr(&t.banErr); e != nil {
 		return p.BanResult{Unconfirmed: []int{1}}, e
+	}
+	if t.banNoop.Load() {
+		return p.BanResult{}, nil
 	}
 	return t.Transport.BanAlias(ctx, room, a)
 }

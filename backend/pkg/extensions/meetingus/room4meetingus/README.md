@@ -14,6 +14,7 @@ by `meetingus.ModuleWithRoom(...)`; `meetingus.Module()` is unchanged.
 | `spaces/{s}/ext/meetingus/rooms/{product~meetingID}` | `RoomRecord`: current epoch, canonical meeting key |
 | `.../rooms/{id}/epochs/{e}` | `GateRecord`: the serialisation point of an epoch (meeting key, room name, provider state, participants, open admissions, credential ledger, connections) |
 | `.../epochs/{e}/admissions/{attemptID}` | `AdmissionRecord` |
+| `.../rooms/{id}/revocations/{userID}` | `RevocationRecord`: the product revoked the person (C3); permanent for the meeting, across epochs |
 | `.../epochs/{e}/credentialLog/{attemptID}` | `CredentialEntry`: a retired credential moved out of the gate (audit tail) |
 | `.../epochs/{e}/connections/{alias}` | `ConnectionsRecord`: the alias's provider connection history, one `SessionFact` per provider session (written by `ApplyConnection`, see `feed4meetingus`) |
 | `ext/meetingus/entryAttempts/{userID~requestID}` | `AttemptRecord`: the intent, written first, with the room it names (product, space, meeting) as data |
@@ -520,12 +521,45 @@ reason and the instant).
   `MaxEpochs` (8) epochs per room (beyond that `provider_unavailable`). A
   cancelled epoch is never re-opened, even if the occurrence is
   un-cancelled.
-  **Product port:** the product calls `Service.ScheduleChangedInTx(ctx, tx,
-  loc)` in the transaction that moves or cancels the occurrence (BEFORE its
-  own writes: it reads the room record, then queues the current epoch due
-  now), or `Service.ScheduleChanged(ctx, loc)` after the commit (sweeps at
-  once). Without either, the change is found by the next sweep (at most
+  **Product port** (`contract4meetingus.RoomLifecycle`, implemented by
+  `*Service`): the product calls `ScheduleChangedInTx(ctx, tx, subject)` in
+  the transaction that moves or cancels the occurrence (BEFORE its own
+  writes: it reads the room record, then queues the current epoch due now),
+  or `ScheduleChanged(ctx, subject)` after the commit (sweeps at once).
+  Without either, the change is found by the next sweep (at most
   `SweepInterval` later) or by the next entry.
+- **Revocation (C3, item 3).** The product reports that a person lost the
+  right to be in the session (left or removed from the group, a funding
+  refusal, misconduct) through `RoomLifecycle.RevokeInTx(ctx, tx,
+  c.Revocation{Product, SpaceID, MeetingID, UserID, Reason})` inside its
+  mutation (BEFORE its writes: it reads the room and the revocation), or
+  `Revoke(ctx, r)` after its commit (which also sweeps the room at once,
+  best effort). It writes `rooms/{id}/revocations/{userID}` and queues the
+  current epoch due now; it works before the session (no room yet: only the
+  document) and during it.
+  - **The uniform reason (ruling, pending confirmation).** The revocation's
+    `Reason` is what the room answers the person from then on, on every
+    path: tx1, tx2 and tx3 of an entry (a token minted before the revocation
+    is never revealed), entry status and `State` (the same answer as an
+    authority refusal with that reason; `not_found` gives exactly the
+    non-member answer). Allowed: a product policy reason other than the
+    timing ones (`opens_later`, `ended`, `moved`, `cancelled`); empty is
+    `not_found`; anything else is `ErrInvalidRequest`. A stored reason no
+    product may give answers `not_found`. A second revocation keeps the
+    first. **Ruling:** a revocation is permanent for the meeting (all
+    epochs); there is no reinstatement in this package.
+  - **Ejection.** Every sweep of an open epoch reads the revocations of its
+    participants (one read each, in the lifecycle transaction). A revoked
+    participant gets an `EjectionEntry` and a `revoked` event; the sweep's
+    provider step bans the alias (`BanAlias`: every device slot, which also
+    disconnects it). A ban that fails backs off (5 s doubling, 5 min cap)
+    and is retried by Tick; "no such room" counts as banned. A readback
+    taken after the ban that no longer shows the alias confirms the ejection
+    and retires the person's credentials (`revoked`); one that still shows
+    them bans again after a backoff. An epoch that never had a provider room
+    confirms at once with no provider call. A close confirms every pending
+    ejection (the room is deleted). A revoked person who never entered the
+    epoch needs no ejection.
 - **Concurrency.** Every lifecycle change is one read-write transaction on
   the gate and its queue row (all reads first, whole-document writes);
   concurrent ticks, sweeps and entries agree on exactly one `closing` and one

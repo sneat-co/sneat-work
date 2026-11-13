@@ -425,8 +425,16 @@ func (e *entry) tx1(ctx context.Context) (st step, err error) {
 		roomRec := record.NewRecordWithData(RoomKey(e.loc), room)
 		meetingKey := dbo4meetingus.NewMeetingKey(e.loc.SpaceID, e.b.Meetings.ExtensionID(), e.loc.MeetingID)
 		meetingRec := record.NewRecordWithData(meetingKey, e.b.Meetings.NewRecordData())
-		if err := tx.GetMulti(ctx, []record.Record{roomRec, meetingRec}); err != nil {
+		rev := &RevocationRecord{}
+		revRec := record.NewRecordWithData(RevocationKey(e.loc, e.req.UserID), rev)
+		if err := tx.GetMulti(ctx, []record.Record{roomRec, meetingRec, revRec}); err != nil {
 			return err
+		}
+		if revRec.Exists() { // revoked (C3): the revocation's reason on every path, nothing allocated
+			r := revokedReason(rev.Reason)
+			st.done, st.res = true, refused(r, time.Time{})
+			att.ReviewExcluded = true
+			return putAttempt(ctx, tx, att, attRec, attemptStateFor(r), r, now)
 		}
 		if !roomRec.Exists() {
 			if v.extension { // nobody ever entered: there is nobody to reconnect to
@@ -699,6 +707,17 @@ func (e *entry) ownedTx(ctx context.Context, tx dal.ReadwriteTransaction, epoch 
 	var recs []record.Record
 	if o.adm, o.gate, recs, err = e.readAdmission(ctx, tx, epoch); err != nil {
 		return o, st, err
+	}
+	if authorize {
+		// revoked (C3) since tx1: refused with the revocation's reason; a
+		// minted token is never revealed, and the sweep bans the person
+		var r c.Reason
+		if r, err = revocation(ctx, tx, e.loc, e.req.UserID); err != nil {
+			return o, st, err
+		}
+		if r != "" && o.v.reason == "" {
+			o.v.reason = r
+		}
 	}
 	o.admRec, o.w = recs[0], &gateWrite{gate: o.gate, rec: recs[1]}
 	return o, st, nil

@@ -44,8 +44,11 @@ func (e *entry) ensureProvider(ctx context.Context, epoch int) (GateRecord, erro
 		if err != nil {
 			return gate, err
 		}
-		if gate.State != GateOpen {
+		switch {
+		case gate.State != GateOpen:
 			return gate, &closedError{reason: gate.closedRefusal()} // never create a room for a closing epoch
+		case !e.s.now().Before(gate.ClosesAt):
+			return gate, &closedError{reason: c.ReasonEnded} // nor for one past its deadline (the sweep closes it)
 		}
 		claimed := false
 		if gate.Provider.State != ProviderReady && gate.Provider.State != ProviderFailed && claimable(gate.Provider, e.s.now()) {

@@ -149,6 +149,15 @@ func TestPausesBetweenTransactions(t *testing.T) {
 		}, c.ReasonNotFound},
 		"authority unavailable": {func(e *env) { e.auth.Set(c.EntryDecision{}, errors.New("down")) }, c.ReasonAuthorityUnavailable},
 		"schedule unavailable":  {func(e *env) { e.sched.Set(c.Schedule{}, errors.New("down")) }, c.ReasonScheduleUnavailable},
+		// C3 (F11): the product revokes the person between the transactions
+		"revoked": {func(e *env) {
+			if err := e.svc.Revoke(e.ctx, c.Revocation{Product: product, SpaceID: space, MeetingID: meetingID, UserID: "u1",
+				Reason: c.ReasonRevokedMisconduct}); err != nil {
+				e.t.Fatal(err)
+			}
+		}, c.ReasonRevokedMisconduct},
+		// F11: the room's deadline passes between the transactions
+		"room closed": {func(e *env) { e.clk.Set(tStart.Add(30 * time.Minute)) }, c.ReasonEnded},
 	}
 	for name, ch := range changes {
 		for _, window := range []string{"tx1-tx2", "tx2-tx3"} {

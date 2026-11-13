@@ -22,9 +22,16 @@ const (
 	credentialLogCollection = "credentialLog"
 	// connectionsCollection holds one connection-history document per alias of an epoch.
 	connectionsCollection = "connections"
+	// revocationsCollection holds one revocation per revoked user of a room (C3).
+	revocationsCollection = "revocations"
 	// sweepsCollection is the lifecycle work queue (one record per epoch with work due).
 	sweepsCollection = "roomSweeps"
 )
+
+// RevocationKey is .../rooms/{id}/revocations/{userID}.
+func RevocationKey(l Location, userID string) *record.Key {
+	return record.NewKeyWithParentAndID(RoomKey(l), revocationsCollection, userID)
+}
 
 // SweepKey is ext/meetingus/roomSweeps/{digest(product, space, meeting, epoch)}.
 func SweepKey(l Location, epoch int) *record.Key {

@@ -74,16 +74,24 @@ func (s *Service) State(ctx context.Context, req StateRequest) (StateResult, err
 	now := s.now()
 	var v verdict
 	var gate *GateRecord
+	var revoked c.Reason
 	err := s.ro(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
 		var err error
-		gate = nil
+		gate, revoked = nil, ""
 		if v, err = s.authorize(ctx, tx, b, req.UserID, req.Location, now, c.MinDecisionHorizon); err != nil || !lifecycleReason(v) {
 			return err
 		}
-		room := &RoomRecord{}
-		roomRec := record.NewRecordWithData(RoomKey(req.Location), room)
-		if err = tx.GetMulti(ctx, []record.Record{roomRec}); err != nil || !roomRec.Exists() {
+		room, rev := &RoomRecord{}, &RevocationRecord{}
+		roomRec, revRec := record.NewRecordWithData(RoomKey(req.Location), room), record.NewRecordWithData(RevocationKey(req.Location, req.UserID), rev)
+		if err = tx.GetMulti(ctx, []record.Record{roomRec, revRec}); err != nil {
 			return err
+		}
+		if revRec.Exists() {
+			revoked = revokedReason(rev.Reason)
+			return nil
+		}
+		if !roomRec.Exists() {
+			return nil
 		}
 		g, _, err := readGate(ctx, tx, req.Location, room.CurrentEpoch)
 		gate = g
@@ -92,6 +100,9 @@ func (s *Service) State(ctx context.Context, req StateRequest) (StateResult, err
 	if err != nil {
 		r := serviceReason(err)
 		return StateResult{Reason: r, Class: r.Class(), Label: LabelNone}, nil
+	}
+	if revoked != "" { // the same answer as the product's refusal with that reason (C3)
+		v = verdict{reason: revoked}
 	}
 	if v.reason == c.ReasonNotFound {
 		return notFound(), nil

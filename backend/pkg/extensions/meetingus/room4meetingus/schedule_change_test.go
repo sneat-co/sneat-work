@@ -41,8 +41,8 @@ func TestScheduleChangeBeforeOpening(t *testing.T) {
 	if s := e.state("u1"); s.Lifecycle != LifecycleCancelled || s.Reason != c.ReasonCancelled {
 		t.Fatalf("%+v", s)
 	}
-	if out, err := e.svc.ScheduleChanged(e.ctx, loc); err != nil || out.Epoch != 0 {
-		t.Fatal(out, err)
+	if err := e.svc.ScheduleChanged(e.ctx, subj); err != nil {
+		t.Fatal(err)
 	}
 	if e.tr.providerCalls() != 0 || e.roomExists() {
 		t.Fatal("a session before its opening touched the provider")
@@ -54,8 +54,11 @@ func TestCancelledAfterOpening(t *testing.T) {
 	e, _, _ := twoConnected(t)
 	e.clk.Set(tStart.Add(5 * time.Minute))
 	e.sched.Cancel()
-	out, err := e.svc.ScheduleChanged(e.ctx, loc)
-	if err != nil || out.State != GateClosed || out.CloseReason != CloseCancelled || out.Transitions != 2 {
+	if err := e.svc.ScheduleChanged(e.ctx, subj); err != nil {
+		t.Fatal(err)
+	}
+	out, err := e.svc.SweepRoom(e.ctx, loc) // already closed: nothing more to do
+	if err != nil || out.State != GateClosed || out.CloseReason != CloseCancelled || out.Transitions != 0 {
 		t.Fatal(out, err)
 	}
 	e.assertClosed(1, CloseCancelled)
@@ -165,7 +168,7 @@ func TestMovedBackRollsOver(t *testing.T) {
 	e, _, _ := twoConnected(t)
 	e.clk.Set(tStart.Add(5 * time.Minute))
 	e.sched.Move("rev2", 0)
-	if _, err := e.svc.ScheduleChanged(e.ctx, loc); err != nil {
+	if err := e.svc.ScheduleChanged(e.ctx, subj); err != nil {
 		t.Fatal(err)
 	}
 	e.assertClosed(1, CloseMoved)
@@ -242,7 +245,7 @@ func TestScheduleChangedInTx(t *testing.T) {
 	e.clk.Set(tStart)
 	run := func(l Location) error {
 		return facade.RunReadwriteTransaction(e.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-			return e.svc.ScheduleChangedInTx(ctx, tx, l)
+			return e.svc.ScheduleChangedInTx(ctx, tx, c.Subject{Product: l.Product, SpaceID: l.SpaceID, MeetingID: l.MeetingID})
 		})
 	}
 	if err := run(loc); err != nil || e.has(SweepKey(loc, 1)) {
@@ -308,3 +311,5 @@ func TestConcurrentRollover(t *testing.T) {
 		t.Fatal(eventTypes(g))
 	}
 }
+
+var subj = c.Subject{Product: loc.Product, SpaceID: loc.SpaceID, MeetingID: loc.MeetingID}

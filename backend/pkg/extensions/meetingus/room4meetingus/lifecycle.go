@@ -240,6 +240,12 @@ type providerWork struct {
 	failure string            // closing: the kind of the failed step
 	ejected int               // closing: sessions ejected
 	failed  bool              // open: the readback failed
+	noRoom  bool              // open: the epoch never had a provider room (nobody can be in it)
+	// bannedAt is when the bans of banned completed; a readback taken after
+	// it confirms them.
+	bannedAt  time.Time
+	banned    []string          // open: user ids whose alias ban was confirmed by the provider
+	banFailed map[string]string // open: user id -> the kind of the failed ban
 }
 
 // SweepRoom sweeps the room's current epoch now: lifecycle transitions,
@@ -329,6 +335,10 @@ func (s *Service) advance(ctx context.Context, b ProductBinding, loc Location, e
 		in := lifecycleInput{work: work}
 		if gate.State == GateOpen {
 			in.sched = s.lifecycleSchedule(ctx, tx, b, loc)
+			var err error
+			if in.revoked, err = readRevocations(ctx, tx, loc, gate); err != nil {
+				return err
+			}
 		}
 		before := gate.State
 		changed := s.applyLifecycle(gate, in, now, &ejected)
@@ -365,8 +375,9 @@ func (s *Service) advance(ctx context.Context, b ProductBinding, loc Location, e
 
 // lifecycleInput is everything advance decides an open gate's transitions from.
 type lifecycleInput struct {
-	work  providerWork
-	sched *c.Schedule // the product's schedule now; nil: unavailable or invalid (no schedule transition)
+	work    providerWork
+	sched   *c.Schedule        // the product's schedule now; nil: unavailable or invalid (no schedule transition)
+	revoked []RevocationRecord // revocations of the gate's participants without an ejection yet
 }
 
 // lifecycleSchedule reads the product's schedule through the read-only view
@@ -398,15 +409,16 @@ func (g *GateRecord) scheduleClose(sched c.Schedule) CloseReason {
 func (s *Service) applyLifecycle(g *GateRecord, in lifecycleInput, now time.Time, ejected *int) bool {
 	changed := false
 	if g.State == GateOpen {
+		changed = s.applyEjections(g, in, now, ejected)
 		switch {
 		case in.sched != nil && g.scheduleClose(*in.sched) != "":
-			changed = g.beginClose(g.scheduleClose(*in.sched), now)
+			changed = g.beginClose(g.scheduleClose(*in.sched), now) || changed
 		case g.Provider.State == ProviderFailed:
-			changed = g.beginClose(CloseProviderFailed, now)
+			changed = g.beginClose(CloseProviderFailed, now) || changed
 		case !now.Before(g.ClosesAt):
-			changed = g.beginClose(CloseEnded, now)
+			changed = g.beginClose(CloseEnded, now) || changed
 		case in.work.snap != nil && !now.Before(g.EndsAt):
-			changed = s.applyEmptiness(g, *in.work.snap)
+			changed = s.applyEmptiness(g, *in.work.snap) || changed
 		}
 	}
 	if g.State == GateClosing && in.work.attempt {
@@ -452,36 +464,43 @@ func (s *Service) applyEmptiness(g *GateRecord, sn presenceSnapshot) bool {
 	return g.beginClose(CloseEmptied, sn.At)
 }
 
-// maintainOpen is the provider step of an open epoch: a readback of the room
-// when one is useful (the extension's emptiness, a credential to retire or a
+// maintainOpen is the provider step of an open epoch: bans of revoked
+// participants that are due, then a readback of the room when one is useful
+// (a ban to confirm, the extension's emptiness, a credential to retire or a
 // lost leave to heal), applied to the connection facts as RetireCredentials
-// does. A room that was never created needs no readback: nobody is in it.
+// does. A room that was never created needs no provider call: nobody is in it.
 func (s *Service) maintainOpen(ctx context.Context, loc Location, epoch int, g *GateRecord, out *SweepOutcome) providerWork {
 	now := s.now()
-	if now.Before(g.EndsAt) && !g.retirable(now, s.cf.freshness) {
+	bans, confirming := g.ejectionsDue(now)
+	if now.Before(g.EndsAt) && !g.retirable(now, s.cf.freshness) && len(bans) == 0 && !confirming {
 		return providerWork{}
 	}
 	if !g.mayHaveProviderRoom() {
-		return providerWork{snap: &presenceSnapshot{At: now}}
+		return providerWork{snap: &presenceSnapshot{At: now}, noRoom: true}
+	}
+	work := s.ban(ctx, g.RoomName, bans)
+	if work.banFailed != nil {
+		out.Failed = true
 	}
 	sn, err := s.snapshot(ctx, loc, epoch, g.RoomName)
 	switch {
 	case errors.Is(err, errReadbackThrottled):
-		return providerWork{}
+		return work
 	case errors.Is(err, p.ErrNotFound): // the provider has no such room: nobody is in it
-		sn = presenceSnapshot{At: now}
+		sn = presenceSnapshot{At: s.now()}
 	case err != nil:
 		logus.Warningf(ctx, "meetingus room: sweep readback failed: session=%s epoch=%d", loc.MeetingID, epoch)
-		out.Failed = true
-		return providerWork{failed: true}
+		out.Failed, work.failed = true, true
+		return work
 	}
 	n, err := s.applyReadback(ctx, loc, epoch, sn, "")
 	if err != nil {
-		out.Failed = true
-		return providerWork{failed: true}
+		out.Failed, work.failed = true, true
+		return work
 	}
 	out.Retired += n
-	return providerWork{snap: &sn}
+	work.snap = &sn
+	return work
 }
 
 // cleanup is the provider step of a closing epoch: eject whoever a readback
@@ -604,36 +623,4 @@ func querySweeps(ctx context.Context, rs dal.ReadSession, where dal.Condition, l
 		out = append(out, *r.Data().(*SweepRecord)) // SelectIntoRecord above makes every row one
 	}
 	return out, nil
-}
-
-// ScheduleChangedInTx queues the room's current epoch for an immediate sweep
-// through the caller's transaction, so a product's schedule change (a move
-// or a cancellation) and the poke commit together. Call it BEFORE any write
-// in tx: it reads the room record (reads before writes). A room nobody
-// entered is nothing to poke (no write). The sweep itself (Tick, or
-// ScheduleChanged) reads the schedule and closes the epoch.
-func (s *Service) ScheduleChangedInTx(ctx context.Context, tx dal.ReadwriteTransaction, loc Location) error {
-	if !loc.valid() {
-		return ErrInvalidRequest
-	}
-	if _, ok := s.cf.products[loc.Product]; !ok {
-		return ErrInvalidRequest
-	}
-	room := &RoomRecord{}
-	rec := record.NewRecordWithData(RoomKey(loc), room)
-	if err := tx.GetMulti(ctx, []record.Record{rec}); err != nil {
-		return err
-	}
-	if !rec.Exists() || room.CurrentEpoch < 1 {
-		return nil
-	}
-	return tx.Set(ctx, sweepRecord(loc, room.CurrentEpoch, s.now()))
-}
-
-// ScheduleChanged sweeps the room now, after the product changed its
-// schedule (committed): an open epoch of a cancelled occurrence closes
-// cancelled, one of a moved occurrence closes moved, and the provider
-// cleanup runs at once. Safe to call for any change and any number of times.
-func (s *Service) ScheduleChanged(ctx context.Context, loc Location) (SweepOutcome, error) {
-	return s.SweepRoom(ctx, loc)
 }
