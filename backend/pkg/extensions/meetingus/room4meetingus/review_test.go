@@ -528,15 +528,24 @@ func TestR2SybilsCannotSpendTheRoomBudget(t *testing.T) {
 	}
 }
 
-// The room budget is spent by allowed requesters: then an entry is room_busy
-// (nothing allocated) and State skips the presence readback (label Join).
+// The room budget is spent by allowed requesters: then an entry is a
+// retryable rate_limited refusal (nothing allocated, never counted toward
+// session review, distinct from room_busy) and State skips the presence
+// readback (label Join).
 func TestR2RoomBudgetForAllowedRequesters(t *testing.T) {
 	lim := map[Op]RateLimit{OpEnter: {PerUser: 10, PerRoom: 1, Window: time.Minute}, OpState: {PerUser: 10, PerRoom: 1, Window: time.Minute},
 		OpStatus: {PerUser: 10, Window: time.Minute}}
 	e := newEnv(t, WithRateLimiter(NewMemoryRateLimiter(func() time.Time { return tStart }, lim)))
 	e.mustAdmit("u1", 1)
-	if r := e.enter("u2", 2); r.Reason != c.ReasonRoomBusy || r.Class != c.ClassService || r.Attempt != AttemptRefusedService ||
-		e.has(AdmissionKey(loc, 1, AttemptID("u2", rid(2)))) || e.attempt("u2", 2).ReviewExcluded {
+	r := e.enter("u2", 2)
+	att := e.attempt("u2", 2)
+	if r.Reason != c.ReasonRateLimited || r.Class != c.ClassRetry || r.Attempt != AttemptRefusedRetry || r.RetryAfter != time.Minute ||
+		e.has(AdmissionKey(loc, 1, AttemptID("u2", rid(2)))) || !att.ReviewExcluded || att.State != AttemptRefusedRetry ||
+		att.Class != c.ClassRetry {
+		t.Fatalf("%+v %+v", r, att)
+	}
+	// a replay of the settled request reports the same refusal, no new charge
+	if r := e.enter("u2", 2); r.Reason != c.ReasonRateLimited || r.Attempt != AttemptRefusedRetry || r.RetryAfter != 0 {
 		t.Fatalf("%+v", r)
 	}
 	before := e.tr.presences.Load()

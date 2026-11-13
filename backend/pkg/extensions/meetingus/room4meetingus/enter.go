@@ -53,6 +53,9 @@ type EnterResult struct {
 	OpensAt             time.Time
 	StartsAt            time.Time
 	ClosesAt            time.Time
+	// RetryAfter is how long to wait before a new request, for a retry-class
+	// refusal (rate_limited) answered by this call; zero otherwise.
+	RetryAfter time.Duration
 }
 
 func refused(r c.Reason, opensAt time.Time) EnterResult {
@@ -81,6 +84,25 @@ type entry struct {
 	// owner: this execution created the admission in tx1. Only the owner
 	// advances or settles it; any other execution of the same request reports.
 	owner bool
+	// budget is the per-room budget decision of this request: charged at most
+	// ONCE per request, on the first tx1 attempt that reaches it, and reused by
+	// every retry of tx1 (a transaction retry never spends a second unit).
+	budget *budgetDecision
+}
+
+type budgetDecision struct {
+	ok   bool
+	wait time.Duration
+}
+
+// roomBudget charges the room's enter budget once per request and returns
+// the remembered decision on every later call (tx1 retries).
+func (e *entry) roomBudget(ctx context.Context) budgetDecision {
+	if e.budget == nil {
+		ok, wait := e.s.cf.limiter.AllowRoom(ctx, OpEnter, e.loc)
+		e.budget = &budgetDecision{ok: ok, wait: wait}
+	}
+	return *e.budget
 }
 
 // step is what one transaction decided. done means Enter returns res now.
@@ -335,17 +357,23 @@ func (e *entry) tx1(ctx context.Context) (st step, err error) {
 		if err != nil {
 			return err
 		}
-		if v.reason == "" && !e.s.roomAllows(ctx, OpEnter, e.loc) {
-			v.reason = c.ReasonRoomBusy // the room's provider budget, spent by allowed requesters only
+		var wait time.Duration
+		if v.reason == "" {
+			// the room's provider budget, spent by allowed requesters only and
+			// charged once per request (not once per transaction attempt)
+			if b := e.roomBudget(ctx); !b.ok {
+				v.reason, wait = c.ReasonRateLimited, b.wait
+			}
 		}
 		if v.reason != "" {
 			st.done, st.res = true, refused(v.reason, time.Time{})
+			st.res.RetryAfter = wait
 			att.OpensAt = nil
 			if v.reason == c.ReasonOpensLater && !v.sched.OpensAt.IsZero() {
 				at := v.sched.OpensAt
 				st.res.OpensAt, att.OpensAt = at, &at
 			}
-			att.ReviewExcluded = v.byAuthority
+			att.ReviewExcluded = v.byAuthority || v.reason.Class() == c.ClassRetry
 			return putAttempt(ctx, tx, att, attRec, attemptStateFor(v.reason), v.reason, now)
 		}
 		room := &RoomRecord{}

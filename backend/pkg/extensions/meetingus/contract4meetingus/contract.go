@@ -50,12 +50,16 @@ const (
 
 // Class classifies a refusal. A policy refusal is a definite answer about the
 // person ("not allowed"); a service refusal means the system could not decide
-// or could not complete the entry, which can never be read as absence.
+// or could not complete the entry, which can never be read as absence. A retry
+// refusal is neither: the room declined to try right now (its request budget
+// was spent) and the person should simply try again; it decides nothing about
+// the person and is not a service failure, so it never forces session review.
 type Class string
 
 const (
 	ClassPolicy  Class = "policy"
 	ClassService Class = "service"
+	ClassRetry   Class = "retry"
 )
 
 // Reason is why an entry was refused.
@@ -92,6 +96,11 @@ const (
 	// ReasonRoomBusy: the room's gate is at its entry cap (a fail-closed
 	// guard far below the storage document limit).
 	ReasonRoomBusy Reason = "room_busy"
+	// ReasonRateLimited: the room's request budget (shared by its allowed
+	// members) is spent for the moment; retry after a short wait. Class retry:
+	// it never counts toward session review (ruling 2026-11-13, pending
+	// founder confirmation: only genuine service failures force review).
+	ReasonRateLimited Reason = "rate_limited"
 )
 
 var productReasons = map[Reason]Class{
@@ -106,7 +115,7 @@ var roomReasons = map[Reason]Class{
 	ReasonRoleRefused: ClassPolicy, ReasonTooManyDevices: ClassPolicy,
 	ReasonScheduleUnavailable: ClassService, ReasonProviderUnavailable: ClassService, ReasonStorageUnavailable: ClassService,
 	ReasonAdmissionExpired: ClassService, ReasonDecisionExpired: ClassService, ReasonTokenTooShort: ClassService,
-	ReasonRoomBusy: ClassService,
+	ReasonRoomBusy: ClassService, ReasonRateLimited: ClassRetry,
 }
 
 // Class returns the reason's classification, or "" for an unknown reason.

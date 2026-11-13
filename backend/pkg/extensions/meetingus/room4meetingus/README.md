@@ -39,7 +39,7 @@ harness checks both rules on every transaction.
 
 Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
 (reserved), `expired`, `revoked`, `refused`, `failed_service`. Attempt states:
-`received`, `admitted`, `refused_policy`, `refused_service`.
+`received`, `admitted`, `refused_policy`, `refused_service`, `refused_retry`.
 
 ## Decisions (fail-closed where the documents are silent or conflict)
 
@@ -191,9 +191,17 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
     (`WithRateLimiter`) in two scopes. `AllowUser` is consulted for every
     request BEFORE anything is read or written (429). `AllowRoom` is
     consulted only for a requester the authority has ALLOWED, right before
-    provider-facing work: in tx1 before allocation (spent -> `room_busy`,
-    nothing allocated) and in State before the presence readback (spent ->
-    readback skipped, presence unknown, label Join). It protects the
+    provider-facing work: in tx1 before allocation and in State before the
+    presence readback (spent -> readback skipped, presence unknown, label
+    Join). **Once per request (entry-core review carry-over a):** an entry
+    charges the room budget at most once, on the first tx1 attempt that
+    reaches it; every transaction retry reuses that decision. **Spent is
+    `rate_limited` (carry-over b; ruling 2026-11-13, pending founder
+    confirmation):** a new reason of the new class `retry`, attempt state
+    `refused_retry`, stored with `reviewExcluded: true`, so it never counts
+    toward session review (only genuine service failures do); nothing is
+    allocated and the result carries `RetryAfter`. It is distinct from
+    `room_busy` (gate at its entry cap), which stays a service refusal. It protects the
     provider, not the door: a non-member never reaches it, so no number of
     signed-in non-members can use up what the members share. Status has no
     room scope. Defaults (in-memory token buckets): per user enter 10/min,

@@ -30,6 +30,10 @@ const (
 	AttemptAdmitted       AttemptState = "admitted"
 	AttemptRefusedPolicy  AttemptState = "refused_policy"
 	AttemptRefusedService AttemptState = "refused_service"
+	// AttemptRefusedRetry: refused with a retry-class reason (the room's
+	// request budget was spent). Terminal for the request; never counts toward
+	// session review (the attempt is also stored with ReviewExcluded).
+	AttemptRefusedRetry AttemptState = "refused_retry"
 )
 
 // GateState is the lifecycle state of an epoch. Only open is set by this task;
@@ -200,9 +204,10 @@ type AttemptRecord struct {
 	Epoch       int          `json:"epoch,omitempty" firestore:"epoch,omitempty"`
 	AdmissionID string       `json:"admissionID,omitempty" firestore:"admissionID,omitempty"`
 	OpensAt     *time.Time   `json:"opensAt,omitempty" firestore:"opensAt,omitempty"`
-	// ReviewExcluded marks the intent of a person the product authority refused
-	// with a policy reason before anything was allocated (a non-member): it is
-	// completed as refused_policy and never counts toward session review.
+	// ReviewExcluded marks an intent that never counts toward session review:
+	// a person the product authority refused with a policy reason before
+	// anything was allocated (a non-member, completed as refused_policy), or a
+	// retry-class refusal (refused_retry: the room's request budget was spent).
 	ReviewExcluded bool      `json:"reviewExcluded,omitempty" firestore:"reviewExcluded,omitempty"`
 	ReceivedAt     time.Time `json:"receivedAt" firestore:"receivedAt"`
 	UpdatedAt      time.Time `json:"updatedAt" firestore:"updatedAt"`

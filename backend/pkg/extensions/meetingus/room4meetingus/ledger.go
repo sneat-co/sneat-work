@@ -193,8 +193,11 @@ func admissionStateFor(r c.Reason) AdmissionState {
 }
 
 func attemptStateFor(r c.Reason) AttemptState {
-	if r.Class() == c.ClassPolicy {
+	switch r.Class() {
+	case c.ClassPolicy:
 		return AttemptRefusedPolicy
+	case c.ClassRetry:
+		return AttemptRefusedRetry
 	}
 	return AttemptRefusedService
 }
