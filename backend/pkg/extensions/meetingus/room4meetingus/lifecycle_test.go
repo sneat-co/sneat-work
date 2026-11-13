@@ -572,21 +572,32 @@ func TestConcurrentTicksAndEntriesAtTheDeadline(t *testing.T) {
 	e, _, _ := twoConnected(t)
 	e.clk.Set(tStart.Add(30 * time.Minute))
 	var wg sync.WaitGroup
+	errs := make([]error, 6)
+	results := make([]EnterResult, 6)
 	for i := range 6 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			switch i % 3 {
 			case 0:
-				_, _ = e.svc.Tick(e.ctx)
+				_, errs[i] = e.svc.Tick(e.ctx)
 			case 1:
-				_, _ = e.svc.SweepRoom(e.ctx, loc)
+				_, errs[i] = e.svc.SweepRoom(e.ctx, loc)
 			default:
-				_, _ = e.svc.Enter(e.ctx, EnterRequest{UserID: "u1", Location: loc, RequestID: rid(10 + i), Role: c.RoleParticipant})
+				results[i], errs[i] = e.svc.Enter(e.ctx, EnterRequest{UserID: "u1", Location: loc, RequestID: rid(10 + i), Role: c.RoleParticipant})
 			}
 		}()
 	}
 	wg.Wait()
+	for i, err := range errs { // review minor 10: every concurrent call succeeds
+		if err != nil {
+			t.Fatal(i, err)
+		}
+		if i%3 == 2 && (results[i].Outcome != OutcomeRefused || results[i].Reason != c.ReasonEnded) {
+			t.Fatalf("an entry at the deadline: %+v", results[i])
+		}
+	}
+	e.clk.Add(time.Second)
 	e.tick()
 	g := e.assertClosed(1, CloseEnded)
 	if n := strings.Count(eventTypes(g), "closing:"); n != 1 {
