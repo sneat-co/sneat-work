@@ -83,7 +83,34 @@ type sim struct {
 	maxPause    time.Duration
 	expected    map[string]bool
 	receipts    int64
+	// voterSet / masterSet restrict voting and the master seat (nil: everyone known).
+	voterSet, masterSet map[string]bool
+	// events counts the state changes the simulation made by itself before Now (Version).
+	events int64
+	// agedBt is the waiting boundary whose Grace expiry was last counted as an event.
+	agedBt time.Time
 }
+
+// event counts one state change of the simulation at or before Now (never while projecting).
+func (s *sim) event() {
+	if !s.proj {
+		s.events++
+	}
+}
+
+func set(ids []string) map[string]bool {
+	if ids == nil {
+		return nil
+	}
+	m := map[string]bool{}
+	for _, id := range ids {
+		m[id] = true
+	}
+	return m
+}
+
+// allowed: id is in the restriction set, or there is none.
+func allowed(m map[string]bool, id string) bool { return m == nil || m[id] }
 
 // connectedView reports whether id was connected at provider instant x as far as the evidence
 // received by v (capped at Now) shows. A leave counts once it is older than hold at x.
@@ -140,7 +167,7 @@ func (s *sim) firstJoin(id string, b time.Time) (time.Time, bool) {
 func (s *sim) voters(t, v time.Time) []string {
 	out := []string{}
 	for _, id := range s.ids {
-		if s.connectedView(id, t, v, s.g) {
+		if allowed(s.voterSet, id) && s.connectedView(id, t, v, s.g) {
 			out = append(out, id)
 		}
 	}
@@ -191,6 +218,7 @@ func (s *sim) newRec(sl *slot, start time.Time) *rec {
 	r := &rec{SlotResult: SlotResult{ID: sl.id, Kind: sl.kind, OwnerID: sl.owner, Attempt: sl.attempt, Late: sl.late,
 		Planned: sl.planned, Extended: sl.extended, Start: start, End: start}, decided: s.t, finalAt: s.t, projected: s.proj}
 	s.recs = append(s.recs, r)
+	s.event()
 	return r
 }
 
@@ -241,6 +269,7 @@ func (s *sim) discover(t time.Time) {
 		return found[i].id < found[j].id
 	})
 	for _, f := range found {
+		s.event()
 		s.scheduled[f.id] = true
 		s.insert(&slot{id: "late-" + f.id, kind: KindTurn, owner: f.id, planned: s.in.Plan.LateTurnDuration, attempt: 1, late: true})
 	}
@@ -364,6 +393,7 @@ func (s *sim) finish(by string) {
 		s.open = nil
 	}
 	s.ended, s.endedBy, s.structuredEnd, s.paused = true, by, s.t, false
+	s.event()
 	if s.cur != nil {
 		s.curRec.End, s.curRec.Truncated = s.t, true
 		s.cur, s.curRec = nil, nil
@@ -439,10 +469,12 @@ func (s *sim) step() {
 	for _, v := range s.vacancies() {
 		if s.master != "" && !v.After(s.t) {
 			s.master, s.paused = "", false
+			s.event()
 		}
 	}
 	if s.paused && !s.pauseSince.Add(s.maxPause).After(s.t) {
 		s.paused = false
+		s.event()
 	}
 	s.stepVote()
 	if s.ended {
@@ -455,6 +487,7 @@ func (s *sim) step() {
 			// The evidence that arrived within Grace shows the owner was not connected at the
 			// boundary: the turn is replaced now (never backdated) and the next one starts now.
 			r.Start, r.End, r.ran, r.finalAt = s.t, s.t, false, s.t
+			s.event()
 			s.cur, s.curRec = nil, nil
 			s.requeue(sl, r, "absent")
 			s.bt = time.Time{}
@@ -465,9 +498,11 @@ func (s *sim) step() {
 		case s.cur.kind != KindClosing && !s.closingStarted && !s.t.Before(s.c):
 			s.curRec.End, s.curRec.Truncated = s.t, s.rem > 0
 			s.cur, s.curRec = nil, nil
+			s.event()
 		case !s.paused && s.rem <= 0:
 			s.curRec.End, s.curRec.Truncated = s.t, false
 			s.cur, s.curRec = nil, nil
+			s.event()
 		}
 	}
 	if s.cur == nil {
@@ -475,6 +510,10 @@ func (s *sim) step() {
 	}
 	if !s.ended && !s.t.Before(s.in.End) {
 		s.finish("scheduled_end")
+	}
+	if s.cur == nil && !s.bt.IsZero() && !s.t.Before(s.bt.Add(s.g)) && !s.agedBt.Equal(s.bt) {
+		s.agedBt = s.bt // a waiting boundary aged Grace: the wait is no longer provisional
+		s.event()
 	}
 }
 
@@ -510,6 +549,7 @@ func (s *sim) tryPass(t time.Time) {
 	s.open.Voters = set
 	if s.allApproved(set) {
 		s.open.ApprovedAt = t
+		s.event()
 	}
 }
 
@@ -545,10 +585,12 @@ func (s *sim) stepVote() {
 			return
 		}
 		o.ApprovedAt = time.Time{}
+		s.event()
 	}
 	if s.t.After(o.LapsesAt) {
 		o.Outcome = EarlyEndLapsed
 		s.open = nil
+		s.event()
 		return
 	}
 	s.tryPass(s.t)
@@ -609,28 +651,54 @@ func (s *sim) request(a Adjustment) Error {
 	return ""
 }
 
-func (s *sim) approve(a Adjustment) Error {
+// openFor returns the error for a vote when no request is open ("" when one is).
+func (s *sim) openFor(by string) Error {
 	if s.open == nil {
 		if n := len(s.earlyEnds); n > 0 && s.earlyEnds[n-1].Outcome == EarlyEndLapsed {
 			return ErrEndEarlyLapsed
 		}
 		return ErrNoEndEarlyRequest
 	}
-	if contains(s.open.Approvals, a.By) {
+	if contains(s.open.Approvals, by) {
 		return ErrAlreadyApproved
+	}
+	return ""
+}
+
+func (s *sim) approve(a Adjustment) Error {
+	if err := s.openFor(a.By); err != "" {
+		return err
 	}
 	s.open.Approvals = append(s.open.Approvals, a.By)
 	s.tryPass(a.At)
 	return ""
 }
 
+// decline ends the open request at once: it can no longer pass (every voter must approve).
+func (s *sim) decline(a Adjustment) Error {
+	if err := s.openFor(a.By); err != "" {
+		return err
+	}
+	s.open.Outcome, s.open.ApprovedAt, s.open.DeclinedBy, s.open.DeclinedAt = EarlyEndDeclined, time.Time{}, a.By, a.At
+	s.open = nil
+	return ""
+}
+
+// doneCurrent ends the current turn at s.t as done (the owner finished early) and starts the next slot.
+func (s *sim) doneCurrent() {
+	s.curRec.End, s.curRec.Truncated = s.t, true
+	s.cur, s.curRec = nil, nil
+	s.bt = time.Time{}
+	s.startNext()
+}
+
 // apply applies one adjustment; "" means success.
 func (s *sim) apply(a Adjustment) Error {
 	master := a.Kind == AdjMasterSet || a.Kind == AdjMasterRelease
 	power := a.Kind == AdjPause || a.Kind == AdjResume || a.Kind == AdjSkip || a.Kind == AdjExtend || a.Kind == AdjReorder
-	early := a.Kind == AdjEndEarlyRequest || a.Kind == AdjEndEarlyApprove
+	early := a.Kind == AdjEndEarlyRequest || a.Kind == AdjEndEarlyApprove || a.Kind == AdjEndEarlyDecline
 	switch {
-	case !master && !power && !early:
+	case !master && !power && !early && a.Kind != AdjDone:
 		return ErrUnknownAdjustment
 	case a.At.Before(s.in.Start) && !master:
 		return ErrAdjustmentBeforeStart
@@ -640,6 +708,12 @@ func (s *sim) apply(a Adjustment) Error {
 	s.advance(a.At)
 	if !s.idSet[a.By] {
 		return ErrUnknownParticipant
+	}
+	if a.Kind == AdjMasterSet && !allowed(s.masterSet, a.By) {
+		return ErrNotEligible
+	}
+	if early && !allowed(s.voterSet, a.By) {
+		return ErrNotVoter
 	}
 	if !s.connected(a.By, a.At) {
 		return ErrNotConnected
@@ -700,8 +774,21 @@ func (s *sim) apply(a Adjustment) Error {
 		s.rem += ExtensionDuration
 	case AdjReorder:
 		return s.reorder(a.Order)
+	case AdjDone:
+		if s.cur == nil {
+			return ErrNoCurrentSlot
+		}
+		if s.cur.kind != KindTurn {
+			return ErrNotATurn
+		}
+		if s.cur.owner != a.By {
+			return ErrNotSpeaker
+		}
+		s.doneCurrent()
 	case AdjEndEarlyRequest:
 		return s.request(a)
+	case AdjEndEarlyDecline:
+		return s.decline(a)
 	default: // AdjEndEarlyApprove
 		return s.approve(a)
 	}
@@ -776,7 +863,8 @@ func Compute(in Input) (Result, error) {
 		return Result{}, err
 	}
 	s := &sim{in: in, now: in.Now.UTC(), g: in.Grace, idSet: map[string]bool{}, scheduled: map[string]bool{},
-		planned: map[string]time.Duration{}, conns: map[string][]conn{}, expected: map[string]bool{}, maxPause: in.Plan.MaxPause}
+		planned: map[string]time.Duration{}, conns: map[string][]conn{}, expected: map[string]bool{}, maxPause: in.Plan.MaxPause,
+		voterSet: set(in.Voters), masterSet: set(in.MasterEligible)}
 	if s.maxPause == 0 {
 		s.maxPause = DefaultMaxPause
 	}
@@ -816,6 +904,11 @@ func Compute(in Input) (Result, error) {
 	res := Result{Now: s.now, CurrentIndex: -1, Observers: []string{}, Expected: []ExpectedMember{}, Pending: []PendingTurn{}, Slots: []SlotResult{}, EarlyEnds: []EarlyEndRecord{},
 		Unscheduled: []string{}, Rejected: []Rejection{}, NotYetEffective: []int{}, ReviewReasons: []string{}}
 	s.normalise(&res)
+	for _, m := range s.marks { // instants at which evidence took effect, up to Now
+		if !m.After(s.now) {
+			res.Version++
+		}
+	}
 	closeDur := time.Duration(0)
 	for _, p := range in.Plan.Slots {
 		if p.Kind == KindClosing {
@@ -861,7 +954,12 @@ func Compute(in Input) (Result, error) {
 	}
 	s.begin()
 	s.advance(s.now)
-	res.Version += s.receipts
+	res.Version += s.receipts + s.events
+	for _, b := range []time.Time{s.in.Start, s.in.End, s.in.End.Add(in.Extension)} { // wall-clock phase boundaries
+		if !s.now.Before(b) {
+			res.Version++
+		}
+	}
 	sort.Slice(res.Rejected, func(i, j int) bool { return res.Rejected[i].Index < res.Rejected[j].Index })
 
 	// Snapshot at Now, before projecting the rest of the meeting.
@@ -897,6 +995,10 @@ func Compute(in Input) (Result, error) {
 		res.Paused = s.paused
 		if s.paused {
 			res.PausedAt, res.EffectiveNow = s.pausedAt, s.pausedAt
+			res.PauseEndsAt = s.pauseSince.Add(s.maxPause)
+			if !s.closingStarted && s.c.Before(res.PauseEndsAt) {
+				res.PauseEndsAt = s.c
+			}
 		}
 	}
 	res.Phase, res.Informal = phase, phase == PhaseInformal || phase == PhaseExtension

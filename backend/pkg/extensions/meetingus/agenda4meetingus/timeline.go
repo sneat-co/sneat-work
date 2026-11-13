@@ -23,6 +23,7 @@ type Timeline struct {
 	ReviewReasons      []string           `json:"reviewReasons"`
 	Paused             bool               `json:"paused"`
 	PausedAt           *string            `json:"pausedAt"`
+	PauseEndsAt        *string            `json:"pauseEndsAt"`
 	Master             string             `json:"master"`
 	CurrentIndex       int                `json:"currentIndex"`
 	Speaker            string             `json:"speaker"`
@@ -89,6 +90,8 @@ type TimelineEarlyEnd struct {
 	Outcome     EarlyEndOutcome `json:"outcome"`
 	ApprovedAt  *string         `json:"approvedAt"`
 	EffectiveAt *string         `json:"effectiveAt"`
+	DeclinedBy  string          `json:"declinedBy"`
+	DeclinedAt  *string         `json:"declinedAt"`
 }
 
 // RejectionDTO is a rejected adjustment on the wire.
@@ -112,7 +115,7 @@ func ms(d time.Duration) int64 { return d.Milliseconds() }
 // Timeline converts the result to its JSON wire shape.
 func (r Result) Timeline() Timeline {
 	t := Timeline{ServerNow: *wire(r.Now), EffectiveNow: *wire(r.EffectiveNow), Phase: r.Phase, Provisional: r.Provisional, TimelineVersion: r.Version, NeedsReview: r.NeedsReview,
-		ReviewReasons: r.ReviewReasons, Paused: r.Paused, PausedAt: wire(r.PausedAt), Master: r.Master,
+		ReviewReasons: r.ReviewReasons, Paused: r.Paused, PausedAt: wire(r.PausedAt), PauseEndsAt: wire(r.PauseEndsAt), Master: r.Master,
 		CurrentIndex: r.CurrentIndex, Speaker: r.Speaker, SlotElapsedMs: ms(r.SlotElapsed), SlotRemainingMs: ms(r.SlotRemaining),
 		MeetingElapsedMs: ms(r.MeetingElapsed), MeetingRemainingMs: ms(r.MeetingRemaining), Informal: r.Informal,
 		StructuredEnd: wire(r.StructuredEnd), StructuredEndedBy: r.StructuredEndedBy, ExtensionEnd: *wire(r.ExtensionEnd),
@@ -128,7 +131,8 @@ func (r Result) Timeline() Timeline {
 	}
 	for _, e := range r.EarlyEnds {
 		t.EarlyEnds = append(t.EarlyEnds, TimelineEarlyEnd{RequestedAt: *wire(e.RequestedAt), RequestedBy: e.RequestedBy,
-			LapsesAt: *wire(e.LapsesAt), Voters: e.Voters, Approvals: e.Approvals, Outcome: e.Outcome, ApprovedAt: wire(e.ApprovedAt), EffectiveAt: wire(e.EffectiveAt)})
+			LapsesAt: *wire(e.LapsesAt), Voters: e.Voters, Approvals: e.Approvals, Outcome: e.Outcome, ApprovedAt: wire(e.ApprovedAt), EffectiveAt: wire(e.EffectiveAt),
+			DeclinedBy: e.DeclinedBy, DeclinedAt: wire(e.DeclinedAt)})
 	}
 	for _, x := range r.Rejected {
 		t.Rejected = append(t.Rejected, RejectionDTO(x))

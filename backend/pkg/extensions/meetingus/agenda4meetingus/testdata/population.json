@@ -1,0 +1,374 @@
+{
+ "schema": "agenda4meetingus population vectors v1 (see ../README.md 'Present at start').",
+ "epoch": "2026-11-12T19:00:00Z",
+ "shuffleKeys": [
+  {
+   "seed": "s",
+   "id": "A",
+   "key": "d43ff897da715d1e432929786cb80694272f725c7b1725af1c523724a57c52a7"
+  },
+  {
+   "seed": "sess-2026-11-12-1900",
+   "id": "c-anna",
+   "key": "964674531ca246d5235484e6c55883f9a1713306cfe8c0ae7b5bd9ac2bdc0b94"
+  }
+ ],
+ "speakingOrder": [
+  {
+   "name": "shuffle-by-session-id",
+   "present": [
+    "A",
+    "B",
+    "C"
+   ],
+   "saved": [],
+   "seed": "sess-2026-11-12-1900",
+   "order": [
+    "A",
+    "B",
+    "C"
+   ]
+  },
+  {
+   "name": "same-members-other-session",
+   "present": [
+    "A",
+    "B",
+    "C"
+   ],
+   "saved": [],
+   "seed": "sess-2026-11-19-1900",
+   "order": [
+    "A",
+    "C",
+    "B"
+   ]
+  },
+  {
+   "name": "one-member-more-keeps-relative-order",
+   "present": [
+    "A",
+    "B",
+    "C",
+    "D"
+   ],
+   "saved": [],
+   "seed": "sess-2026-11-12-1900",
+   "order": [
+    "A",
+    "B",
+    "C",
+    "D"
+   ]
+  },
+  {
+   "name": "saved-order-wins",
+   "present": [
+    "A",
+    "B",
+    "C"
+   ],
+   "saved": [
+    "C",
+    "A",
+    "B"
+   ],
+   "seed": "sess-2026-11-12-1900",
+   "order": [
+    "C",
+    "A",
+    "B"
+   ]
+  },
+  {
+   "name": "saved-order-filtered-and-rest-shuffled",
+   "present": [
+    "A",
+    "B",
+    "C",
+    "E"
+   ],
+   "saved": [
+    "Z",
+    "C",
+    "C",
+    "A"
+   ],
+   "seed": "sess-2026-11-12-1900",
+   "order": [
+    "C",
+    "A",
+    "B",
+    "E"
+   ]
+  },
+  {
+   "name": "nobody-present",
+   "present": [],
+   "saved": [
+    "A"
+   ],
+   "seed": "sess-2026-11-12-1900",
+   "order": []
+  },
+  {
+   "name": "contact-ids",
+   "present": [
+    "c-anna",
+    "c-ben",
+    "c-dan",
+    "c-ella"
+   ],
+   "saved": [],
+   "seed": "session-0001",
+   "order": [
+    "c-ben",
+    "c-dan",
+    "c-anna",
+    "c-ella"
+   ]
+  }
+ ],
+ "presentAtStart": [
+  {
+   "name": "connected-before-start",
+   "startSec": 0,
+   "graceSec": 30,
+   "connections": {
+    "A": [
+     {
+      "startSec": -60,
+      "endSec": null
+     }
+    ]
+   },
+   "present": [
+    "A"
+   ]
+  },
+  {
+   "name": "join-exactly-at-start",
+   "startSec": 0,
+   "graceSec": 30,
+   "connections": {
+    "A": [
+     {
+      "startSec": 0,
+      "endSec": null
+     }
+    ]
+   },
+   "present": [
+    "A"
+   ]
+  },
+  {
+   "name": "join-after-start-is-late",
+   "startSec": 0,
+   "graceSec": 30,
+   "connections": {
+    "A": [
+     {
+      "startSec": 1,
+      "endSec": null
+     }
+    ]
+   },
+   "present": []
+  },
+  {
+   "name": "join-received-within-grace",
+   "startSec": 0,
+   "graceSec": 30,
+   "connections": {
+    "A": [
+     {
+      "startSec": -5,
+      "endSec": null,
+      "startRecvSec": 30
+     }
+    ]
+   },
+   "present": [
+    "A"
+   ]
+  },
+  {
+   "name": "join-received-after-grace-is-late",
+   "startSec": 0,
+   "graceSec": 30,
+   "connections": {
+    "A": [
+     {
+      "startSec": -5,
+      "endSec": null,
+      "startRecvSec": 31
+     }
+    ]
+   },
+   "present": []
+  },
+  {
+   "name": "left-before-start",
+   "startSec": 0,
+   "graceSec": 30,
+   "connections": {
+    "A": [
+     {
+      "startSec": -60,
+      "endSec": -10
+     }
+    ]
+   },
+   "present": []
+  },
+  {
+   "name": "left-exactly-at-start",
+   "startSec": 0,
+   "graceSec": 30,
+   "connections": {
+    "A": [
+     {
+      "startSec": -60,
+      "endSec": 0
+     }
+    ]
+   },
+   "present": []
+  },
+  {
+   "name": "left-after-start",
+   "startSec": 0,
+   "graceSec": 30,
+   "connections": {
+    "A": [
+     {
+      "startSec": -60,
+      "endSec": 1
+     }
+    ]
+   },
+   "present": [
+    "A"
+   ]
+  },
+  {
+   "name": "leave-received-after-grace-still-present",
+   "startSec": 0,
+   "graceSec": 30,
+   "connections": {
+    "A": [
+     {
+      "startSec": -60,
+      "endSec": -10,
+      "endRecvSec": 31
+     }
+    ]
+   },
+   "present": [
+    "A"
+   ]
+  },
+  {
+   "name": "leave-received-within-grace",
+   "startSec": 0,
+   "graceSec": 30,
+   "connections": {
+    "A": [
+     {
+      "startSec": -60,
+      "endSec": -10,
+      "endRecvSec": 30
+     }
+    ]
+   },
+   "present": []
+  },
+  {
+   "name": "rejoined-before-start",
+   "startSec": 0,
+   "graceSec": 30,
+   "connections": {
+    "A": [
+     {
+      "startSec": -60,
+      "endSec": -30
+     },
+     {
+      "startSec": -20,
+      "endSec": null
+     }
+    ]
+   },
+   "present": [
+    "A"
+   ]
+  },
+  {
+   "name": "zero-length-and-reversed-ignored",
+   "startSec": 0,
+   "graceSec": 30,
+   "connections": {
+    "A": [
+     {
+      "startSec": -10,
+      "endSec": -10
+     }
+    ],
+    "B": [
+     {
+      "startSec": -5,
+      "endSec": -20
+     }
+    ]
+   },
+   "present": []
+  },
+  {
+   "name": "sorted-and-several",
+   "startSec": 0,
+   "graceSec": 30,
+   "connections": {
+    "C": [
+     {
+      "startSec": -1,
+      "endSec": null
+     }
+    ],
+    "A": [
+     {
+      "startSec": -2,
+      "endSec": null
+     }
+    ],
+    "B": [
+     {
+      "startSec": 5,
+      "endSec": null
+     }
+    ]
+   },
+   "present": [
+    "A",
+    "C"
+   ]
+  },
+  {
+   "name": "default-grace",
+   "startSec": 0,
+   "graceSec": 0,
+   "connections": {
+    "A": [
+     {
+      "startSec": -5,
+      "endSec": null,
+      "startRecvSec": 30
+     }
+    ]
+   },
+   "present": [
+    "A"
+   ]
+  }
+ ]
+}

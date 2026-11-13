@@ -63,6 +63,12 @@ const (
 	ErrEndEarlyInProgress    Error = "end_early_in_progress"
 	ErrEndEarlyLapsed        Error = "end_early_lapsed"
 	ErrAlreadyApproved       Error = "already_approved"
+	// ErrNotEligible: the participant may not take the master seat (Input.MasterEligible).
+	ErrNotEligible Error = "not_eligible"
+	// ErrNotVoter: the participant may not request, approve or decline an early end (Input.Voters).
+	ErrNotVoter Error = "not_voter"
+	// ErrNotSpeaker: only the current turn's owner may say they are done.
+	ErrNotSpeaker Error = "not_speaker"
 )
 
 // DefaultMaxPause is the longest a pause may hold the clock when Plan.MaxPause is zero.
@@ -131,6 +137,12 @@ const (
 	AdjReorder         AdjustmentKind = "reorder"
 	AdjEndEarlyRequest AdjustmentKind = "end_early_request"
 	AdjEndEarlyApprove AdjustmentKind = "end_early_approve"
+	// AdjDone: the current turn's owner ends their own turn early; it is
+	// done (not re-queued) and the next slot starts at once.
+	AdjDone AdjustmentKind = "done"
+	// AdjEndEarlyDecline: a voter declines the open end-early request; it
+	// cannot pass (every voter must approve), so it ends at once as declined.
+	AdjEndEarlyDecline AdjustmentKind = "end_early_decline"
 )
 
 // Adjustment is one append-only record.
@@ -168,6 +180,15 @@ type Input struct {
 	// connected and the result is flagged for review.
 	Connections map[string][]Interval
 	Adjustments []Adjustment
+	// Voters, when non-nil, are the only participants who may request,
+	// approve or decline an early end and who count as voters (D-155 (a)
+	// applied to this set). Nil keeps every known participant (expected
+	// members and observers). Additive (review MA-2): a host passes the
+	// roster so an observer such as a mentor never votes.
+	Voters []string
+	// MasterEligible, when non-nil, are the only participants who may take
+	// the master seat. Nil keeps every known participant.
+	MasterEligible []string
 	// Now is the instant to evaluate at (supplied by the caller).
 	Now time.Time
 }
@@ -248,6 +269,8 @@ const (
 	EarlyEndPending  EarlyEndOutcome = "pending"
 	EarlyEndApproved EarlyEndOutcome = "approved"
 	EarlyEndLapsed   EarlyEndOutcome = "lapsed"
+	// EarlyEndDeclined: a voter declined; the request ended at DeclinedAt.
+	EarlyEndDeclined EarlyEndOutcome = "declined"
 )
 
 // EarlyEndRecord is one end-early request (decision D-155 option (a)): the
@@ -266,6 +289,9 @@ type EarlyEndRecord struct {
 	// an approved early end takes effect (never backdated); set only when approved.
 	ApprovedAt  time.Time
 	EffectiveAt time.Time
+	// DeclinedBy / DeclinedAt are set for a declined request.
+	DeclinedBy string
+	DeclinedAt time.Time
 }
 
 // WaitReason says why the room has no speaker.
@@ -336,6 +362,10 @@ type Result struct {
 	Paused           bool
 	// PausedAt is the instant the slot clock last stopped (zero when not paused).
 	PausedAt time.Time
+	// PauseEndsAt is the latest instant the pause can last (zero when not paused):
+	// PausedAt+MaxPause, or the closing anchor when that comes first (the closing
+	// lifts a pause). A master losing the seat may end it earlier.
+	PauseEndsAt time.Time
 	// EffectiveNow is the instant a client evaluates the timeline at: PausedAt while
 	// paused (projections are frozen there), otherwise Now.
 	EffectiveNow time.Time
@@ -365,10 +395,16 @@ type Result struct {
 	NotYetEffective []int
 	// Provisional: some already-taken decision is less than Grace old.
 	Provisional bool
-	// Version is monotonic (never decreases as Now or the evidence grows): the number
-	// of adjustments effective at Now, plus the number of connection evidence items
-	// received by Now, plus the number of final slot decisions. Any change of the
-	// slot list is caused by one of them.
+	// Version is monotonic (never decreases as Now or the evidence grows) and a
+	// change detector: the number of adjustments effective at Now, plus the number
+	// of connection evidence items received by Now, plus the number of distinct
+	// instants at or before Now at which evidence takes effect (a join, a leave,
+	// either aged Grace), plus the number of final slot decisions, plus the number
+	// of state changes the simulation made at or before Now on its own (a slot
+	// started or ended, a late joiner appended, the master seat vacated, a pause
+	// ended by MaxPause or the closing, an end-early pass, revert, lapse, decline
+	// or approval). The visible timeline (ticking clocks aside) changes only
+	// together with one of them.
 	Version int64
 	// NeedsReview and ReviewReasons flag evidence problems ("no_connection_evidence", "invalid_interval").
 	NeedsReview   bool

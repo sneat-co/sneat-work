@@ -240,4 +240,26 @@ vec("blip-by-the-last-speaker-is-not-a-permanent-skip",inp(ref="P1",conns={"A":[
  cp(900,currentSlot="tD#1",speaker="D",slotElapsedMs=70000,slotRemainingMs=180000,slotsPartial=[sl("tD","current",830,1080,attempt=1,truncated=True),sl("close","pending",1080,1200)])],
  "owner arriving within Grace: D has dropped out at 800 and is back at 830; at the boundary 825 the slot waits, then D speaks from 830 (the instant the evidence was received), no skip")
 vec("input-in-another-time-zone-is-the-same-agenda",inp(ref="P1",allc=ALL4,tzOffsetHours=3),[cp(100,currentSlot="tA#1")],"M4: instants are normalised to UTC")
+# F16b (ruling 2026-11-13, pending founder confirmation; review MA-2): voters and the master seat restricted to listed ids
+OBS={"A":[J(-60)],"B":[J(-60)],"C":[J(-60)],"D":[J(-60)],"M":[J(-60)]}
+vec("observer-never-votes-or-holds-master",inp(ref="P1",conns=OBS,expected=[],voters=ALL4,masterEligible=ALL4,adj=[ad("master_set",10,"M"),ad("end_early_request",100,"M"),ad("end_early_request",110,"A"),ad("end_early_approve",115,"B"),ad("end_early_approve",116,"C"),ad("end_early_approve",117,"D"),ad("end_early_approve",118,"M")]),[
+ cp(150,phase="informal",master="",observers=["M"],structuredEndSec=147,structuredEndedBy="early_end",
+    earlyEnds=[{"outcome":"approved","requestedBy":"A","approvedAtSec":117,"effectiveAtSec":147,"voters":["A","B","C","D"],"approvals":["A","B","C","D"]}],
+    rejected=[{"index":0,"err":"not_eligible"},{"index":1,"err":"not_voter"},{"index":6,"err":"not_voter"}])],
+ "MA-2: M (an observer, e.g. a mentor) is connected but not listed: no master seat, no vote, and does not block the unanimous early end of A-D (pass 117, effective 147)")
+vec("listed-observer-may-take-the-master-seat",inp(ref="P1",conns=OBS,expected=[],masterEligible=["A","M"],adj=[ad("master_set",10,"M"),ad("pause",70,"M")]),[
+ cp(80,master="M",paused=True,pausedAtSec=70,pauseEndsAtSec=370,currentSlot="tA#1",rejected=[]),
+ cp(400,paused=False,pauseEndsAtSec=None)],
+ "the plan lists M as master-eligible; the pause (70) can last until 70 + MaxPause (5 min) = 370")
+vec("pause-ends-at-the-closing-anchor",inp(ref="P1",allc=ALL4,adj=[ad("master_set",10,"B"),ad("pause",1000,"B")]),[
+ cp(1010,paused=True,pausedAtSec=1000,pauseEndsAtSec=1080),cp(1081,paused=False,currentSlot="close#1")],
+ "the closing (anchored at 1080) lifts a pause, so it ends at 1080 rather than 1000 + 300")
+vec("speaker-done-ends-own-turn",inp(ref="P1",allc=ALL4,adj=[ad("done",30,"A"),ad("done",100,"B"),ad("done",100,"A")]),[
+ cp(110,currentSlot="tB#1",speaker="B",slotsPartial=[sl("tA","done",60,100,truncated=True),sl("tB","current",100,355)],
+    rejected=[{"index":0,"err":"not_a_turn"},{"index":1,"err":"not_speaker"}])],
+ "only the current speaker can say done; the turn is done (not re-queued) and the next one starts at once")
+vec("decline-ends-the-request",inp(ref="P1",allc=ALL4,adj=[ad("end_early_request",100,"A"),ad("end_early_approve",105,"B"),ad("end_early_decline",110,"C"),ad("end_early_approve",112,"D"),ad("end_early_request",120,"B")]),[
+ cp(125,phase="structured",earlyEnds=[{"outcome":"declined","declinedBy":"C","declinedAtSec":110,"approvals":["A","B"]},{"outcome":"pending","requestedBy":"B","approvals":["B"]}],
+    rejected=[{"index":3,"err":"no_end_early_request"}])],
+ "a decline ends the request at once (it can no longer be unanimous); a new request may follow")
 json.dump({"schema":"agenda4meetingus golden vectors v2 (see ../README.md 'Golden vectors').","epoch":"2026-11-12T19:00:00Z","plans":{"P1":P1},"vectors":V},open(OUT,"w"),indent=1)

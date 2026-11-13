@@ -26,8 +26,12 @@ choices recorded so they can be reversed cheaply; they are not spec text.
 The plan's turn owners are the expected members; `Input.Expected` adds expected members
 who own no plan turn (they are "late joiners" if they connect). **Only expected members
 get speaking turns.** Evidence for anyone else (a mentor, an unknown ID) never creates a
-turn and never fails the agenda: they are listed in `Result.Observers` (they may still
-vote and act, e.g. become master). `Plan.LateTurnDuration` is the late joiner's turn; zero
+turn and never fails the agenda: they are listed in `Result.Observers`. With
+`Input.Voters` / `Input.MasterEligible` nil they may still vote and become master; a host
+that passes them (the room endpoint does: the roster, plus whoever the product's plan
+lists) restricts voting and the master seat to those ids (review MA-2): anyone else is
+refused `not_voter` / `not_eligible`, and an unlisted connected participant is never in
+an early end's voter set, so they cannot block it either. `Plan.LateTurnDuration` is the late joiner's turn; zero
 means late joiners get no turn (valid) and are listed in `Unscheduled`. `Result.Expected`
 lists every expected member with a state: `absent` (no evidence received yet), `connected`
 or `left`.
@@ -64,11 +68,18 @@ more evidence, never contradicts once it is **final**.
   are never final or provisional.** The projection assumes the current speaker's start is
   confirmed.
 * `Grace` defaults to 30 s (`DefaultGrace`); use a tiny positive value for "no grace".
-* `Result.Version` / `timelineVersion`: the number of adjustments effective at Now plus the
-  number of connection evidence items received by Now plus the number of final slot
-  decisions. It never decreases as Now grows or as the evidence prefix grows (property-tested
-  including pause/resume) and changes whenever the slot list changes (a late joiner appended,
-  an adjustment, a boundary becoming final).
+* `Result.Version` / `timelineVersion` (F16b: a true change detector): the number of
+  adjustments effective at Now, plus the evidence items received by Now, plus the distinct
+  instants at or before Now at which evidence takes effect (join, leave, each aged Grace),
+  plus the final slot decisions, plus the wall-clock phase boundaries passed (start, end,
+  extension end), plus the state changes the simulation made on its own at or before Now (a
+  slot started or ended, a late joiner appended, the master seat vacated, a pause ended by
+  `MaxPause` or the closing, a waiting boundary aged Grace, an end-early pass, revert, lapse
+  or approval). It never decreases as Now or the evidence prefix grows (property-tested
+  including pause/resume), and two readers in a row with the same version get the same
+  timeline apart from the ticking fields (`serverNow`, `effectiveNow`, `slotElapsedMs`,
+  `slotRemainingMs`, `meetingElapsedMs`, `meetingRemainingMs`; property-tested,
+  `TestEqualVersionMeansEqualTimeline`).
 * Nil/empty evidence (or only future evidence) means nobody is connected, never "everyone
   connected"; the result has `NeedsReview` with reason `no_connection_evidence`. Reversed
   intervals are dropped and flagged `invalid_interval`.
@@ -112,7 +123,11 @@ more evidence, never contradicts once it is **final**.
 | `skip` | master only; current slot must be a turn | `not_a_turn`, `no_current_slot` |
 | `extend` | master only; +60 s once per turn | `already_extended`, `not_a_turn`, `no_current_slot` |
 | `reorder` | master only; `Order` must be a permutation of the pending turn owners | `reorder_mismatch` |
-| `end_early_request` / `end_early_approve` | any known, connected participant | `end_early_in_progress`, `no_end_early_request`, `end_early_lapsed`, `already_approved` |
+| `end_early_request` / `end_early_approve` | any known, connected voter | `end_early_in_progress`, `no_end_early_request`, `end_early_lapsed`, `already_approved`, `not_voter` |
+| `end_early_decline` (F16b) | any known, connected voter who has not approved; the open request ends at once as `declined` (it can no longer be unanimous); a new request may follow | as approve |
+| `done` (F16b) | only the current turn's owner; the turn is `done` (truncated, not re-queued) and the next slot starts at once; while paused the next speaker starts paused | `not_speaker`, `not_a_turn`, `no_current_slot` |
+
+`master_set` is also refused `not_eligible` for an id outside `Input.MasterEligible` (when set).
 
 Common rejections: `unknown_adjustment`, `adjustment_before_start` (everything except
 master changes), `adjustment_after_end` (`At >= End`), `unknown_participant`,
@@ -167,6 +182,24 @@ master changes), `adjustment_after_end` (`At >= End`), `unknown_participant`,
 Not decided here: the product's shuffle seed and turn-length formula (plan input);
 attendance outcomes (`attendance4meetingus` returns facts only).
 
+## Present at start and speaking order (F16b)
+
+`PresentAtStart(connections, start, grace)` (plan R3 (b), review Astra-M4, R4 b-4): a
+participant is present when some interval has its provider join at or before the start,
+that join received by start + Grace, and no leave at or before the start received by start +
+Grace (half-open intervals: a leave exactly at the start is absent; zero-length and reversed
+intervals are ignored, as `Compute` ignores them). It depends only on evidence received by
+start + Grace, so it is final from then on; before that a caller first applies
+`EvidenceAt(connections, now)` (drops joins received after now, opens leaves received after
+now). `SpeakingOrder(present, saved, seed)` (peer-groups REQ:speaking-order): the product's
+saved order first (absent ids skipped, repeats once), then every other present member by
+ascending `ShuffleKey(seed, id)` = hex SHA-256 of `"speaking-order\x00" + seed + "\x00" +
+id`, seed = the session id (spec text; no stored seed). Adding or removing one member never
+reorders the others. `testdata/population.json` (generator `testdata/gen_population.py`;
+the speaking orders are computed by Python's hashlib, the present-at-start cases by hand)
+pins both for a TypeScript mirror. The room endpoint builds the plan from them
+(`../roomagenda4meetingus/README.md`).
+
 ## Timeline wire shape
 
 `Result.Timeline()` returns the `Timeline` struct: instants are RFC 3339 UTC strings with
@@ -182,7 +215,9 @@ needs:
 * `waitingFor` (participant IDs), `waitingUntil`, `waitingReason` (`grace`, `absent`,
   `no_fit`) for "Waiting for {name}..."; `expected` (`{id, state}`) and `observers`.
 * `slotRemainingMs` is consistent with truncated ends (capped at the closing anchor).
-* early ends: `approvedAt` (provisional pass), `effectiveAt`.
+* early ends: `approvedAt` (provisional pass), `effectiveAt`, `declinedBy` / `declinedAt`.
+* `pauseEndsAt` (F16b): while paused, the latest instant the pause lasts (`pausedAt` +
+  `MaxPause`, or the closing anchor when earlier); a master losing the seat may end it sooner.
 
 `testdata/timeline-wire.json` pins the exact bytes (implementation-generated: regenerate with
 `UPDATE_GOLDEN=1 go test -run TestWireFormatGolden` after a deliberate wire change).
