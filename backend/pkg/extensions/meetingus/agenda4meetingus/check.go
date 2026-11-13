@@ -95,7 +95,7 @@ func (c controls) check(kind AdjustmentKind, by string, order []string) Error {
 		switch {
 		case !c.hasCur:
 			return ErrNoCurrentSlot
-		case c.curKind != KindTurn:
+		case !timed(c.curKind):
 			return ErrNotATurn
 		}
 		return ""
@@ -128,7 +128,12 @@ func (c controls) check(kind AdjustmentKind, by string, order []string) Error {
 			return err
 		}
 		if c.curOwner != by {
-			return ErrNotSpeaker
+			if c.curKind != KindTopic || c.curOwner != "" && c.connected[c.curOwner] {
+				return ErrNotSpeaker
+			}
+			if c.master != by {
+				return ErrNotMaster
+			}
 		}
 	case AdjEndEarlyRequest:
 		if c.open {

@@ -37,7 +37,8 @@ type Timeline struct {
 	ExtensionEnd       string   `json:"extensionEnd"`
 	// ScheduledEnd is the plan's end (the structured part never runs past it).
 	ScheduledEnd string `json:"scheduledEnd"`
-	// Next is the first pending turn (the next speaker), null when none.
+	// Next is the first pending turn or topic (the next speaker or item), null
+	// when none; kind and title are set for a topic only.
 	Next            *PendingTurnDTO    `json:"next"`
 	Slots           []TimelineSlot     `json:"slots"`
 	Pending         []PendingTurnDTO   `json:"pending"`
@@ -60,9 +61,11 @@ type TimelineExpected struct {
 
 // TimelineSlot is one slot instance on the wire.
 type TimelineSlot struct {
-	ID          string     `json:"id"`
-	Kind        SlotKind   `json:"kind"`
-	OwnerID     string     `json:"ownerId"`
+	ID      string   `json:"id"`
+	Kind    SlotKind `json:"kind"`
+	OwnerID string   `json:"ownerId"`
+	// Title is the plan slot's title, omitted when empty.
+	Title       string     `json:"title,omitempty"`
 	Attempt     int        `json:"attempt"`
 	Late        bool       `json:"late"`
 	PlannedMs   int64      `json:"plannedMs"`
@@ -78,10 +81,14 @@ type TimelineSlot struct {
 	Final            bool    `json:"final"`
 }
 
-// PendingTurnDTO is a pending turn on the wire.
+// PendingTurnDTO is a pending turn on the wire, or (in Timeline.Next only) a
+// pending topic: Kind is set for a non-turn only, Title when non-empty, so a
+// turn's bytes are unchanged.
 type PendingTurnDTO struct {
-	SlotID  string `json:"slotId"`
-	OwnerID string `json:"ownerId"`
+	SlotID  string   `json:"slotId"`
+	OwnerID string   `json:"ownerId"`
+	Kind    SlotKind `json:"kind,omitempty"`
+	Title   string   `json:"title,omitempty"`
 }
 
 // TimelineEarlyEnd is an end-early request on the wire.
@@ -154,15 +161,18 @@ func (r Result) Timeline() Timeline {
 		Slots: []TimelineSlot{}, Pending: []PendingTurnDTO{}, EarlyEnds: []TimelineEarlyEnd{}, Unscheduled: r.Unscheduled,
 		Rejected: []RejectionDTO{}, NotYetEffective: r.NotYetEffective}
 	for _, s := range r.Slots {
-		t.Slots = append(t.Slots, TimelineSlot{ID: s.ID, Kind: s.Kind, OwnerID: s.OwnerID, Attempt: s.Attempt, Late: s.Late,
+		t.Slots = append(t.Slots, TimelineSlot{ID: s.ID, Kind: s.Kind, OwnerID: s.OwnerID, Title: s.Title, Attempt: s.Attempt, Late: s.Late,
 			PlannedMs: ms(s.Planned), Extended: s.Extended, Status: s.Status, Start: wire(s.Start), End: wire(s.End),
 			Truncated: s.Truncated, SkipReason: s.SkipReason, Provisional: s.Provisional, ProvisionalUntil: wire(s.ProvisionalUntil), Final: s.Final})
 	}
 	for _, p := range r.Pending {
-		t.Pending = append(t.Pending, PendingTurnDTO(p))
+		t.Pending = append(t.Pending, PendingTurnDTO{SlotID: p.SlotID, OwnerID: p.OwnerID})
 	}
-	if len(t.Pending) > 0 {
-		n := t.Pending[0]
+	if r.Next != nil {
+		n := PendingTurnDTO{SlotID: r.Next.SlotID, OwnerID: r.Next.OwnerID, Title: r.Next.Title}
+		if r.Next.Kind != KindTurn {
+			n.Kind = r.Next.Kind
+		}
 		t.Next = &n
 	}
 	for _, e := range r.EarlyEnds {

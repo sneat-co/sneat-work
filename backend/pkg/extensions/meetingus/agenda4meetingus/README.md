@@ -10,7 +10,7 @@ Pure, standard-library-only agenda scheduler for the reusable group video room
 database (no wall-clock call anywhere; a test greps the source), never panics,
 never modifies its input, gives the same output for the same input whatever the
 order of the adjustments and of the evidence, and normalises every instant to UTC.
-The product supplies the plan (opening, turns, closing and their durations, minimum
+The product supplies the plan (opening, turns, topics, closing and their durations, minimum
 turn, maximum pause); no product rule such as a turn-length formula lives here.
 
 * `error` is returned only for an invalid input (window, plan, evidence keys, `Seq`).
@@ -120,12 +120,12 @@ more evidence, never contradicts once it is **final**.
 | `master_set` | any known participant connected at `At`, one master at a time; also allowed before `Start` | `master_already_set` |
 | `master_release` | by the current master; releasing while paused resumes the clock | `not_master` |
 | `pause` / `resume` | master only; slot clock stops/starts, the meeting clock does not | `already_paused`, `not_paused`, `no_current_slot` |
-| `skip` | master only; current slot must be a turn | `not_a_turn`, `no_current_slot` |
-| `extend` | master only; +60 s once per turn | `already_extended`, `not_a_turn`, `no_current_slot` |
-| `reorder` | master only; `Order` must be a permutation of the pending turn owners | `reorder_mismatch` |
+| `skip` | master only; current slot must be a turn or a topic | `not_a_turn`, `no_current_slot` |
+| `extend` | master only; +60 s once per turn or topic | `already_extended`, `not_a_turn`, `no_current_slot` |
+| `reorder` | master only; `Order` must be a permutation of the pending turn owners (topics keep their place) | `reorder_mismatch` |
 | `end_early_request` / `end_early_approve` | any known, connected voter; a request needs at least Grace + 5 s (`EndEarlyMargin`) before the scheduled end | `end_early_in_progress`, `end_early_too_late`, `no_end_early_request`, `end_early_lapsed`, `already_approved`, `not_voter` |
 | `end_early_decline` (F16b) | any known, connected voter who has not approved; the open request ends at once as `declined` (it can no longer be unanimous); a new request may follow | as approve |
-| `done` (F16b) | only the current turn's owner; the turn is `done` (truncated, not re-queued) and the next slot starts at once; while paused the next speaker starts paused | `not_speaker`, `not_a_turn`, `no_current_slot` |
+| `done` (F16b) | only the current turn's owner; the turn is `done` (truncated, not re-queued) and the next slot starts at once; while paused the next speaker starts paused. A topic (T1): its owner, or the master when the topic has no owner or the owner is not connected | `not_speaker`, `not_master` (topic), `not_a_turn`, `no_current_slot` |
 
 `master_set` is also refused `not_eligible` for an id outside `Input.MasterEligible` (when set).
 Master changes are refused `structured_ended` once the structured part has ended (PR 79 M1,
@@ -191,6 +191,42 @@ master changes), `adjustment_after_end` (`At >= End`), `unknown_participant`,
 Not decided here: the product's shuffle seed and turn-length formula (plan input);
 attendance outcomes (`attendance4meetingus` returns facts only).
 
+## Topics (T1)
+
+A **topic** (`KindTopic`) is a timeboxed agenda item for products beyond CommittedMe's "opening,
+one turn per person, closing" (an agenda app such as Agendum, team stand-ups): a planned
+`Duration`, a `Title` and an optional `OwnerID` who presents it. `PlanSlot.Title` passes through to
+`SlotResult.Title` and to the wire slot as `title` (omitted when empty, so existing timelines keep
+their bytes). The slot id comes from the plan: **a product should use its own stable item id** as
+the topic's slot id, so decisions, follow-ups and carry-over can be keyed by it.
+
+Rulings 2026-11-13, pending founder confirmation:
+
+* **A topic never waits for or skips an absent owner**: the owner presents, they are not a gate.
+  There is no Grace wait, no `waiting` phase, no `absent` skip and no re-queue for a topic's owner,
+  and its start never depends on the owner's evidence (property-tested). The owner is not added to
+  the roster: a product lists them in `Input.Expected` (or the plan's turns) when they are expected
+  members; `Speaker` is the topic's owner (or empty), connected or not.
+* `skip` and `extend` (+60 s once) by the master apply to a topic as to a turn: the first master skip
+  moves it to the end (attempt 2), a second one drops it (`master`).
+* `done` on a topic: by its owner when connected; by the master when the topic has no owner or the
+  owner is not connected (otherwise `not_speaker`; a non-master on an ownerless or absent-owner topic
+  gets `not_master`).
+* `reorder` permutes turns only; topics keep their plan position. `Pending` (and `QueuedTurns`) list
+  turns only; `Next` (wire `next`) is the first pending turn **or topic** (`kind` and `title` are set
+  on the wire for a topic only).
+* `MinTurn` and `no_time` apply to topics exactly as to turns: a topic still running at the closing
+  anchor C is truncated; one that cannot get `MinTurn` before C does not start (the room waits,
+  `waitingReason: no_fit`, `waitingFor: []`) and is dropped `no_time` at C, as are topics still
+  queued then. The status stays visible so a product can carry the item over.
+* Mixed plans run strictly in plan order. A late joiner's turn and a re-queued (skipped) turn are
+  placed after **every** plan turn and topic still queued, before the closing.
+* A plan may have zero turns (topics only); nothing assumes a turn.
+
+**Presence** is supplied by the caller as intervals (`Input.Connections`); sources so far: video
+connection facts. Planned (not built): manual check-in, including check-in by a mentor or admin,
+mapped to an open interval from the check-in time.
+
 ## Present at start and speaking order (F16b)
 
 `PresentAtStart(connections, start, grace)` (plan R3 (b), review Astra-M4, R4 b-4): a
@@ -225,8 +261,9 @@ needs:
   `no_fit`) for "Waiting for {name}..."; `expected` (`{id, state}`) and `observers`.
 * `slotRemainingMs` is consistent with truncated ends (capped at the closing anchor).
 * early ends: `approvedAt` (provisional pass), `effectiveAt`, `declinedBy` / `declinedAt`.
-* `scheduledEnd` (the plan's end) and `next` (`{slotId, ownerId}` of the first pending turn,
-  `null` when none) (PR 79 M2).
+* `scheduledEnd` (the plan's end) and `next` (`{slotId, ownerId}` of the first pending turn or
+  topic, `null` when none; a topic adds `kind: "topic"` and its `title`) (PR 79 M2, T1).
+* per slot `title` (T1), omitted when empty.
 * `rejected[].kind` uses the client vocabulary (`WireKind`: `extend_60`,
   `early_end_propose`, `early_end_vote` with `vote` = `approve` / `decline`, other kinds
   unchanged), so request kinds, `allowed` keys and rejected kinds are one vocabulary (M2).
@@ -234,7 +271,8 @@ needs:
   `MaxPause`, or the closing anchor when earlier); a master losing the seat may end it sooner.
 
 `testdata/timeline-wire.json` pins the exact bytes (implementation-generated: regenerate with
-`UPDATE_GOLDEN=1 go test -run TestWireFormatGolden` after a deliberate wire change).
+`UPDATE_GOLDEN=1 go test -run TestWireFormatGolden` after a deliberate wire change);
+`testdata/timeline-wire-topics.json` pins a timeline with topics (`TestWireFormatTopicsGolden`).
 
 ## Golden vectors
 
@@ -244,7 +282,8 @@ file is stale). Inputs AND expected values in the generator are hand-computed fr
 above, never produced by the implementation, so a TypeScript mirror can reuse the file. Input
 instants are seconds from the epoch `2026-11-12T19:00:00Z`: `startSec`, `endSec`,
 `extensionSec`, `graceSec`, `minTurnSec`, `maxPauseSec`, `expected`, plan (`planRef` or
-`plan` with `lateTurnDurationSec`), evidence (`allConnected` + `allConnectedFromSec`, or
+`plan` with `lateTurnDurationSec`; a slot has `id`, `kind`, `durationSec`, optional `owner` and
+`title`), evidence (`allConnected` + `allConnectedFromSec`, or
 `connections` with `startSec`, `endSec|null`, `startRecvSec`, `endRecvSec`; an omitted
 received time equals the provider time), `adjustments` (`seq` defaults to index+1),
 `tzOffsetHours`. Each checkpoint evaluates the same input at `nowSec`; `expect` is
@@ -257,7 +296,11 @@ from the epoch, null stays null). Extra derived keys: `currentSlot` (`id#attempt
 `finality_test.go` uses an adversarial generator (30 s grid with many equal timestamps,
 received times equal to / 30 s before / up to 720 s after provider time, leaves received
 before joins, duplicate sessions, observers, random adjustments including pause/resume and
-early ends) with fixed seeds: a final slot never changes for a later reader; every final
-slot was shown as current at its start (no backdating); `timelineVersion` never decreases
-over time or over longer evidence prefixes; projections are never final; a member connected
-all along gets a turn.
+early ends, done; and topics: none, mixed into the turns or a topics-only plan, owned by nobody, a
+turn owner, an observer or an unknown id) with fixed seeds: a final slot never changes for a later
+reader; every final slot was shown as current at its start (no backdating); `timelineVersion`
+never decreases over time or over longer evidence prefixes; projections are never final; a member
+connected all along gets a turn; and (`TestCheckAgreesWithTrial`, same generator) `Check` agrees with
+appending the adjustment and computing again.
+`topics_test.go` adds: a topic's slots never depend on its owner's presence; with no adjustments a
+topics-only plan produces slots exactly at the cumulative planned offsets until the closing anchor.

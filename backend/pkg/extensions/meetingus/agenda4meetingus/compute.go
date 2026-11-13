@@ -9,6 +9,7 @@ type slot struct {
 	id       string
 	kind     SlotKind
 	owner    string
+	title    string
 	planned  time.Duration
 	extended bool
 	extUsed  bool
@@ -194,10 +195,16 @@ func (s *sim) vacancies() []time.Time {
 	return out
 }
 
+// timed reports whether a slot kind is a turn or a topic: the kinds a master can skip or extend, that
+// can be marked done and that follow the MinTurn / no_time rules.
+func timed(k SlotKind) bool { return k == KindTurn || k == KindTopic }
+
+// insertPoint is after the last turn or topic still queued: a re-queued turn and a late joiner's turn
+// come after every plan turn and topic (before any trailing other kind and the closing).
 func (s *sim) insertPoint() int {
 	last := -1
 	for i, sl := range s.queue {
-		if sl.kind == KindTurn {
+		if timed(sl.kind) {
 			last = i
 		}
 	}
@@ -215,7 +222,7 @@ func (s *sim) insert(sl *slot) {
 }
 
 func (s *sim) newRec(sl *slot, start time.Time) *rec {
-	r := &rec{SlotResult: SlotResult{ID: sl.id, Kind: sl.kind, OwnerID: sl.owner, Attempt: sl.attempt, Late: sl.late,
+	r := &rec{SlotResult: SlotResult{ID: sl.id, Kind: sl.kind, OwnerID: sl.owner, Title: sl.title, Attempt: sl.attempt, Late: sl.late,
 		Planned: sl.planned, Extended: sl.extended, Start: start, End: start}, decided: s.t, finalAt: s.t, projected: s.proj}
 	s.recs = append(s.recs, r)
 	s.event()
@@ -282,7 +289,7 @@ func (s *sim) begin() {
 	s.started = true
 	s.t = s.in.Start
 	for _, p := range s.in.Plan.Slots {
-		sl := &slot{id: p.ID, kind: p.Kind, owner: p.OwnerID, planned: p.Duration, attempt: 1}
+		sl := &slot{id: p.ID, kind: p.Kind, owner: p.OwnerID, title: p.Title, planned: p.Duration, attempt: 1}
 		switch p.Kind {
 		case KindClosing:
 			s.closing = sl
@@ -306,8 +313,15 @@ func (s *sim) endReason() string {
 // pick returns the index of the first runnable queue entry. A first-attempt
 // turn whose owner is not connected blocks the queue until its boundary has
 // aged Grace (the owner may still arrive); then it is skipped (restart is true).
+// A topic never looks at its owner: it runs when it fits (MinTurn), as a turn would.
 func (s *sim) pick() (idx int, restart bool) {
 	for i, sl := range s.queue {
+		if sl.kind == KindTopic {
+			if s.fits() {
+				return i, false
+			}
+			continue
+		}
 		if sl.kind != KindTurn {
 			return i, false
 		}
@@ -366,12 +380,12 @@ func (s *sim) startNext() {
 	}
 }
 
-// startClosing drops the pending turns (no_time), cuts other pending slots and
+// startClosing drops the pending turns and topics (no_time), cuts other pending slots and
 // starts the closing slot (the pause is lifted: the closing always runs).
 func (s *sim) startClosing() {
 	for _, sl := range s.queue {
 		r := s.newRec(sl, s.t)
-		if sl.kind == KindTurn {
+		if timed(sl.kind) {
 			r.Status, r.SkipReason = StatusDropped, "no_time"
 		} else {
 			r.Status, r.Start, r.End = StatusCut, time.Time{}, time.Time{}
@@ -768,7 +782,7 @@ func (s *sim) apply(a Adjustment) Error {
 		if s.cur == nil {
 			return ErrNoCurrentSlot
 		}
-		if s.cur.kind != KindTurn {
+		if !timed(s.cur.kind) {
 			return ErrNotATurn
 		}
 		s.skipCurrent()
@@ -776,7 +790,7 @@ func (s *sim) apply(a Adjustment) Error {
 		if s.cur == nil {
 			return ErrNoCurrentSlot
 		}
-		if s.cur.kind != KindTurn {
+		if !timed(s.cur.kind) {
 			return ErrNotATurn
 		}
 		if s.cur.extUsed {
@@ -790,11 +804,17 @@ func (s *sim) apply(a Adjustment) Error {
 		if s.cur == nil {
 			return ErrNoCurrentSlot
 		}
-		if s.cur.kind != KindTurn {
+		if !timed(s.cur.kind) {
 			return ErrNotATurn
 		}
 		if s.cur.owner != a.By {
-			return ErrNotSpeaker
+			// a topic without an owner, or whose owner is not connected, is closed by the master (T1)
+			if s.cur.kind != KindTopic || s.cur.owner != "" && s.connected(s.cur.owner, a.At) {
+				return ErrNotSpeaker
+			}
+			if s.master != a.By {
+				return ErrNotMaster
+			}
 		}
 		s.doneCurrent()
 	case AdjEndEarlyRequest:
@@ -1066,6 +1086,9 @@ func Compute(in Input) (Result, error) {
 		if r.Status == StatusPending && r.Kind == KindTurn {
 			res.Pending = append(res.Pending, PendingTurn{SlotID: r.ID, OwnerID: r.OwnerID})
 		}
+		if r.Status == StatusPending && timed(r.Kind) && res.Next == nil {
+			res.Next = &NextSlot{SlotID: r.ID, OwnerID: r.OwnerID, Kind: r.Kind, Title: r.Title}
+		}
 		res.Slots = append(res.Slots, r.SlotResult)
 	}
 	res.Provisional = res.Provisional || waitingProvisional
@@ -1189,8 +1212,12 @@ func later(a, b time.Time) time.Time {
 // waiting says who the room is waiting for (PhaseWaiting only).
 func (s *sim) waiting() *Waiting {
 	w := &Waiting{Until: s.c, Reason: WaitAbsent, For: []string{}}
-	var connected []string
-	for _, sl := range s.queue { // only turns can be unrunnable; a blocked first attempt returns at once
+	connected, topic := []string{}, false
+	for _, sl := range s.queue { // only turns and topics can be unrunnable; a blocked first attempt returns at once
+		if sl.kind == KindTopic { // a topic never waits for its owner: it is queued only because it does not fit
+			topic = true
+			continue
+		}
 		if sl.attempt == 1 && !s.connected(sl.owner, s.now) {
 			return &Waiting{For: []string{sl.owner}, Until: s.bt.Add(s.g), Reason: WaitGrace}
 		}
@@ -1200,7 +1227,7 @@ func (s *sim) waiting() *Waiting {
 			w.For = append(w.For, sl.owner)
 		}
 	}
-	if len(connected) > 0 {
+	if len(connected) > 0 || topic {
 		w.Reason, w.For = WaitNoFit, connected
 	}
 	return w
