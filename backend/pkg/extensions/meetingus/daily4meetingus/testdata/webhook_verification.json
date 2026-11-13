@@ -1,0 +1,7 @@
+{
+  "provisional": true,
+  "name": "webhook verification envelope sent when a webhook is created (signed, no room)",
+  "headers": {"X-Webhook-Timestamp": "<unix ms>", "X-Webhook-Signature": "<base64 HMAC-SHA256>"},
+  "kind": "verification",
+  "body": {"test": "test"}
+}
