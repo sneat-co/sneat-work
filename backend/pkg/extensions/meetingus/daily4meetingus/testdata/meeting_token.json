@@ -29,7 +29,7 @@
   "response": {
     "status": 200,
     "body": {
-      "token": "fake-token-1"
+      "token": "fake.eyJyIjoiZ3JwdC1hYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ejAxMjM0NTY3ODlBQkNEIiwidSI6ImFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6MDEyMzQ1LTEiLCJuYmYiOjE4MDAwMDAwMDAsImV4cCI6MTgwMDAwMDA2MCwianRpIjoxfQ.sig-1"
     }
   }
 }

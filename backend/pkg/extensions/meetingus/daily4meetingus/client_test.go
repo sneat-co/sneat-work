@@ -3,6 +3,7 @@ package daily4meetingus
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -221,7 +222,7 @@ func TestContractTokenAndPresence(t *testing.T) {
 	fx := loadFixture(t, "meeting_token")
 	c := mk(t, cfg(serving(t, fx)))
 	cred, err := c.IssueEntryToken(context.Background(), p.TokenRequest{Room: room, Alias: al(t, aliasA), Slot: 1, NotBefore: t0, Expires: t0.Add(time.Minute)})
-	if err != nil || cred.Reveal() != "fake-token-1" {
+	if err != nil || cred.Reveal() != "fake.eyJyIjoiZ3JwdC1hYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ejAxMjM0NTY3ODlBQkNEIiwidSI6ImFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6MDEyMzQ1LTEiLCJuYmYiOjE4MDAwMDAwMDAsImV4cCI6MTgwMDAwMDA2MCwianRpIjoxfQ.sig-1" || !cred.ExpiresAt().Equal(t0.Add(time.Minute)) {
 		t.Fatal(cred, err)
 	}
 	fx = loadFixture(t, "presence")
@@ -768,7 +769,7 @@ func TestTokenRequestBodyAndDefaults(t *testing.T) {
 	c := mk(t, cfg(rt(func(r *http.Request) (*http.Response, error) {
 		b, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(b, &sent)
-		return resp(200, `{"token":"tok-1"}`), nil
+		return resp(200, `{"token":"`+dailyfake.FakeToken(room, aliasA+"-2", t0.Unix(), t0.Unix()+60, 1)+`"}`), nil
 	})))
 	// zero NotBefore/Expires: now, and the 60 s default lifetime
 	if _, err := c.IssueEntryToken(context.Background(), p.TokenRequest{Room: room, Alias: al(t, aliasA), Slot: 2}); err != nil {
@@ -1533,5 +1534,39 @@ func TestBanRejectsNonRoundTrippingUserIDs(t *testing.T) {
 	}
 	if requests != 0 {
 		t.Fatal("request sent")
+	}
+}
+
+func TestIssuedExpiryIsReadFromTheToken(t *testing.T) {
+	f := dailyfake.New(func() time.Time { return t0 })
+	c := mk(t, Config{Mode: p.ModeTest, BaseURL: baseURL, RoomHost: "fake.daily.test", APIKey: p.NewSecret(f.APIKey()), HTTPClient: f.Client(), Now: func() time.Time { return t0 }, Retries: -1})
+	ctx := context.Background()
+	if _, err := c.EnsureRoom(ctx, room, p.GroupProfile(roomEnd)); err != nil {
+		t.Fatal(err)
+	}
+	treq := p.TokenRequest{Room: room, Alias: al(t, aliasA), Slot: 1, NotBefore: t0, Expires: t0.Add(time.Minute)}
+	// the provider issuing a different exp than asked is reported as issued
+	other := dailyfake.FakeToken(room, aliasA+"-1", t0.Unix(), t0.Add(90*time.Second).Unix(), 99)
+	f.Inject("POST", "/v1/meeting-tokens", dailyfake.Fault{Body: `{"token":"` + other + `"}`})
+	cred, err := c.IssueEntryToken(ctx, treq)
+	if err != nil || !cred.ExpiresAt().Equal(t0.Add(90*time.Second)) {
+		t.Fatal(cred.ExpiresAt(), err)
+	}
+	b64 := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
+	for name, tok := range map[string]string{
+		"opaque":     "opaque-token",
+		"two parts":  "a." + b64(`{"exp":1}`),
+		"bad base64": "a.!!!.c",
+		"not json":   "a." + b64("nope") + ".c",
+		"no exp":     "a." + b64(`{"r":"x"}`) + ".c",
+		"zero exp":   "a." + b64(`{"exp":0}`) + ".c",
+		"string exp": "a." + b64(`{"exp":"1"}`) + ".c",
+		"padded b64": "a." + base64.URLEncoding.EncodeToString([]byte(`{"exp":18}`)) + ".c",
+		"negative":   "a." + b64(`{"exp":-5}`) + ".c",
+	} {
+		f.Inject("POST", "/v1/meeting-tokens", dailyfake.Fault{Body: `{"token":"` + tok + `"}`})
+		if _, err := c.IssueEntryToken(ctx, treq); p.KindOf(err) != p.KindUnknownOutcome {
+			t.Error(name, err)
+		}
 	}
 }

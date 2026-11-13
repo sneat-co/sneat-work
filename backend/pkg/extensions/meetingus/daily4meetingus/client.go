@@ -3,6 +3,7 @@ package daily4meetingus
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -485,7 +486,33 @@ func (c *Client) IssueEntryToken(ctx context.Context, req p.TokenRequest) (p.Cre
 	if resp.Token == "" || strings.ContainsAny(resp.Token, "\r\n \t") {
 		return p.Credential{}, p.NewError(p.KindUnknownOutcome, op, 0)
 	}
-	return p.NewCredential(resp.Token), nil
+	exp, ok := issuedExpiry(resp.Token)
+	if !ok {
+		// a token was minted but its issued expiry is unknown: never revealed (fail closed)
+		return p.Credential{}, p.NewError(p.KindUnknownOutcome, op, 0)
+	}
+	return p.NewIssuedCredential(resp.Token, exp), nil
+}
+
+// issuedExpiry reads the `exp` claim (Unix seconds) from a JWT-shaped token
+// without verifying it: the provider signed it, we only need the instant it
+// actually issued (PROVISIONAL, testdata README item 24).
+func issuedExpiry(token string) (time.Time, bool) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return time.Time{}, false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return time.Time{}, false
+	}
+	var claims struct {
+		Exp int64 `json:"exp"`
+	}
+	if json.Unmarshal(payload, &claims) != nil || claims.Exp <= 0 {
+		return time.Time{}, false
+	}
+	return time.Unix(claims.Exp, 0).UTC(), true
 }
 
 type presenceJSON struct {

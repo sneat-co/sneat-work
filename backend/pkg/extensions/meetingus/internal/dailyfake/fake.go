@@ -9,6 +9,7 @@ package dailyfake
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -478,6 +479,20 @@ func on(raw json.RawMessage) bool {
 	return true
 }
 
+// FakeToken is the JWT-shaped token the fake mints: "fake.{payload}.sig-{seq}"
+// where payload is unpadded base64url JSON {r, u, nbf, exp, jti}, like the
+// standard claims a Daily meeting token carries (PROVISIONAL, README item 24).
+func FakeToken(room, user string, nbf, exp int64, seq int) string {
+	payload, _ := json.Marshal(struct {
+		R   string `json:"r"`
+		U   string `json:"u"`
+		Nbf int64  `json:"nbf"`
+		Exp int64  `json:"exp"`
+		Jti int    `json:"jti"`
+	}{room, user, nbf, exp, seq})
+	return "fake." + base64.RawURLEncoding.EncodeToString(payload) + ".sig-" + strconv.Itoa(seq)
+}
+
 func (f *Fake) mintToken(in []byte) (int, []byte) {
 	var req struct {
 		Properties struct {
@@ -512,7 +527,7 @@ func (f *Fake) mintToken(in []byte) (int, []byte) {
 		return apiError(http.StatusBadRequest, "tokens must grant presence, send and receive")
 	}
 	f.tokSeq++
-	tok := "fake-token-" + strconv.Itoa(f.tokSeq)
+	tok := FakeToken(pr.Room, pr.User, pr.Nbf, pr.Exp, f.tokSeq)
 	f.tokens[tok] = claims{room: pr.Room, user: pr.User, nbf: pr.Nbf, exp: pr.Exp}
 	return reply(http.StatusOK, map[string]string{"token": tok})
 }

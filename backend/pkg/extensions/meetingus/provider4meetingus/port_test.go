@@ -69,6 +69,18 @@ func TestCredentialRedacts(t *testing.T) {
 	assertRedacted(t, "wrapped2", wrapped.Error())
 	s := NewSecret(tokenValue)
 	assertRedacted(t, "secret", fmt.Sprintf("%v %+v %#v", s, s, s))
+	// the issued expiry travels with the token and is not secret; the token stays redacted
+	exp := time.Unix(1800000060, 0)
+	ic := NewIssuedCredential(tokenValue, exp.In(time.FixedZone("x", 3600)))
+	if !ic.ExpiresAt().Equal(exp) || ic.ExpiresAt().Location() != time.UTC || ic.Reveal() != tokenValue || !c.ExpiresAt().IsZero() {
+		t.Fatal(ic.ExpiresAt(), c.ExpiresAt())
+	}
+	for _, verb := range []string{"%v", "%+v", "%#v"} {
+		assertRedacted(t, verb+" issued", fmt.Sprintf(verb, ic))
+	}
+	if b, _ := json.Marshal(ic); strings.Contains(string(b), tokenValue) {
+		t.Fatal(string(b))
+	}
 }
 
 func TestErrors(t *testing.T) {
