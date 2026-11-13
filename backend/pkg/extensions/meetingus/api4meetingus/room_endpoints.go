@@ -152,6 +152,15 @@ type RoomStateResponse struct {
 	Present       int        `json:"present"`
 	PresenceKnown bool       `json:"presenceKnown"`
 	Label         string     `json:"label"`
+	// State is the room lifecycle (F11, additive): not_open, open, closing,
+	// closed, cancelled, moved; omitted when the person is refused before the
+	// room is considered (e.g. not_found).
+	State string `json:"state,omitempty"`
+	// EndsAt is the scheduled end; between it and closesAt only reconnects
+	// enter (the informal extension).
+	EndsAt *time.Time `json:"endsAt,omitempty"`
+	// RetryAfter is whole seconds until the room opens (not_open, moved).
+	RetryAfter int64 `json:"retryAfter,omitempty"`
 }
 
 // noStore marks every room response (including errors) uncacheable; it must
@@ -283,8 +292,12 @@ func roomState(svc RoomService) http.HandlerFunc {
 		if err != nil {
 			return nil, err
 		}
-		return RoomStateResponse{Reason: string(res.Reason), Class: string(res.Class), OpensAt: instant(res.OpensAt),
+		out := RoomStateResponse{Reason: string(res.Reason), Class: string(res.Class), OpensAt: instant(res.OpensAt),
 			StartsAt: instant(res.StartsAt), ClosesAt: instant(res.ClosesAt), Open: res.Open, Present: res.Present,
-			PresenceKnown: res.PresenceKnown, Label: string(res.Label)}, nil
+			PresenceKnown: res.PresenceKnown, Label: string(res.Label), State: string(res.Lifecycle), EndsAt: instant(res.EndsAt)}
+		if res.RetryAfter > 0 {
+			out.RetryAfter = max(int64(math.Ceil(res.RetryAfter.Seconds())), 1)
+		}
+		return out, nil
 	})
 }

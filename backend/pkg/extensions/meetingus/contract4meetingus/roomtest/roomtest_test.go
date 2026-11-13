@@ -173,3 +173,45 @@ func TestScheduleMoveAndCancel(t *testing.T) {
 		t.Fatal("not cancelled")
 	}
 }
+
+type failingRW struct{ dal.ReadwriteTransaction }
+
+func (failingRW) GetMulti(context.Context, []record.Record) error { return errors.New("read failed") }
+
+func TestLifecycleFake(t *testing.T) {
+	db := dalgo2memory.New(dalgo2memory.FirestoreProfile())
+	ctx := context.Background()
+	f := NewLifecycle()
+	sub := c.Subject{Product: "commitius", SpaceID: "s1", MeetingID: "m1"}
+	rev := c.Revocation{Product: "commitius", SpaceID: "s1", MeetingID: "m1", UserID: "u1", Reason: c.ReasonRevokedMisconduct}
+	err := db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		f.ReadThrough(record.NewKeyWithID("members", "u1"))
+		if err := f.ScheduleChangedInTx(ctx, tx, sub); err != nil {
+			return err
+		}
+		if err := f.RevokeInTx(ctx, tx, rev); err != nil {
+			return err
+		}
+		if err := f.RevokeInTx(ctx, failingRW{tx}, rev); err == nil {
+			t.Fatal("read error not returned")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ScheduleChanged(ctx, sub); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Revoke(ctx, rev); err != nil {
+		t.Fatal(err)
+	}
+	f.Fail(errors.New("down"))
+	if err := f.Revoke(ctx, rev); err == nil {
+		t.Fatal("no error")
+	}
+	if len(f.ScheduleChanges()) != 2 || len(f.Revocations()) != 2 || f.InTxCalls() != 2 || f.Revocations()[0] != rev {
+		t.Fatal(f.ScheduleChanges(), f.Revocations(), f.InTxCalls())
+	}
+	var _ c.RoomLifecycle = (*Lifecycle)(nil)
+}

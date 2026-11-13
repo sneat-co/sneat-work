@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
 )
@@ -338,4 +339,101 @@ func (f *Roster) SessionRoster(context.Context, c.ReadTx, c.Subject) ([]c.Sessio
 	defer f.mu.Unlock()
 	f.calls++
 	return append([]c.SessionMember(nil), f.members...), f.err
+}
+
+// Lifecycle is a fake RoomLifecycle, for a product's tests of its
+// membership and schedule mutations: it records every call and answers the
+// configured error. The InTx forms read the ReadThrough keys through the
+// caller's transaction first (as the real room reads before the caller's
+// writes), so a recorder harness catches a call placed after a write.
+type Lifecycle struct {
+	mu          sync.Mutex
+	err         error
+	reads       []*record.Key
+	changes     []c.Subject
+	revocations []c.Revocation
+	inTx        int
+}
+
+// NewLifecycle answers nil to every call.
+func NewLifecycle() *Lifecycle { return &Lifecycle{} }
+
+// Fail makes every later call answer err (nil: succeed again).
+func (f *Lifecycle) Fail(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.err = err
+}
+
+// ReadThrough makes every InTx call read keys through the transaction first.
+func (f *Lifecycle) ReadThrough(keys ...*record.Key) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reads = keys
+}
+
+// ScheduleChanges returns the subjects of the schedule changes so far.
+func (f *Lifecycle) ScheduleChanges() []c.Subject {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]c.Subject(nil), f.changes...)
+}
+
+// Revocations returns the revocations so far.
+func (f *Lifecycle) Revocations() []c.Revocation {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]c.Revocation(nil), f.revocations...)
+}
+
+// InTxCalls is the number of calls made through a caller's transaction.
+func (f *Lifecycle) InTxCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.inTx
+}
+
+func (f *Lifecycle) record(ctx context.Context, tx c.ReadTx, s *c.Subject, r *c.Revocation) error {
+	f.mu.Lock()
+	reads, err := f.reads, f.err
+	f.mu.Unlock()
+	if tx != nil {
+		if rerr := readThrough(ctx, tx, reads); rerr != nil {
+			return rerr
+		}
+	}
+	if err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if tx != nil {
+		f.inTx++
+	}
+	if s != nil {
+		f.changes = append(f.changes, *s)
+	} else {
+		f.revocations = append(f.revocations, *r)
+	}
+	return nil
+}
+
+// ScheduleChangedInTx implements contract4meetingus.RoomLifecycle.
+func (f *Lifecycle) ScheduleChangedInTx(ctx context.Context, tx dal.ReadwriteTransaction, s c.Subject) error {
+	return f.record(ctx, tx, &s, nil)
+}
+
+// ScheduleChanged implements contract4meetingus.RoomLifecycle.
+func (f *Lifecycle) ScheduleChanged(ctx context.Context, s c.Subject) error {
+	return f.record(ctx, nil, &s, nil)
+}
+
+// RevokeInTx implements contract4meetingus.RoomLifecycle.
+func (f *Lifecycle) RevokeInTx(ctx context.Context, tx dal.ReadwriteTransaction, r c.Revocation) error {
+	return f.record(ctx, tx, nil, &r)
+}
+
+// Revoke implements contract4meetingus.RoomLifecycle.
+func (f *Lifecycle) Revoke(ctx context.Context, r c.Revocation) error {
+	return f.record(ctx, nil, nil, &r)
 }

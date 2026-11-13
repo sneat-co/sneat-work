@@ -179,3 +179,23 @@ func TestModuleWithRoomAndConsent(t *testing.T) {
 		t.Fatal(paths(m), err)
 	}
 }
+
+// NewRoomModule returns ModuleWithRoom's extension and the room service the
+// host drives (Tick) and hands to the product (RoomLifecycle).
+func TestNewRoomModule(t *testing.T) {
+	m, err := NewRoomModule(roomOpts()...)
+	if err != nil || m.Room == nil {
+		t.Fatal(err)
+	}
+	var _ c.RoomLifecycle = m.Room
+	same, _ := ModuleWithRoom(roomOpts()...)
+	if !slices.Equal(paths(m.Config), paths(same)) {
+		t.Fatal(paths(m.Config))
+	}
+	if _, err := NewRoomModule(); !errors.Is(err, room4meetingus.ErrInvalidConfig) {
+		t.Fatal(err)
+	}
+	if _, err := NewRoomModule(roomOpts(room4meetingus.WithProviderFeed(room4meetingus.ProviderFeed{Parser: stubParser{}}))...); err == nil {
+		t.Fatal("feed without a verifier accepted")
+	}
+}

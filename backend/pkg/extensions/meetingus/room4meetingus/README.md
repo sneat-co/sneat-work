@@ -587,6 +587,37 @@ reason and the instant).
   leave or two readbacks, after expiry + F). The post-expiry eject of the
   member's own stale slot stays a product decision (below).
 
+### Host and product surface (F11)
+
+| Who | Calls | Contract |
+|---|---|---|
+| Host (sneat-go) | `meetingus.NewRoomModule(opts...)` | Additive: `.Config` is exactly `ModuleWithRoom(opts...)`; `.Room` is the `*room4meetingus.Service` |
+| Host | `Room.Tick(ctx, now) (TickResult, error)` | Sweeps up to 50 due epochs; call again at `NextDueAt`, at once while `More`, and at least every minute (cron or delayed task; the test clock calls it after travelling) |
+| Host | `Room.SweepRoom(ctx, loc) (SweepOutcome, error)` | One room now (optional) |
+| Host | give `Room` to the product as `contract4meetingus.RoomLifecycle` | |
+| Product (CommittedMe) | `RoomLifecycle.ScheduleChangedInTx(ctx, tx, c.Subject)` / `ScheduleChanged(ctx, c.Subject)` | In (before its writes) or after the move or cancel mutation |
+| Product | `RoomLifecycle.RevokeInTx(ctx, tx, c.Revocation)` / `Revoke(ctx, c.Revocation)` | In (before its writes) or after the membership-loss, removal, funding-refusal or misconduct mutation |
+| Product | `EntryAuthority` refuses `ended` after the scheduled end for a member who departed during the session | `pg-room-departed-during-session`: the room admits whoever the authority allows |
+| Rules (sneat-firebase) | client-deny for `ext/meetingus/roomSweeps/**` and `spaces/{s}/ext/meetingus/rooms/{id}/revocations/**` | The first needs the same root rule as `entryAttempts` (`ext/meetingus/**`); the second falls under the `spaces/{s}/ext/meetingus/**` deny. Not verified against the deployed rules here |
+
+`TickResult`: `swept`, `transitions`, `closed`, `ejected`, `retired`,
+`failures`, `nextDueAt` (zero: nothing queued), `more`.
+
+`room_state` additions (all `omitempty`, earlier fields unchanged; golden
+`api4meetingus/testdata/room-state-lifecycle-wire.json`):
+
+| Field | Type | Meaning |
+|---|---|---|
+| `state` | `not_open` \| `open` \| `closing` \| `closed` \| `cancelled` \| `moved` | The room's lifecycle for this person; omitted for a refusal before the room is considered (`not_found`, a revocation, a product policy reason) |
+| `endsAt` | RFC 3339 | The scheduled end; from it until `closesAt` only reconnects enter |
+| `retryAfter` | whole seconds | Until the room opens (`not_open`, `moved`) |
+
+`roomtest` gains `Schedule.Move(revision, d)`, `Schedule.Cancel()` and a
+`Lifecycle` fake (`RoomLifecycle` recorder with `Fail`, `ReadThrough`,
+`ScheduleChanges`, `Revocations`, `InTxCalls`). Provider eject, delete and
+ban failures are injected through `internal/dailyfake` (`Inject`) and the
+room tests' counting transport.
+
 ## Later work (not in this package yet)
 
 Recording holds (`held`), reconciliation of abandoned admissions and
