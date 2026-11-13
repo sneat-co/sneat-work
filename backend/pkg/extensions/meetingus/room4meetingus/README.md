@@ -484,11 +484,11 @@ reason and the instant).
   **Unbound services and parked rows (review N1).** A service without a
   product's binding (an old revision during a rolling deploy, a flag that
   differs between instances, a second host on the database) never reads
-  that product's rows, so it can neither park nor delay a live room. The
-  coordinator's suggested design re-dated such rows by 5 min without an
-  attempt; I chose scoping instead because with re-dating, an unbound
-  sibling that ticks at least as often as the bound one keeps pushing the
-  row out, and the room never closes (the ported test fails exactly so).
+  that product's rows, so it can neither park nor delay a live room. Scoping
+  was chosen over re-dating such rows by 5 min without an attempt: with
+  re-dating, an unbound sibling that ticks at least as often as the bound
+  one keeps pushing the row out, and the room never closes (the ported
+  review test fails exactly so).
   Parking is not permanent: Tick restores up to 10 rows a Tick whose
   `ParkedRetryAfter` (1 h) rest is over, for one sweep (attempts at 7, so
   one more failure parks them again). A permanently broken gate therefore
@@ -594,9 +594,11 @@ reason and the instant).
 - **Presence is conservative (Daily, measured 2026-11-13).** A join shows in
   presence within 0.4-0.8 s; a departure (exit, tab closed, offline) stays
   listed for 28.8-33.6 s, and one user id can be listed up to 3 times
-  (rejoins, displacement). `PresenceDepartureLag` (35 s) is that bound. So a
-  readback that leaves a person out proves they are gone; one that shows
-  them proves nothing for 35 s. No rule reads presence as a live count.
+  (rejoins, displacement). `PresenceDepartureLag` (45 s: 11.4 s over the
+  worst measured case; the fake lists departures for 34 s, just over it, so
+  tests run at the edge) is that bound. So a readback that leaves a person
+  out proves they are gone; one that shows them proves nothing for 45 s. No
+  rule reads presence as a live count.
 - **Credentials and the close (Daily, measured 2026-11-13).** A token's
   `exp` is checked only at join: a production token (no
   `eject_at_token_exp`) stays in the call past its `exp` (seen at +90 s);
@@ -606,8 +608,21 @@ reason and the instant).
   DELETES the provider room (every connection gets `no-room`, and no token
   can join a deleted room), not because tokens expire. The decision
   horizon (`validUntil`) bounds when a token can be *used to join*, not how
-  long a joined call lasts. Setting `eject_at_token_exp` would cut calls at
-  token expiry (every 60 s token): not done; a question for the owner.
+  long a joined call lasts. **Interim ruling (coordinator, 2026-11-13,
+  pending owner confirmation): `eject_at_token_exp` is NOT set.** Tokens
+  are 60-120 s entry tokens, so it would cut every call within two minutes;
+  the room's `exp` with `eject_at_room_exp` already ends calls at
+  `ClosesAt`, and revocation is handled by the ban, the watch and entry
+  refusal.
+- **Not yet qualified against real Daily: ban durability after a call
+  ends.** Whether a ban outlives the call session is unknown; the fake
+  forgets bans when the last connection ends (pessimistic). Interim ruling
+  (coordinator, 2026-11-13, pending owner confirmation): not a launch
+  blocker, because entry refusal never relies on a ban (the revocation is
+  read in tx1, tx2 and tx3), confirmation waits until the person's last
+  credential is unusable, and a later listing re-opens the ejection. One
+  real-Daily check is still worth recording (ban during a call, the call
+  empties, rejoin with the same unexpired token); it changes no code.
 - **Revocation (C3, item 3) is an admin misconduct removal only (spec
   D-310; ruling 2026-11-13, pending owner confirmation).** Departure from
   the group, a removal vote and a funding refusal are NOT revocations: they
@@ -674,20 +689,26 @@ reason and the instant).
 - **Device slots (item 4, `pg-two-devices`).** A person enters on up to
   `maxDevices` devices (the product's decision; 2 for a group member), each
   on its own slot. A further device is refused `too_many_devices` (policy)
-  when the readback shows every slot connected, `checking_devices` (retry)
-  while it cannot tell yet (rulings R2-M1/R2-M2). **Ruling:** there is no
+  only when every slot is CONFIRMED connected, `checking_devices` (retry)
+  while it cannot tell yet (rulings R2-M1/R2-M2). **Interim ruling
+  (coordinator, 2026-11-13, on the presence lag; pending owner
+  confirmation):** a slot presence shows is confirmed only by an open
+  connection (a join event with no leave event for the shown session) or by
+  the same session shown in readbacks at least `PresenceDepartureLag` apart
+  (`GateRecord.Shown` keeps, per slot, the session and since when every
+  readback showed it). Until then the answer is `checking_devices` with
+  `retryAfter` at most the lag, so a person who closes a tab and reopens
+  within ~45 s waits instead of being refused. Wire shape (unchanged
+  fields): `{"outcome":"refused","attempt":"refused_retry","reason":
+  "checking_devices","class":"retry","retryAfter":45}` plus `Retry-After`;
+  the UI waits and enters again with a new request id, and never offers to
+  disconnect another device. **Ruling:** there is no
   "Continue here?" displacement: a further device never ejects, bans or
   supersedes a connected one; a slot frees only by the retirement rule (a
   leave or two readbacks, after expiry + F). The post-expiry eject of the
   member's own stale slot stays a product decision (below).
-  **Open question (Daily presence lag, not changed here):** "every slot
-  shown" can be up to `PresenceDepartureLag` stale, so a person with
-  `maxDevices` 1 who closes a tab and reopens within ~35 s (with a token
-  still unexpired) is refused `too_many_devices` (policy) until the stale
-  listing ages out. Options for the owner: (a) answer the retryable
-  `checking_devices` with `retryAfter` while a shown slot could be stale;
-  (b) "newest device wins": re-issue the oldest shown slot (the provider's
-  unique user ids displace the old connection). Both change ruling R2-M2.
+  "Newest device wins" was rejected: it contradicts `pg-two-devices` (the
+  first two stay connected) and the no-displacement ruling.
 
 ### Host and product surface (F11)
 
