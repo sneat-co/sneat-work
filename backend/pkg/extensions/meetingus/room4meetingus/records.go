@@ -280,6 +280,10 @@ type GateRecord struct {
 	SpaceID            string               `json:"spaceID" firestore:"spaceID"`
 	MeetingID          string               `json:"meetingID" firestore:"meetingID"`
 	OccurrenceRevision string               `json:"occurrenceRevision" firestore:"occurrenceRevision"`
+	// PendingRevision: the occurrence moved while this epoch was open. The
+	// epoch keeps its own times until it closes normally; the new revision
+	// then opens a new epoch (review M4, pending owner confirmation).
+	PendingRevision string `json:"pendingRevision,omitempty" firestore:"pendingRevision,omitempty"`
 	Account            string               `json:"account" firestore:"account"`
 	Mode               string               `json:"mode" firestore:"mode"`
 	RoomName           string               `json:"roomName" firestore:"roomName"`
@@ -374,17 +378,17 @@ type CleanupRecord struct {
 // provider room (every device slot of the alias) and confirmed gone by a
 // readback taken after the ban.
 type EjectionEntry struct {
-	UserID      string     `json:"userID" firestore:"userID"`
-	Alias       string     `json:"alias" firestore:"alias"`
-	Reason      c.Reason   `json:"reason" firestore:"reason"`
-	RevokedAt   time.Time  `json:"revokedAt" firestore:"revokedAt"`
-	BannedAt    *time.Time `json:"bannedAt,omitempty" firestore:"bannedAt,omitempty"`
+	UserID    string     `json:"userID" firestore:"userID"`
+	Alias     string     `json:"alias" firestore:"alias"`
+	Reason    c.Reason   `json:"reason" firestore:"reason"`
+	RevokedAt time.Time  `json:"revokedAt" firestore:"revokedAt"`
+	BannedAt  *time.Time `json:"bannedAt,omitempty" firestore:"bannedAt,omitempty"`
 	// IdleAt: the provider answered the ban with "no call in progress"
 	// (404). A ban is then NOT recorded (Daily, 2026-11-13: the banned user
 	// joined normally afterwards), so the person is watched: banned as soon
 	// as a readback shows them, confirmed once their credentials can no
 	// longer be used and a readback leaves them out.
-	IdleAt *time.Time `json:"idleAt,omitempty" firestore:"idleAt,omitempty"`
+	IdleAt      *time.Time `json:"idleAt,omitempty" firestore:"idleAt,omitempty"`
 	ConfirmedAt *time.Time `json:"confirmedAt,omitempty" firestore:"confirmedAt,omitempty"`
 	Attempts    int        `json:"attempts" firestore:"attempts"`
 	NextAt      time.Time  `json:"nextAt" firestore:"nextAt"`

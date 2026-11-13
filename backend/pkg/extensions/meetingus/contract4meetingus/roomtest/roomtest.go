@@ -419,8 +419,8 @@ func (f *Lifecycle) record(ctx context.Context, tx c.ReadTx, s *c.Subject, r *c.
 }
 
 // ScheduleChangedInTx implements contract4meetingus.RoomLifecycle.
-func (f *Lifecycle) ScheduleChangedInTx(ctx context.Context, tx dal.ReadwriteTransaction, s c.Subject) error {
-	return f.record(ctx, tx, &s, nil)
+func (f *Lifecycle) ScheduleChangedInTx(ctx context.Context, tx dal.ReadwriteTransaction, ch c.ScheduleChange) error {
+	return f.record(ctx, tx, &ch.Subject, nil)
 }
 
 // ScheduleChanged implements contract4meetingus.RoomLifecycle.

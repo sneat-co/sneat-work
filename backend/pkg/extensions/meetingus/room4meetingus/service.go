@@ -195,6 +195,11 @@ func (s *Service) authorize(ctx context.Context, tx dal.ReadTransaction, b Produ
 	if err != nil {
 		return verdict{}, fmt.Errorf("%w: %w", errSchedule, err)
 	}
+	if validSchedule(sched, loc) && !sched.Cancelled {
+		if sched, err = liveSchedule(ctx, tx, loc, sched, now); err != nil {
+			return verdict{}, err
+		}
+	}
 	v := verdict{dec: dec, sched: sched}
 	switch {
 	case !validSchedule(sched, loc):
@@ -210,6 +215,34 @@ func (s *Service) authorize(ctx context.Context, tx dal.ReadTransaction, b Produ
 		v.extension = true
 	}
 	return v, nil
+}
+
+// liveSchedule is the schedule entry and State judge by: the product's,
+// except while the room's current epoch is live (open, before its ClosesAt)
+// under another occurrence revision. A move never re-times or closes a live
+// call (review M4, pending owner confirmation): until that epoch closes, its
+// own revision and times apply; the new revision applies after the close.
+func liveSchedule(ctx context.Context, tx dal.ReadTransaction, loc Location, sched c.Schedule, now time.Time) (c.Schedule, error) {
+	room := &RoomRecord{}
+	roomRec := record.NewRecordWithData(RoomKey(loc), room)
+	if err := tx.GetMulti(ctx, []record.Record{roomRec}); err != nil {
+		return sched, err
+	}
+	if !roomRec.Exists() || room.CurrentEpoch < 1 {
+		return sched, nil
+	}
+	g := &GateRecord{}
+	gateRec := record.NewRecordWithData(EpochKey(loc, room.CurrentEpoch), g)
+	if err := tx.GetMulti(ctx, []record.Record{gateRec}); err != nil {
+		return sched, err
+	}
+	if !gateRec.Exists() || !g.liveAt(now) || g.OccurrenceRevision == sched.OccurrenceRevision {
+		return sched, nil
+	}
+	live := sched
+	live.OccurrenceRevision, live.OpensAt, live.StartsAt, live.EndsAt = g.OccurrenceRevision, g.OpensAt, g.StartsAt, g.EndsAt
+	live.ExtensionMinutes = int(g.ClosesAt.Sub(g.EndsAt) / time.Minute)
+	return live, nil
 }
 
 // checkDecision returns "" for an admissible decision, else the refusal

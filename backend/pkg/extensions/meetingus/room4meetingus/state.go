@@ -124,7 +124,7 @@ func (s *Service) State(ctx context.Context, req StateRequest) (StateResult, err
 	if v.reason != "" || res.Lifecycle != LifecycleOpen {
 		if res.Reason == "" { // the epoch closed (or the extension has nobody to reconnect to)
 			r := c.ReasonEnded // also for a moved occurrence: its new epoch has nobody to reconnect to
-			if gate != nil && !rolled(v, gate) {
+			if gate != nil && !rolled(v, gate, now) {
 				r = gate.closedRefusal()
 			}
 			res.Reason, res.Class = r, r.Class()
@@ -157,8 +157,8 @@ func lifecycleReason(v verdict) bool {
 }
 
 // rolled: the occurrence moved away from the gate's epoch (an entry rolls over).
-func rolled(v verdict, gate *GateRecord) bool {
-	return gate != nil && v.sched.OccurrenceRevision != "" && gate.rollsOver(v.sched) != ""
+func rolled(v verdict, gate *GateRecord, now time.Time) bool {
+	return gate != nil && v.sched.OccurrenceRevision != "" && gate.rollsOver(v.sched, now) != ""
 }
 
 func gateParticipant(g *GateRecord, userID string) (ParticipantEntry, bool) {
@@ -173,7 +173,7 @@ func gateParticipant(g *GateRecord, userID string) (ParticipantEntry, bool) {
 // person sees it: during the extension the room is open only to a person
 // who entered the epoch (known), a reconnect; for anyone else it is closed.
 func lifecycleOf(v verdict, gate *GateRecord, now time.Time, known bool) Lifecycle {
-	moved := rolled(v, gate)
+	moved := rolled(v, gate, now)
 	switch {
 	case v.reason == c.ReasonCancelled:
 		return LifecycleCancelled

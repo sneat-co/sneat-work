@@ -98,15 +98,26 @@ func (g *GateRecord) closedRefusal() c.Reason {
 // its provider room failed (provider_failed: a different room under its
 // name, README decision 11). "" for none: a room that ended, emptied or was
 // cancelled is never entered again.
-func (g *GateRecord) rollsOver(sched c.Schedule) CloseReason {
+//
+// A new occurrence revision never rolls over a live epoch (open, before its
+// ClosesAt): the move waits until the epoch closes (review M4); at or after
+// the deadline the epoch closes ended and the next one opens.
+func (g *GateRecord) rollsOver(sched c.Schedule, now time.Time) CloseReason {
 	closed := g.State != GateOpen
 	switch {
-	case g.OccurrenceRevision != sched.OccurrenceRevision, closed && g.CloseReason == CloseMoved:
+	case g.OccurrenceRevision != sched.OccurrenceRevision && !closed && !now.Before(g.ClosesAt):
+		return CloseEnded
+	case g.OccurrenceRevision != sched.OccurrenceRevision && closed, closed && g.CloseReason == CloseMoved:
 		return CloseMoved
 	case g.Provider.State == ProviderFailed, closed && g.CloseReason == CloseProviderFailed:
 		return CloseProviderFailed
 	}
 	return ""
+}
+
+// liveAt: the epoch is open and before its deadline at now (a live call).
+func (g *GateRecord) liveAt(now time.Time) bool {
+	return g.State == GateOpen && now.Before(g.ClosesAt)
 }
 
 // entering reports an entry still under way at `at`: an open admission, or an
@@ -423,15 +434,26 @@ func (s *Service) lifecycleSchedule(ctx context.Context, tx dal.ReadTransaction,
 }
 
 // scheduleClose is the close a schedule change requires of an open gate:
-// cancelled, or moved when the occurrence revision changed; "" for none.
+// cancelled; "" for none. A move never closes an open epoch (review M4): it
+// is recorded as PendingRevision (see pendMove) and applies after the close.
 func (g *GateRecord) scheduleClose(sched c.Schedule) CloseReason {
-	switch {
-	case sched.Cancelled:
+	if sched.Cancelled {
 		return CloseCancelled
-	case sched.OccurrenceRevision != g.OccurrenceRevision:
-		return CloseMoved
 	}
 	return ""
+}
+
+// pendMove records a move of the open epoch's occurrence; it reports a change.
+func (g *GateRecord) pendMove(sched c.Schedule) bool {
+	rev := sched.OccurrenceRevision
+	if rev == g.OccurrenceRevision {
+		rev = "" // moved back: nothing pending
+	}
+	if g.PendingRevision == rev {
+		return false
+	}
+	g.PendingRevision = rev
+	return true
 }
 
 // applyLifecycle applies the transitions due at now to gate and reports
@@ -440,6 +462,9 @@ func (s *Service) applyLifecycle(g *GateRecord, in lifecycleInput, now time.Time
 	changed := false
 	if g.State == GateOpen {
 		changed = s.applyEjections(g, in, now, ejected)
+		if in.sched != nil && !in.sched.Cancelled {
+			changed = g.pendMove(*in.sched) || changed
+		}
 		switch {
 		case in.sched != nil && g.scheduleClose(*in.sched) != "":
 			changed = g.beginClose(g.scheduleClose(*in.sched), now) || changed

@@ -523,34 +523,47 @@ reason and the instant).
   creation claim still held delays the cleanup to the claim's end. An epoch
   whose provider room was never claimed closes without a provider call. A
   closed epoch is never re-entered.
-- **Moved or cancelled (item 2).** Before the room opens (no epoch) it
-  follows the schedule: entry and `State` answer from the current schedule
-  (`opens_later` with the new opening, or `cancelled`). After opening, every
-  sweep of an open epoch reads the product's schedule in its transaction: a
-  cancelled occurrence closes the epoch `cancelled`; a changed occurrence
-  revision closes it `moved`. A schedule that cannot be read, or is invalid,
-  changes nothing (a schedule outage never closes a room). Until the new
-  opening, entry answers the retryable `opens_later` with the new `opensAt`,
-  and `State` answers `state: moved` with `retryAfter` (**ruling, fail
-  closed:** the old epoch is never re-entered, even when its provider room
-  still exists). From the new opening, the next entry rolls the room over:
-  in one transaction it closes the old epoch (if no sweep did) with a
-  queue row due now, and creates epoch N+1 with a new provider room name
-  (`RoomRecord.CurrentEpoch` = N+1; the old locator stays for late provider
-  events). A closed `moved` epoch also rolls over when the occurrence went
-  back to its old revision. Bounds (fail closed): no rollover into the new
-  occurrence's extension (`ended`: nobody entered the new epoch), and at most
-  `MaxEpochs` (8) epochs per room (beyond that `provider_unavailable`). A
-  cancelled epoch is never re-opened, even if the occurrence is
-  un-cancelled under the same revision. **Ruling:** a new occurrence
-  revision always means a new occurrence: it opens a new epoch at its new
-  time even after the old epoch ended or was cancelled (the old room is
-  never re-entered).
+- **Moved or cancelled (item 2; review M4 ruling 2026-11-13, pending owner
+  confirmation: a move never cuts a live call).** Before the room opens (no
+  epoch) it follows the schedule: entry and `State` answer from the current
+  schedule (`opens_later` with the new opening, or `cancelled`). After
+  opening, every sweep of an open epoch reads the product's schedule in its
+  transaction:
+  - a **cancelled** occurrence closes the epoch `cancelled` (unchanged: a
+    live call ends);
+  - a **moved** occurrence (a new revision) while the epoch is live (open,
+    before its `ClosesAt`) does NOT close or re-time it: the sweep records
+    `GateRecord.PendingRevision`, and entry, `State` and the deadline keep
+    the live epoch's own revision and times until it closes normally
+    (`ended` at its `ClosesAt`, or `emptied`). Moved back to the epoch's
+    revision, nothing is pending. Then the new revision behaves as a new
+    occurrence: `opens_later` until its opening, and the next entry from
+    then on creates epoch N+1 with a new provider room name
+    (`RoomRecord.CurrentEpoch` = N+1; the old locator stays for late
+    provider events). An entry that finds the live epoch past its deadline
+    with a move pending closes it (`ended`) and opens epoch N+1 in one
+    transaction.
+
+  A schedule that cannot be read, or is invalid, changes nothing (a schedule
+  outage never closes a room). Bounds (fail closed): no new epoch inside the
+  new occurrence's extension (`ended`), and at most `MaxEpochs` (8) epochs
+  per room (beyond that `provider_unavailable`, logged at ERROR). A
+  cancelled epoch is never re-opened. A new occurrence revision after the
+  epoch ended or was cancelled opens a new epoch at its new time (the old
+  room is never re-entered). The close reason `moved` is no longer produced
+  (kept for stored records).
   **Product port** (`contract4meetingus.RoomLifecycle`, implemented by
-  `*Service`): the product calls `ScheduleChangedInTx(ctx, tx, subject)` in
-  the transaction that moves or cancels the occurrence (BEFORE its own
-  writes: it reads the room record, then queues the current epoch due now),
-  or `ScheduleChanged(ctx, subject)` after the commit (sweeps at once).
+  `*Service`):
+  - in the transaction that moves or cancels the occurrence, BEFORE its own
+    writes: `ScheduleChangedInTx(ctx, tx, c.ScheduleChange{Subject,
+    Revision, Cancelled})`. A cancellation, or a move of a room that is not
+    live, queues the current epoch due now. A move of a live epoch returns
+    `*c.RoomOpenError` (`errors.Is(err, c.ErrRoomOpen)`, `.ClosesAt`) and
+    writes nothing: the product should refuse the move ("the session is in
+    progress until ClosesAt") in its own transaction;
+  - or, after its commit, `ScheduleChanged(ctx, subject)` (sweeps at once;
+    a live epoch records the pending revision).
+
   Without either, the change is found by the next sweep (at most
   `SweepInterval` later) or by the next entry.
 - **Presence is conservative (Daily, measured 2026-11-13).** A join shows in
@@ -623,9 +636,10 @@ reason and the instant).
 
 - **Epoch rollover and reconnect (item 5).** An entry rolls the room over
   to epoch N+1 (new provider room name, same `RoomRecord`) when the current
-  epoch's occurrence moved, or its provider room failed (a different room
-  under its name); the old epoch closes (`moved`, `provider_failed`) in the
-  same transaction and its cleanup is queued due now. A room that ended,
+  epoch closed and its occurrence moved (above), or its provider room failed
+  (a different room under its name); a failed epoch closes
+  (`provider_failed`) in the same transaction and its cleanup is queued due
+  now. A room that ended,
   emptied or was cancelled never rolls over. Rollover is refused in the
   extension (`ended`) and past `MaxEpochs` (`provider_unavailable`). A
   reconnect (a dropped device, a network loss, a rollover) always goes back
@@ -641,6 +655,14 @@ reason and the instant).
   supersedes a connected one; a slot frees only by the retirement rule (a
   leave or two readbacks, after expiry + F). The post-expiry eject of the
   member's own stale slot stays a product decision (below).
+  **Open question (Daily presence lag, not changed here):** "every slot
+  shown" can be up to `PresenceDepartureLag` stale, so a person with
+  `maxDevices` 1 who closes a tab and reopens within ~35 s (with a token
+  still unexpired) is refused `too_many_devices` (policy) until the stale
+  listing ages out. Options for the owner: (a) answer the retryable
+  `checking_devices` with `retryAfter` while a shown slot could be stale;
+  (b) "newest device wins": re-issue the oldest shown slot (the provider's
+  unique user ids displace the old connection). Both change ruling R2-M2.
 
 ### Host and product surface (F11)
 
@@ -651,7 +673,8 @@ reason and the instant).
 | Host | `Room.ParkedSweeps(ctx) (int, error)` | Alert when non-zero: queue rows Tick gave up on (`TickResult.Parked` counts this Tick's) |
 | Host | `Room.SweepRoom(ctx, loc) (SweepOutcome, error)` | One room now (optional) |
 | Host | give `Room` to the product as `contract4meetingus.RoomLifecycle` | |
-| Product (CommittedMe) | `RoomLifecycle.ScheduleChangedInTx(ctx, tx, c.Subject)` / `ScheduleChanged(ctx, c.Subject)` | In (before its writes) or after the move or cancel mutation |
+| Product (CommittedMe) | `RoomLifecycle.ScheduleChangedInTx(ctx, tx, c.ScheduleChange{Subject, Revision, Cancelled})` | In the move or cancel transaction, before its writes; on `errors.Is(err, c.ErrRoomOpen)` refuse the move (`*c.RoomOpenError.ClosesAt` says until when) |
+| Product | `RoomLifecycle.ScheduleChanged(ctx, c.Subject)` | After a committed move or cancel: a cancel closes a live room; a move of a live room waits for its normal close |
 | Product | `RoomLifecycle.RevokeInTx(ctx, tx, c.Revocation)` / `Revoke(ctx, c.Revocation)` | ONLY for an admin misconduct removal (D-310), with `Reason: revoked_misconduct` (or empty / `not_found` to not say why); in (before its writes) or after that mutation |
 | Product | `EntryAuthority` refuses the person's NEW entries from the moment they departed, were voted out or were refused funding | Never a revocation; the room never ejects them (`pg-room-departed-during-session`) |
 | Rules (sneat-firebase) | client-deny for `ext/meetingus/roomSweeps/**`, `ext/meetingus/roomSweepsParked/**` and `spaces/{s}/ext/meetingus/rooms/{id}/revocations/**` | Denied by the deployed rules (`firestore.rules:276-278` and `:168-178`); the rules test should name these paths (follow-up in sneat-firebase) |

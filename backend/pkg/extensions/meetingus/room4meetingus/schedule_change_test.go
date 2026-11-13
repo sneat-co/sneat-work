@@ -82,37 +82,46 @@ func TestCancelledAfterOpening(t *testing.T) {
 	}
 }
 
-// After opening, a move closes the epoch (moved); entry answers the
-// retryable opens_later with the new opening until then, and the next entry
-// rolls the room over to epoch 2 under a new provider room.
-func TestMovedAfterOpening(t *testing.T) {
-	e, _, _ := twoConnected(t)
+// Review M4 (ruling pending owner confirmation): a move of an occurrence
+// whose room is open never closes or re-times the live call. The sweep
+// records the pending revision; the epoch keeps its own times (entry, State
+// and its deadline) and closes normally; then the new revision opens a new
+// epoch under a new provider room at its new time.
+func TestMoveDuringALiveCallWaitsForTheClose(t *testing.T) {
+	e, sess, _ := twoConnected(t)
 	first := e.gate(1).RoomName
 	created := e.room().CreatedAt
 	e.clk.Set(tStart.Add(5 * time.Minute))
 	e.sched.Move("rev2", time.Hour)
-	if s := e.state("u1"); s.Lifecycle != LifecycleMoved || s.Reason != c.ReasonOpensLater || s.RetryAfter != 50*time.Minute ||
-		!s.OpensAt.Equal(tStart.Add(55*time.Minute)) {
+	if err := e.svc.ScheduleChanged(e.ctx, subj); err != nil {
+		t.Fatal(err)
+	}
+	if g := e.gate(1); g.State != GateOpen || g.PendingRevision != "rev2" || e.fake.RoomCount() != 1 || e.present(first) != 2 {
+		t.Fatalf("a move cut the live call: %+v", g)
+	}
+	if s := e.state("u1"); s.Lifecycle != LifecycleOpen || !s.Open || !s.ClosesAt.Equal(tStart.Add(30*time.Minute)) {
 		t.Fatalf("%+v", s)
 	}
+	// a reconnect still enters the live epoch, on its old times
+	e.leave(sess[0])
+	if res := e.mustAdmit("u1", 3); res.RoomURL != "https://fake.daily.test/"+first || e.room().CurrentEpoch != 1 {
+		t.Fatalf("%+v", res)
+	}
+	// it closes at its own deadline (ended), not moved
+	e.clk.Set(tStart.Add(30 * time.Minute))
 	if r := e.tick(); r.Closed != 1 {
 		t.Fatalf("%+v", r)
 	}
-	e.assertClosed(1, CloseMoved)
-	if e.fake.RoomCount() != 0 {
-		t.Fatal("old provider room left")
-	}
-	if res := e.enter("u1", 3); res.Reason != c.ReasonOpensLater || !res.OpensAt.Equal(tStart.Add(55*time.Minute)) {
+	e.assertClosed(1, CloseEnded)
+	// then the new revision applies: opens_later until its opening
+	if res := e.enter("u1", 4); res.Reason != c.ReasonOpensLater || !res.OpensAt.Equal(tStart.Add(55*time.Minute)) {
 		t.Fatalf("%+v", res)
 	}
-	if s := e.state("u1"); s.Lifecycle != LifecycleMoved {
+	if s := e.state("u1"); s.Lifecycle != LifecycleMoved || s.RetryAfter != 25*time.Minute {
 		t.Fatalf("%+v", s)
 	}
 	e.clk.Set(tStart.Add(55 * time.Minute))
-	if s := e.state("u1"); s.Lifecycle != LifecycleOpen || !s.Open {
-		t.Fatalf("%+v", s)
-	}
-	res := e.mustAdmit("u1", 4)
+	res := e.mustAdmit("u1", 5)
 	g := e.gate(2)
 	if r := e.room(); r.CurrentEpoch != 2 || !r.CreatedAt.Equal(created) || g.RoomName == first || g.OccurrenceRevision != "rev2" ||
 		!g.EndsAt.Equal(tStart.Add(80*time.Minute)) || eventTypes(g) != "opened:" {
@@ -122,7 +131,6 @@ func TestMovedAfterOpening(t *testing.T) {
 	if s := e.state("u1"); s.Lifecycle != LifecycleOpen || !s.ClosesAt.Equal(tStart.Add(90*time.Minute)) {
 		t.Fatalf("%+v", s)
 	}
-	// the old epoch is gone from the queue; the new one is queued
 	if _, ok := e.sweepQueued(1); ok {
 		t.Fatal("epoch 1 queued")
 	}
@@ -131,68 +139,93 @@ func TestMovedAfterOpening(t *testing.T) {
 	}
 }
 
-// An entry that finds the occurrence moved before any sweep did closes the
-// old epoch itself and opens the next one in the same transaction; the
-// sweep then cleans the old provider room.
-func TestEntryRollsAMovedRoomOver(t *testing.T) {
+// An entry past the live epoch's own deadline, with a move pending, closes
+// the old epoch (ended) itself and opens the next one in the same
+// transaction; the sweep then cleans the old provider room.
+func TestEntryAfterTheDeadlineOpensTheMovedEpoch(t *testing.T) {
 	e, _, _ := twoConnected(t)
 	e.clk.Set(tStart.Add(5 * time.Minute))
-	e.sched.Move("rev2", time.Minute) // still in the window: no wait
+	e.sched.Move("rev2", 15*time.Minute) // new window 09:10..09:45
+	e.clk.Set(tStart.Add(30 * time.Minute))
 	e.mustAdmit("u1", 3)
-	if g := e.gate(1); g.State != GateClosing || g.CloseReason != CloseMoved {
+	if g := e.gate(1); g.State != GateClosing || g.CloseReason != CloseEnded {
 		t.Fatalf("%+v", g)
 	}
 	if sr, ok := e.sweepQueued(1); !ok || !sr.DueAt.Equal(e.clk.Now()) {
 		t.Fatal(sr, ok)
 	}
-	if e.fake.RoomCount() != 2 {
+	if e.fake.RoomCount() != 1 { // the old room expired at its deadline
 		t.Fatal(e.fake.RoomCount())
 	}
-	r := e.tick()
-	if r.Closed != 1 || e.fake.RoomCount() != 1 {
+	if r := e.tick(); r.Closed != 1 {
 		t.Fatalf("%+v", r)
 	}
-	e.assertClosed(1, CloseMoved)
-	if g := e.gate(2); g.State != GateOpen || len(g.Credentials) != 1 {
+	e.assertClosed(1, CloseEnded)
+	if g := e.gate(2); g.State != GateOpen || len(g.Credentials) != 1 || g.OccurrenceRevision != "rev2" {
 		t.Fatalf("%+v", g)
 	}
-	// a stale request against the closed epoch is reported as it was
 	if res := e.enter("u1", 1); res.Outcome != OutcomeAlreadyIssued {
 		t.Fatalf("%+v", res)
 	}
 }
 
-// A closed moved epoch whose occurrence went back to its old revision still
-// rolls over (the closed room is never re-entered).
-func TestMovedBackRollsOver(t *testing.T) {
+// A live epoch whose occurrence moved and then moved back: nothing pending,
+// nothing closed, no new epoch.
+func TestMovedBackWhileLive(t *testing.T) {
 	e, _, _ := twoConnected(t)
 	e.clk.Set(tStart.Add(5 * time.Minute))
 	e.sched.Move("rev2", 0)
 	if err := e.svc.ScheduleChanged(e.ctx, subj); err != nil {
 		t.Fatal(err)
 	}
-	e.assertClosed(1, CloseMoved)
+	if g := e.gate(1); g.PendingRevision != "rev2" || g.State != GateOpen {
+		t.Fatalf("%+v", g)
+	}
 	e.sched.Set(baseSchedule(), nil)
+	if err := e.svc.ScheduleChanged(e.ctx, subj); err != nil {
+		t.Fatal(err)
+	}
+	if g := e.gate(1); g.PendingRevision != "" || g.State != GateOpen {
+		t.Fatalf("%+v", g)
+	}
 	e.mustAdmit("u1", 3)
-	if e.room().CurrentEpoch != 2 || e.gate(2).OccurrenceRevision != "rev1" {
+	if e.room().CurrentEpoch != 1 {
 		t.Fatal(e.room())
 	}
 }
 
-// A move into the new occurrence's extension rolls nobody over: nobody
-// entered the new epoch, so nobody reconnects to it.
-func TestMovedIntoTheExtension(t *testing.T) {
+// A move whose new end is already past (now would be in the new extension)
+// does not end the live call either: entry keeps the live epoch's times.
+func TestMoveIntoTheExtensionKeepsTheLiveCall(t *testing.T) {
 	e, _, _ := twoConnected(t)
 	e.clk.Set(tStart.Add(5 * time.Minute))
-	e.sched.Move("rev2", -16*time.Minute) // the new end is T+4: now is in the new extension
-	if res := e.enter("u1", 3); res.Reason != c.ReasonEnded {
+	e.sched.Move("rev2", -16*time.Minute) // the new end is T+4
+	if res := e.mustAdmit("u1", 3); res.Outcome != OutcomeAdmitted {
 		t.Fatalf("%+v", res)
 	}
-	if g := e.gate(1); g.State != GateClosing || g.CloseReason != CloseMoved || e.room().CurrentEpoch != 1 {
+	if g := e.gate(1); g.State != GateOpen || e.room().CurrentEpoch != 1 {
 		t.Fatalf("%+v", g)
 	}
-	if s := e.state("u1"); s.Lifecycle != LifecycleClosed || s.Reason != c.ReasonEnded {
+	if s := e.state("u1"); s.Lifecycle != LifecycleOpen || !s.EndsAt.Equal(tStart.Add(20*time.Minute)) {
 		t.Fatalf("%+v", s)
+	}
+}
+
+// A move between an entry's transactions (the product did not refuse it)
+// does not refuse the entrant: the epoch they are entering is live.
+func TestMoveBetweenTransactionsAdmits(t *testing.T) {
+	for _, window := range []string{"tx1-tx2", "tx2-tx3"} {
+		e := newEnv(t)
+		e.clk.Set(tStart)
+		hook := func() { e.sched.Move("rev2", time.Hour) }
+		if window == "tx1-tx2" {
+			e.svc.hooks.afterTx1 = hook
+		} else {
+			e.svc.hooks.afterMint = hook
+		}
+		if res := e.enter("u1", 1); res.Outcome != OutcomeAdmitted || e.gate(1).OccurrenceRevision != "rev1" {
+			t.Fatalf("%s: %+v", window, res)
+		}
 	}
 }
 
@@ -203,6 +236,9 @@ func TestRolloverBound(t *testing.T) {
 	for i := 1; i <= MaxEpochs; i++ {
 		e.sched.Move("rev"+string(rune('a'+i)), 0)
 		e.mustAdmit("u1", i)
+		g := e.gate(i)
+		g.State, g.CloseReason = GateClosed, CloseEnded // closed normally
+		e.put(EpochKey(loc, i), &g)
 	}
 	if e.room().CurrentEpoch != MaxEpochs {
 		t.Fatal(e.room())
@@ -211,7 +247,7 @@ func TestRolloverBound(t *testing.T) {
 	if res := e.enter("u1", MaxEpochs+1); res.Reason != c.ReasonProviderUnavailable {
 		t.Fatalf("%+v", res)
 	}
-	if g := e.gate(MaxEpochs); g.State != GateClosing || g.CloseReason != CloseMoved {
+	if g := e.gate(MaxEpochs); g.State != GateClosed || g.CloseReason != CloseEnded {
 		t.Fatalf("%+v", g)
 	}
 }
@@ -237,37 +273,54 @@ func TestSweepScheduleUnavailable(t *testing.T) {
 	}
 }
 
-// ScheduleChangedInTx queues the current epoch due now in the caller's
-// transaction (reads first, one write), and writes nothing for a room
-// nobody entered.
+// ScheduleChangedInTx: a cancellation, or a move of a room that is not
+// live, queues the current epoch due now in the caller's transaction (reads
+// first, one write); a move of a live epoch is refused with ErrRoomOpen
+// (carrying its ClosesAt) and writes nothing; a room nobody entered gets no
+// write.
 func TestScheduleChangedInTx(t *testing.T) {
 	e := newEnv(t)
 	e.clk.Set(tStart)
-	run := func(l Location) error {
+	run := func(l Location, ch c.ScheduleChange) error {
+		ch.Subject = c.Subject{Product: l.Product, SpaceID: l.SpaceID, MeetingID: l.MeetingID}
 		return facade.RunReadwriteTransaction(e.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-			return e.svc.ScheduleChangedInTx(ctx, tx, c.Subject{Product: l.Product, SpaceID: l.SpaceID, MeetingID: l.MeetingID})
+			return e.svc.ScheduleChangedInTx(ctx, tx, ch)
 		})
 	}
-	if err := run(loc); err != nil || e.has(SweepKey(loc, 1)) {
+	move := c.ScheduleChange{Revision: "rev2"}
+	if err := run(loc, move); err != nil || e.has(SweepKey(loc, 1)) {
 		t.Fatal(err)
 	}
-	if err := run(Location{}); !errors.Is(err, ErrInvalidRequest) {
-		t.Fatal(err)
-	}
-	if err := run(Location{Product: "other", SpaceID: space, MeetingID: "m"}); !errors.Is(err, ErrInvalidRequest) {
-		t.Fatal(err)
+	for _, bad := range []error{run(Location{}, move), run(Location{Product: "other", SpaceID: space, MeetingID: "m"}, move),
+		run(loc, c.ScheduleChange{}), run(loc, c.ScheduleChange{Revision: strings.Repeat("r", 129)})} {
+		if !errors.Is(bad, ErrInvalidRequest) {
+			t.Fatal(bad)
+		}
 	}
 	e.mustAdmit("u1", 1)
 	e.clk.Add(10 * time.Second)
-	if err := run(loc); err != nil {
+	queued, _ := e.sweepQueued(1)
+	err := run(loc, move)
+	var open *c.RoomOpenError
+	if !errors.Is(err, c.ErrRoomOpen) || !errors.As(err, &open) || !open.ClosesAt.Equal(e.gate(1).ClosesAt) || !strings.Contains(err.Error(), "2027-01-15T09:30:00Z") {
 		t.Fatal(err)
 	}
-	if sr, ok := e.sweepQueued(1); !ok || !sr.DueAt.Equal(e.clk.Now()) {
-		t.Fatal(sr, ok)
+	if sr, _ := e.sweepQueued(1); !sr.DueAt.Equal(queued.DueAt) {
+		t.Fatal("a refused move wrote", sr)
 	}
-	e.db.fault = failNth("read", "~"+meetingID+"$", 1)
-	if err := run(loc); err == nil {
-		t.Fatal("room read")
+	for _, ch := range []c.ScheduleChange{{Revision: "rev1"}, {Cancelled: true}} { // not a move, or a cancellation
+		if err := run(loc, ch); err != nil {
+			t.Fatal(ch, err)
+		}
+		if sr, ok := e.sweepQueued(1); !ok || !sr.DueAt.Equal(e.clk.Now()) {
+			t.Fatal(sr, ok)
+		}
+	}
+	for _, n := range []int{1, 2} { // the room or the gate cannot be read
+		e.db.fault = failNth("read", []string{"~" + meetingID + "$", "/epochs/1$"}[n-1], 1)
+		if err := run(loc, move); err == nil {
+			t.Fatal(n, "read error")
+		}
 	}
 	e.db.fault = nil
 	// the poke makes the next Tick sweep it; nothing changed, so it is
@@ -275,30 +328,43 @@ func TestScheduleChangedInTx(t *testing.T) {
 	if r := e.tick(); r.Swept != 1 || r.Transitions != 0 {
 		t.Fatalf("%+v", r)
 	}
+	// past the live epoch's deadline a move is accepted (the room is closing)
+	e.clk.Set(tStart.Add(30 * time.Minute))
+	if err := run(loc, move); err != nil {
+		t.Fatal(err)
+	}
 }
 
-// Concurrent entries and sweeps after a move agree on one rollover: one
-// epoch 2, the old epoch closed once.
+// Concurrent entries and sweeps at the live epoch's deadline, with a move
+// pending, agree on one rollover: one epoch 2, the old epoch closed once.
 func TestConcurrentRollover(t *testing.T) {
 	e, _, _ := twoConnected(t)
 	e.clk.Set(tStart.Add(5 * time.Minute))
-	e.sched.Move("rev2", time.Minute)
+	e.sched.Move("rev2", 15*time.Minute)
+	e.clk.Set(tStart.Add(30 * time.Minute))
 	var wg sync.WaitGroup
 	results := make([]EnterResult, 4)
+	errs := make([]error, 6)
 	for i := range 6 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			if i >= 4 {
-				_, _ = e.svc.Tick(e.ctx)
+				_, errs[i] = e.svc.Tick(e.ctx)
 				return
 			}
-			results[i], _ = e.svc.Enter(e.ctx, EnterRequest{UserID: []string{"u1", "u2"}[i%2], Location: loc, RequestID: rid(20 + i), Role: c.RoleParticipant})
+			results[i], errs[i] = e.svc.Enter(e.ctx, EnterRequest{UserID: []string{"u1", "u2"}[i%2], Location: loc, RequestID: rid(20 + i), Role: c.RoleParticipant})
 		}()
 	}
 	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatal(i, err)
+		}
+	}
+	e.clk.Add(time.Second)
 	e.tick()
-	e.assertClosed(1, CloseMoved)
+	e.assertClosed(1, CloseEnded)
 	if e.room().CurrentEpoch != 2 || e.has(EpochKey(loc, 3)) {
 		t.Fatal(e.room())
 	}

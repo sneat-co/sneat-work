@@ -28,10 +28,10 @@ func TestRolloverAfterAFailedProviderRoom(t *testing.T) {
 	e.tick()
 	e.assertClosed(1, CloseProviderFailed)
 	// a closed provider_failed epoch also rolls over (here: already did)
-	if r := (&GateRecord{State: GateClosed, CloseReason: CloseProviderFailed}).rollsOver(c.Schedule{}); r != CloseProviderFailed {
+	if r := (&GateRecord{State: GateClosed, CloseReason: CloseProviderFailed}).rollsOver(c.Schedule{}, tStart); r != CloseProviderFailed {
 		t.Fatal(r)
 	}
-	if r := (&GateRecord{State: GateClosed, CloseReason: CloseEnded}).rollsOver(c.Schedule{}); r != "" {
+	if r := (&GateRecord{State: GateClosed, CloseReason: CloseEnded}).rollsOver(c.Schedule{}, tStart); r != "" {
 		t.Fatal(r)
 	}
 }

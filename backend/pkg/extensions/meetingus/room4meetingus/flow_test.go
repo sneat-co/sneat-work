@@ -137,7 +137,6 @@ func TestPausesBetweenTransactions(t *testing.T) {
 		"membership lost":    {func(e *env) { e.auth.Set(c.EntryDecision{Reason: c.ReasonNotFound}, nil) }, c.ReasonNotFound},
 		"misconduct":         {func(e *env) { e.auth.Set(c.EntryDecision{Reason: c.ReasonRevokedMisconduct}, nil) }, c.ReasonRevokedMisconduct},
 		"cancelled":          {schedMod(func(s *c.Schedule) { s.Cancelled = true }), c.ReasonCancelled},
-		"moved":              {schedMod(func(s *c.Schedule) { s.OccurrenceRevision = "rev2" }), c.ReasonMoved},
 		"deadline passed":    {func(e *env) { e.clk.Add(DefaultAdmissionTTL) }, c.ReasonAdmissionExpired},
 		"valid-until passed": {func(e *env) { e.clk.Add(c.MinDecisionHorizon + 2*time.Second) }, c.ReasonDecisionExpired},
 		"contact changed": {func(e *env) {

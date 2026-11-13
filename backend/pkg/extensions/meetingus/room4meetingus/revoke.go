@@ -35,14 +35,19 @@ func (s *Service) bound(loc Location) error {
 	return nil
 }
 
-// ScheduleChangedInTx implements c.RoomLifecycle: it queues the room's
-// current epoch for an immediate sweep through the caller's transaction.
-// Call it BEFORE any write in tx: it reads the room record. A room nobody
-// entered is nothing to poke (no write).
-func (s *Service) ScheduleChangedInTx(ctx context.Context, tx dal.ReadwriteTransaction, sub c.Subject) error {
-	loc := subjectLocation(sub)
+// ScheduleChangedInTx implements c.RoomLifecycle: for a cancellation, or a
+// move of a room that is not open, it queues the room's current epoch for an
+// immediate sweep through the caller's transaction; a move (a Revision other
+// than the open epoch's) of an open epoch is refused with *c.RoomOpenError
+// and writes nothing. Call it BEFORE any write in tx: it reads the room
+// record and the current gate. A room nobody entered is nothing to poke.
+func (s *Service) ScheduleChangedInTx(ctx context.Context, tx dal.ReadwriteTransaction, ch c.ScheduleChange) error {
+	loc := subjectLocation(ch.Subject)
 	if err := s.bound(loc); err != nil {
 		return err
+	}
+	if !ch.Cancelled && (ch.Revision == "" || len(ch.Revision) > 128) {
+		return ErrInvalidRequest
 	}
 	room := &RoomRecord{}
 	rec := record.NewRecordWithData(RoomKey(loc), room)
@@ -51,6 +56,14 @@ func (s *Service) ScheduleChangedInTx(ctx context.Context, tx dal.ReadwriteTrans
 	}
 	if !rec.Exists() || room.CurrentEpoch < 1 {
 		return nil
+	}
+	gate := &GateRecord{}
+	gateRec := record.NewRecordWithData(EpochKey(loc, room.CurrentEpoch), gate)
+	if err := tx.GetMulti(ctx, []record.Record{gateRec}); err != nil {
+		return err
+	}
+	if gateRec.Exists() && !ch.Cancelled && gate.liveAt(s.now()) && ch.Revision != gate.OccurrenceRevision {
+		return &c.RoomOpenError{ClosesAt: gate.ClosesAt}
 	}
 	return tx.Set(ctx, sweepRecord(loc, room.CurrentEpoch, s.now()))
 }

@@ -2,6 +2,8 @@ package contract4meetingus
 
 import (
 	"context"
+	"errors"
+	"time"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-go-core/coretypes"
@@ -41,17 +43,51 @@ func RevocationReason(r Reason) (Reason, bool) {
 	return "", false
 }
 
+// ScheduleChange is a move or a cancellation the product is about to commit
+// for one occurrence (ScheduleChangedInTx).
+type ScheduleChange struct {
+	Subject
+	// Revision is the occurrence revision after the change (a move); empty
+	// for a cancellation.
+	Revision string
+	// Cancelled: the occurrence is being cancelled.
+	Cancelled bool
+}
+
+// ErrRoomOpen: the occurrence's room is open (opened and not yet closed), so
+// a move would re-time a live call. A move never closes or re-times an open
+// room (ruling 2026-11-13, pending owner confirmation): the product refuses
+// the move in its own transaction (errors.Is(err, ErrRoomOpen); a
+// *RoomOpenError carries when the room closes), or commits it and calls
+// ScheduleChanged, after which the new revision applies once the open epoch
+// has closed normally. A cancellation is never refused.
+var ErrRoomOpen = errors.New("meetingus: the room is open")
+
+// RoomOpenError is ErrRoomOpen with the open epoch's closing deadline.
+type RoomOpenError struct {
+	ClosesAt time.Time
+}
+
+func (e *RoomOpenError) Error() string        { return ErrRoomOpen.Error() + " until " + e.ClosesAt.UTC().Format(time.RFC3339) }
+func (e *RoomOpenError) Is(target error) bool { return target == ErrRoomOpen }
+
 // RoomLifecycle is the room's port for the product's mutations (C3): the
 // product calls it inside the transaction that changes membership or the
 // schedule (the InTx forms, BEFORE any write in tx: they read first), or
 // after its commit (the plain forms, which also sweep the room at once).
 // Each is idempotent and safe to call for any meeting, entered or not.
 type RoomLifecycle interface {
-	// ScheduleChangedInTx queues the meeting's room for an immediate sweep:
-	// a cancelled occurrence closes it (cancelled), a moved one (a new
-	// occurrence revision) closes it (moved).
-	ScheduleChangedInTx(ctx context.Context, tx dal.ReadwriteTransaction, s Subject) error
-	// ScheduleChanged sweeps the meeting's room now, after the change committed.
+	// ScheduleChangedInTx is called in the transaction that moves or
+	// cancels the occurrence, BEFORE its writes. A cancellation queues the
+	// room for an immediate sweep (an open room closes, cancelled). A move
+	// (a new Revision) while the room is open returns a *RoomOpenError
+	// (ErrRoomOpen) and writes nothing: the product should refuse the move;
+	// before the room opens, or after it closed, it queues the room.
+	ScheduleChangedInTx(ctx context.Context, tx dal.ReadwriteTransaction, ch ScheduleChange) error
+	// ScheduleChanged sweeps the meeting's room now, after the change
+	// committed. A cancellation closes an open room (cancelled); a move of an
+	// open room is recorded as pending and applies only once the room has
+	// closed normally (ended or emptied): the live call is never cut.
 	ScheduleChanged(ctx context.Context, s Subject) error
 	// RevokeInTx records an admin misconduct removal (see Revocation) and
 	// queues the room for an immediate sweep (which bans and ejects the

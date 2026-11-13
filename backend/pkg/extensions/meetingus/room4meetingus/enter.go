@@ -551,7 +551,7 @@ func (e *entry) joinEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st *
 	var wait time.Duration
 	pe, known := gate.participant(e.req.UserID)
 	var lazy []record.Record // a lifecycle transition this entry found due (F11)
-	if roll := gate.rollsOver(v.sched); roll != "" {
+	if roll := gate.rollsOver(v.sched, now); roll != "" {
 		// the occurrence moved or the provider room failed: the old epoch
 		// closes and, outside the extension, this entry opens the next epoch
 		// under a new room name
@@ -563,6 +563,8 @@ func (e *entry) joinEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st *
 			r = c.ReasonEnded // nobody entered the new epoch: nobody reconnects to it
 		case epoch >= MaxEpochs:
 			r = c.ReasonProviderUnavailable // fail closed: a room never rolls over without bound
+			// review minor 5: the meeting cannot open again; an operator must look
+			logus.Errorf(ctx, "meetingus room: MaxEpochs (%d) reached, the meeting refuses entry: session=%s epoch=%d", MaxEpochs, e.loc.MeetingID, epoch)
 		default:
 			return e.createEpoch(ctx, tx, st, v, meetingRec, att, attRec, now, &rollover{room: room, closes: lazy})
 		}

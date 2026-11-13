@@ -186,7 +186,7 @@ func TestLifecycleFake(t *testing.T) {
 	rev := c.Revocation{Product: "commitius", SpaceID: "s1", MeetingID: "m1", UserID: "u1", Reason: c.ReasonRevokedMisconduct}
 	err := db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		f.ReadThrough(record.NewKeyWithID("members", "u1"))
-		if err := f.ScheduleChangedInTx(ctx, tx, sub); err != nil {
+		if err := f.ScheduleChangedInTx(ctx, tx, c.ScheduleChange{Subject: sub, Revision: "r2"}); err != nil {
 			return err
 		}
 		if err := f.RevokeInTx(ctx, tx, rev); err != nil {

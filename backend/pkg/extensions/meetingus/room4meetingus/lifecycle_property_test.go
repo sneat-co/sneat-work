@@ -8,6 +8,7 @@ import (
 	"time"
 
 	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
+	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/internal/dailyfake"
 	p "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/provider4meetingus"
 )
 
@@ -27,13 +28,14 @@ func TestLifecycleProperties(t *testing.T) {
 	}
 	// the runs are not vacuous: every kind of transition happened
 	if st.admitted < 100 || st.rollovers == 0 || st.ejected == 0 || st.closed[CloseEnded]+st.closed[CloseEmptied] == 0 ||
-		st.closed[CloseMoved] == 0 || st.closed[CloseCancelled] == 0 {
+		st.pendingMoves == 0 || st.closed[CloseCancelled] == 0 || st.faults == 0 {
 		t.Fatalf("%+v", st)
 	}
 }
 
 type propStats struct {
 	admitted, rollovers, ejected int
+	pendingMoves, faults         int
 	closed                       map[CloseReason]int
 }
 
@@ -86,8 +88,13 @@ func lifecycleRun(t *testing.T, seed uint64, st *propStats) {
 			_ = e.fake.Leave(sessions[i]) // already gone (ejected, deleted) is fine
 			sessions = append(sessions[:i], sessions[i+1:]...)
 		case k < 15:
-			if _, err := e.svc.Tick(e.ctx); err != nil {
+			r, err := e.svc.Tick(e.ctx)
+			if err != nil {
 				t.Fatal(err)
+			}
+			// review M1/M2: a Tick never leaves work due in the past unless it says More
+			if !r.More && !r.NextDueAt.IsZero() && !r.NextDueAt.After(e.clk.Now()) {
+				t.Fatalf("step %d: NextDueAt %v not after now %v: %+v", step, r.NextDueAt, e.clk.Now(), r)
 			}
 		case k < 17 && moves < 4:
 			moves++
@@ -99,12 +106,20 @@ func lifecycleRun(t *testing.T, seed uint64, st *propStats) {
 			}
 		case k == 17 && rng.IntN(4) == 0:
 			e.sched.Cancel()
+		case k == 17:
+			// a provider fault for the next few calls (presence, ban, delete)
+			st.faults++
+			e.fake.Inject("", "/rooms/", dailyfake.Fault{Status: 503}, dailyfake.Fault{Status: 503})
 		case k >= 18:
 			uid := users[rng.IntN(len(users))]
 			revoked[uid] = true
 			e.revoke(uid, c.ReasonRevokedMisconduct)
 		}
 		checkClosedEpochs(t, e, step)
+		checkEpochs(t, e, step)
+		if e.roomExists() && e.gate(e.currentEpoch()).PendingRevision != "" {
+			st.pendingMoves++
+		}
 		if !enters && e.tr.providerCalls() != 0 {
 			t.Fatalf("step %d: provider calls for a session nobody entered", step)
 		}
@@ -146,6 +161,26 @@ func lifecycleRun(t *testing.T, seed uint64, st *propStats) {
 		for ep := 1; ep <= e.currentEpoch(); ep++ {
 			if g := e.gate(ep); g.State != GateClosed {
 				t.Fatalf("epoch %d not closed: %s", ep, g.State)
+			}
+		}
+	}
+}
+
+// checkEpochs: at most one epoch is open (the current one), and an epoch
+// nobody was admitted to has no provider room.
+func checkEpochs(t *testing.T, e *env, step int) {
+	t.Helper()
+	if !e.roomExists() {
+		return
+	}
+	for ep := 1; ep <= e.currentEpoch(); ep++ {
+		g := e.gate(ep)
+		if g.State == GateOpen && ep != e.currentEpoch() {
+			t.Fatalf("step %d: epoch %d open besides the current %d", step, ep, e.currentEpoch())
+		}
+		if len(g.Participants) == 0 && len(g.OpenAdmissions) == 0 && g.Provider.State != ProviderNone && g.State == GateClosed {
+			if _, err := e.tr.Transport.GetRoom(e.ctx, g.RoomName); !errors.Is(err, p.ErrNotFound) {
+				t.Fatalf("step %d: epoch %d has a provider room but nobody was admitted", step, ep)
 			}
 		}
 	}
