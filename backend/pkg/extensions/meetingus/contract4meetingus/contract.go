@@ -233,6 +233,13 @@ type ScheduleSource interface {
 // member is a late joiner with LateTurnDuration. Anyone connected who is not
 // on the roster (for example a mentor) is an observer: never a turn, never
 // a vote, never the master seat unless listed below.
+//
+// PINNED (PR 79 B1, 2026-11-13): the plan MUST NOT change after StartsAt.
+// The room pins a snapshot on the epoch at every entry before StartsAt
+// (latest wins) and freezes it at StartsAt (the first entry or adjustment
+// at or after StartsAt pins it when none exists). After the pin the live
+// plan is only compared: a difference is the review reason plan_changed
+// and is otherwise ignored, so a product edit never rewrites the session.
 type AgendaPlan struct {
 	// MeetingID must equal the subject's meeting id.
 	MeetingID string
@@ -265,8 +272,10 @@ type AgendaPlan struct {
 	// seat; nil means every roster member. Only roster members may be listed.
 	MasterEligible []string
 	// Voters are who may request, approve or decline an early end and count
-	// as voters; nil means every roster member. A non-roster id (an
-	// observer) votes only when listed here (review MA-2).
+	// as voters; nil means every roster member. When set it MUST contain
+	// every roster member and may only ADD listed non-roster people (for
+	// example a mentor, review MA-2); otherwise the plan is
+	// schedule_unavailable (PR 79 m4).
 	Voters []string
 }
 

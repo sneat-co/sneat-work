@@ -399,6 +399,27 @@ agenda needs both. This package adds the following, all additive:
 - `Service.LimitUser`, `Service.Now`, `Service.Product`, `Service.HasAgenda`.
 - `ReadOnly(tx)`: the ports' read-only view.
 - `Location.Valid`, `ValidID`, `ValidRequestID`.
+- `GateRecord.AgendaPlan` (`PinnedPlan`, `PinPlan`, `PlanHash`) below.
+
+### The agenda plan is pinned on the epoch (PR 79 B1, 2026-11-13, pending founder confirmation)
+
+A product edit of the plan during a session (a turn length, a roster drop,
+a voter list) used to rewrite the past: final slots changed and
+`timelineVersion` went down. The plan is now pinned on the epoch's gate:
+
+- The entry transaction (tx1, both when it creates the epoch and when it
+  joins one) reads the product's plan before its writes and stores it as
+  `GateRecord.AgendaPlan`: the plan's exact JSON (UTC instants, so nil and
+  empty lists and every duration survive any store), its SHA-256 and the
+  pin instant. Before `StartsAt` every entry re-pins (latest wins). From
+  `StartsAt` an existing pin is frozen: the entry does not read the plan
+  again. With no pin at `StartsAt` (nobody entered before the start), the
+  first entry, or the first adjustment, at or after the start pins it.
+- A plan read error fails the entry (a failed transactional read is never
+  swallowed: Firestore would poison the commit anyway). A product without
+  an agenda (`ProductBinding.Agenda == nil`) pins nothing.
+- tx2, tx3 and every other gate writer read and write the whole record, so
+  the pin survives them.
 
 ## Later work (not in this package yet)
 

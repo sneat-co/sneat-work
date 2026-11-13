@@ -308,6 +308,10 @@ type GateRecord struct {
 	// leaves the set once a later confirmation (a leave, or two readbacks)
 	// shows those devices gone (ruling R3-m2). RecordingUnsafe.
 	LiveSuperseded []string `json:"liveSuperseded,omitempty" firestore:"liveSuperseded,omitempty"`
+	// AgendaPlan is the product's agenda plan pinned for this epoch (PR 79
+	// B1): written by every entry that commits before StartsAt (latest
+	// wins) and frozen from StartsAt; nil until a pin (see PinnedPlan).
+	AgendaPlan *PinnedPlan `json:"agendaPlan,omitempty" firestore:"agendaPlan,omitempty"`
 }
 
 // RecordingUnsafe reports a room where some person may now have more
