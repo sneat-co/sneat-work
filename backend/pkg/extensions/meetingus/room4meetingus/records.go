@@ -403,6 +403,13 @@ type SweepRecord struct {
 	Epoch     int       `json:"epoch" firestore:"epoch"`
 	DueAt     time.Time `json:"dueAt" firestore:"dueAt"`
 	Due       string    `json:"due" firestore:"due"`
+	// Attempts counts consecutive failed sweeps of the row (reset by a
+	// successful one); past MaxSweepAttempts the row is parked.
+	Attempts int `json:"attempts,omitempty" firestore:"attempts,omitempty"`
+	// LastError is the class of the last failure ("sweep_failed", "invalid", "unbound").
+	LastError string `json:"lastError,omitempty" firestore:"lastError,omitempty"`
+	// ParkedAt is set on a parked row (ext/meetingus/roomSweepsParked).
+	ParkedAt *time.Time `json:"parkedAt,omitempty" firestore:"parkedAt,omitempty"`
 }
 
 // RecordingUnsafe reports a room where some person may now have more

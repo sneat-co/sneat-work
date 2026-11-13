@@ -205,6 +205,22 @@ func (g *GateRecord) dueAt(now time.Time, cf *config) time.Time {
 	return due
 }
 
+// queueDue is when a swept epoch is due again: its dueAt, except that work
+// already past due right after a sweep (waiting on a throttled or failed
+// readback, a confirmation interval) is due a second (closing) or
+// ReadbackInterval (open) later, never "now" again: the queue's head always
+// advances (review M2).
+func (s *Service) queueDue(g *GateRecord, now time.Time) time.Time {
+	due := g.dueAt(now, &s.cf)
+	switch {
+	case due.IsZero(), due.After(now):
+		return due
+	case g.State == GateOpen:
+		return now.Add(s.cf.readback)
+	}
+	return now.Add(time.Second)
+}
+
 // cleanupBackoff is the wait after the n-th failed cleanup attempt: 5 s doubling, capped.
 func cleanupBackoff(n int) time.Duration {
 	d := 5 * time.Second
@@ -310,7 +326,7 @@ func (s *Service) sweepEpoch(ctx context.Context, loc Location, epoch int) (Swee
 			return out, err
 		}
 	}
-	out.State, out.CloseReason, out.NextDue = g.State, g.CloseReason, g.dueAt(s.now(), &s.cf)
+	out.State, out.CloseReason, out.NextDue = g.State, g.CloseReason, s.queueDue(g, s.now())
 	return out, nil
 }
 
@@ -358,7 +374,7 @@ func (s *Service) advance(ctx context.Context, b ProductBinding, loc Location, e
 		}
 		g := *gate
 		res = &g
-		due := gate.dueAt(now, &s.cf)
+		due := s.queueDue(gate, now)
 		switch {
 		case due.IsZero() && idxRec.Exists():
 			if err := tx.SetMulti(ctx, writes); err != nil {
@@ -366,7 +382,7 @@ func (s *Service) advance(ctx context.Context, b ProductBinding, loc Location, e
 			}
 			return tx.Delete(ctx, idxRec.Key())
 		case due.IsZero():
-		case !idxRec.Exists() || !idx.DueAt.Equal(due):
+		case !idxRec.Exists() || !idx.DueAt.Equal(due) || idx.Attempts != 0:
 			writes = append(writes, sweepRecord(loc, epoch, due))
 		}
 		return tx.SetMulti(ctx, writes)
@@ -551,61 +567,209 @@ type TickResult struct {
 	Ejected     int
 	Retired     int
 	Failures    int
+	// Deferred counts rows whose sweep failed and were re-dated with backoff.
+	Deferred int
+	// Parked counts rows dead-lettered by this Tick (invalid, unbound, or
+	// past MaxSweepAttempts); ParkedSweeps counts all of them.
+	Parked int
 	// NextDueAt is the earliest due time of the epochs still queued (zero:
 	// none); the host schedules its next Tick for it.
 	NextDueAt time.Time
-	// More: a full batch was due; call Tick again at once.
+	// More: rows are already due (a full batch, or the time budget ran
+	// out); call Tick again at once.
 	More bool
 }
 
-// Tick is the host's lifecycle entry point: it sweeps up to TickBatch epochs
-// whose lifecycle work is due at or before now (the host's clock), in order
-// of due time, and reports when the next one is due. No timers, no
-// goroutines: the host calls it (a cron or delayed task) at NextDueAt and at
-// least every SweepInterval while anything is queued. Idempotent and safe
-// to run concurrently with other Ticks and with entries.
-func (s *Service) Tick(ctx context.Context, now time.Time) (TickResult, error) {
+// Tick is the host's lifecycle entry point: it sweeps the epochs whose
+// lifecycle work is due by the room clock, in order of due time, up to
+// TickBatch sweeps (failed sweeps count apart, up to another TickBatch, so
+// failing rows cannot take a real room's place) and TickBudget, and reports when the next one is due. No
+// timers, no goroutines: the host calls it (a cron or delayed task) at
+// NextDueAt, at once while More, and at least every SweepInterval.
+//
+// A row that cannot be swept never blocks the queue: an invalid or unbound
+// row is parked at once; a failed sweep re-dates the row with backoff and,
+// after MaxSweepAttempts, parks it (ERROR log, ParkedSweeps). Every row a
+// Tick swept is due again no earlier than a second later, so NextDueAt
+// is never in the past when More is false. Idempotent and safe to run
+// concurrently with other Ticks and with entries.
+func (s *Service) Tick(ctx context.Context) (TickResult, error) {
 	db, err := facade.GetSneatDB(ctx)
 	if err != nil {
 		return TickResult{}, err
 	}
-	rows, err := querySweeps(ctx, db, dal.WhereField("due", dal.LessThen, dueKey(now, "~")), TickBatch)
-	if err != nil {
-		return TickResult{}, err
-	}
 	var res TickResult
-	for _, r := range rows {
-		loc := Location{Product: coretypes.ExtID(r.Product), SpaceID: coretypes.SpaceID(r.SpaceID), MeetingID: r.MeetingID}
-		if !loc.valid() || r.Epoch < 1 {
-			res.Failures++
-			continue
+	start := s.now()
+	seen := map[string]bool{}
+	budget := false
+	full := func() bool { return res.Swept-res.Deferred >= TickBatch || res.Swept >= 2*TickBatch }
+	for round := 0; round < tickRounds && !full() && !budget; round++ {
+		rows, err := querySweeps(ctx, db, dal.WhereField("due", dal.LessThen, dueKey(s.now(), "~")), TickBatch)
+		if err != nil {
+			return res, err
 		}
-		out, err := s.sweepEpoch(ctx, loc, r.Epoch)
-		res.Swept++
-		res.Transitions, res.Ejected, res.Retired = res.Transitions+out.Transitions, res.Ejected+out.Ejected, res.Retired+out.Retired
-		if out.State == GateClosed && out.Transitions > 0 {
-			res.Closed++
-		}
-		if err != nil || out.Failed {
-			res.Failures++
-			if err != nil {
-				logus.Errorf(ctx, "meetingus room: sweep failed: session=%s epoch=%d: %v", loc.MeetingID, r.Epoch, err)
+		fresh := 0
+		for _, r := range rows {
+			if seen[r.id] || full() {
+				continue
 			}
+			if s.now().Sub(start) >= TickBudget {
+				budget = true
+				break
+			}
+			seen[r.id] = true
+			fresh++
+			s.tickRow(ctx, r, &res)
+		}
+		if fresh == 0 || len(rows) < TickBatch {
+			break
 		}
 	}
-	res.More = len(rows) == TickBatch
 	next, err := querySweeps(ctx, db, nil, 1)
 	if err != nil {
 		return res, err
 	}
 	if len(next) == 1 {
 		res.NextDueAt = next[0].DueAt
+		res.More = !res.NextDueAt.After(s.now())
 	}
 	return res, nil
 }
 
+// tickRow sweeps one queue row, or parks or re-dates it.
+func (s *Service) tickRow(ctx context.Context, r sweepRow, res *TickResult) {
+	loc := Location{Product: coretypes.ExtID(r.Product), SpaceID: coretypes.SpaceID(r.SpaceID), MeetingID: r.MeetingID}
+	_, bound := s.cf.products[loc.Product]
+	switch {
+	case !loc.valid() || r.Epoch < 1:
+		res.Failures++
+		res.Parked += s.park(ctx, r, "invalid")
+		return
+	case !bound:
+		res.Failures++
+		res.Parked += s.park(ctx, r, "unbound")
+		return
+	}
+	out, err := s.sweepEpoch(ctx, loc, r.Epoch)
+	res.Swept++
+	res.Transitions, res.Ejected, res.Retired = res.Transitions+out.Transitions, res.Ejected+out.Ejected, res.Retired+out.Retired
+	if out.State == GateClosed && out.Transitions > 0 {
+		res.Closed++
+	}
+	switch {
+	case err != nil:
+		res.Failures++
+		logus.Errorf(ctx, "meetingus room: sweep failed: session=%s epoch=%d: %v", loc.MeetingID, r.Epoch, err)
+		parked, deferred := s.deferSweep(ctx, r)
+		res.Parked, res.Deferred = res.Parked+parked, res.Deferred+deferred
+	case out.Failed:
+		res.Failures++
+	}
+}
+
+// deferSweep re-dates a row whose sweep failed (backoff by its attempts), or
+// parks it after MaxSweepAttempts. A row someone else re-dated meanwhile is
+// left alone. It reports (parked, deferred) as 0/1.
+func (s *Service) deferSweep(ctx context.Context, r sweepRow) (parked, deferred int) {
+	err := s.rw(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		parked, deferred = 0, 0
+		row := &SweepRecord{}
+		rec := record.NewRecordWithData(record.NewKeyWithParentAndID(extKey(), sweepsCollection, r.id), row)
+		if err := tx.GetMulti(ctx, []record.Record{rec}); err != nil {
+			return err
+		}
+		if !rec.Exists() || row.Due != r.Due {
+			return nil
+		}
+		now := s.now()
+		row.Attempts++
+		row.LastError = "sweep_failed"
+		if row.Attempts >= MaxSweepAttempts {
+			parked = 1
+			return parkInTx(ctx, tx, rec.Key(), r.id, *row, now)
+		}
+		row.DueAt = now.Add(cleanupBackoff(row.Attempts))
+		row.Due = dueKey(row.DueAt, r.id)
+		deferred = 1
+		return tx.Set(ctx, rec)
+	})
+	if err != nil {
+		logus.Errorf(ctx, "meetingus room: failed sweep not re-dated: session=%s epoch=%d", r.MeetingID, r.Epoch)
+		return 0, 0
+	}
+	if parked == 1 {
+		logus.Errorf(ctx, "meetingus room: sweep row parked after %d failed sweeps: session=%s epoch=%d", MaxSweepAttempts, r.MeetingID, r.Epoch)
+	}
+	return parked, deferred
+}
+
+// park dead-letters a row Tick cannot sweep at all (invalid, or a product
+// this service has no binding for).
+func (s *Service) park(ctx context.Context, r sweepRow, why string) int {
+	err := s.rw(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		row := &SweepRecord{}
+		rec := record.NewRecordWithData(record.NewKeyWithParentAndID(extKey(), sweepsCollection, r.id), row)
+		if err := tx.GetMulti(ctx, []record.Record{rec}); err != nil {
+			return err
+		}
+		if !rec.Exists() {
+			return nil
+		}
+		row.LastError = why
+		return parkInTx(ctx, tx, rec.Key(), r.id, *row, s.now())
+	})
+	if err != nil {
+		logus.Errorf(ctx, "meetingus room: sweep row not parked (%s): %v", why, err)
+		return 0
+	}
+	logus.Errorf(ctx, "meetingus room: sweep row parked (%s): product=%s session=%s epoch=%d", why, r.Product, r.MeetingID, r.Epoch)
+	return 1
+}
+
+func parkInTx(ctx context.Context, tx dal.ReadwriteTransaction, key *record.Key, id string, row SweepRecord, now time.Time) error {
+	at := now
+	row.ParkedAt = &at
+	if err := tx.Delete(ctx, key); err != nil {
+		return err
+	}
+	return tx.Set(ctx, record.NewRecordWithData(ParkedSweepKey(id), &row))
+}
+
+// ParkedSweeps counts the dead-lettered queue rows (up to 1000), for the
+// host's monitoring: any is an operational problem (a product binding
+// removed with rooms still queued, or a gate that never commits).
+func (s *Service) ParkedSweeps(ctx context.Context) (int, error) {
+	db, err := facade.GetSneatDB(ctx)
+	if err != nil {
+		return 0, err
+	}
+	q := dal.From(dal.NewCollectionRef(parkedSweepsCollection, "", extKey())).NewQuery().Limit(1000).
+		SelectIntoRecord(func() record.Record { return record.NewRecordWithData(ParkedSweepKey(""), &SweepRecord{}) })
+	reader, err := db.ExecuteQueryToRecordsReader(ctx, q)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = reader.Close() }()
+	n := 0
+	for {
+		if _, err := reader.Next(); err != nil {
+			if errors.Is(err, dal.ErrNoMoreRecords) {
+				return n, nil
+			}
+			return n, err
+		}
+		n++
+	}
+}
+
+// sweepRow is a queue row with its document id.
+type sweepRow struct {
+	id string
+	SweepRecord
+}
+
 // querySweeps reads up to limit work-queue records in due order, optionally filtered.
-func querySweeps(ctx context.Context, rs dal.ReadSession, where dal.Condition, limit int) ([]SweepRecord, error) {
+func querySweeps(ctx context.Context, rs dal.ReadSession, where dal.Condition, limit int) ([]sweepRow, error) {
 	var qb dal.IQueryBuilder = dal.From(dal.NewCollectionRef(sweepsCollection, "", extKey())).NewQuery()
 	if where != nil {
 		qb = qb.Where(where)
@@ -617,7 +781,7 @@ func querySweeps(ctx context.Context, rs dal.ReadSession, where dal.Condition, l
 		return nil, err
 	}
 	defer func() { _ = reader.Close() }()
-	var out []SweepRecord
+	var out []sweepRow
 	for len(out) < limit {
 		r, err := reader.Next()
 		if errors.Is(err, dal.ErrNoMoreRecords) {
@@ -626,7 +790,8 @@ func querySweeps(ctx context.Context, rs dal.ReadSession, where dal.Condition, l
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, *r.Data().(*SweepRecord)) // SelectIntoRecord above makes every row one
+		id, _ := r.Key().ID.(string)
+		out = append(out, sweepRow{id: id, SweepRecord: *r.Data().(*SweepRecord)}) // SelectIntoRecord above makes every row one
 	}
 	return out, nil
 }

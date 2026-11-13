@@ -21,7 +21,7 @@ import (
 
 func (e *env) tick() TickResult {
 	e.t.Helper()
-	r, err := e.svc.Tick(e.ctx, e.clk.Now())
+	r, err := e.svc.Tick(e.ctx)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -565,7 +565,7 @@ func TestConcurrentTicksAndEntriesAtTheDeadline(t *testing.T) {
 			defer wg.Done()
 			switch i % 3 {
 			case 0:
-				_, _ = e.svc.Tick(e.ctx, e.clk.Now())
+				_, _ = e.svc.Tick(e.ctx)
 			case 1:
 				_, _ = e.svc.SweepRoom(e.ctx, loc)
 			default:
@@ -607,14 +607,21 @@ func TestTickBatchesAndDropsOrphans(t *testing.T) {
 	e.put(SweepKey(bad, 1), &SweepRecord{Product: "commitius", SpaceID: "bad-space", MeetingID: "m", Epoch: 1, DueAt: at, Due: dueKey(at, "0")})
 	unbound := Location{Product: "other", SpaceID: space, MeetingID: "m"}
 	e.put(SweepKey(unbound, 1), &SweepRecord{Product: "other", SpaceID: string(space), MeetingID: "m", Epoch: 1, DueAt: at, Due: dueKey(at, "1")})
-	if r = e.tick(); r.Failures != 2 || r.Swept != 1 {
+	// invalid and unbound rows are parked (dead-lettered) at once, never swept again
+	if r = e.tick(); r.Failures != 2 || r.Parked != 2 || r.Swept != 0 || r.More {
+		t.Fatalf("%+v", r)
+	}
+	if n, err := e.svc.ParkedSweeps(e.ctx); err != nil || n != 2 {
+		t.Fatal(n, err)
+	}
+	if r = e.tick(); r.Failures != 0 || r.Parked != 0 {
 		t.Fatalf("%+v", r)
 	}
 }
 
 func TestTickAndSweepErrors(t *testing.T) {
 	e := newEnv(t)
-	if _, err := e.svc.Tick(noDB(), e.clk.Now()); err == nil {
+	if _, err := e.svc.Tick(noDB()); err == nil {
 		t.Fatal("no database")
 	}
 	for _, nth := range []int{1, 2} {
@@ -625,13 +632,13 @@ func TestTickAndSweepErrors(t *testing.T) {
 			}
 			return nil
 		}
-		if _, err := e.svc.Tick(e.ctx, e.clk.Now()); err == nil {
+		if _, err := e.svc.Tick(e.ctx); err == nil {
 			t.Fatal("query error", nth)
 		}
 	}
 	e.db.queryErr = nil
 	e.db.nextErr = errors.New("next down")
-	if _, err := e.svc.Tick(e.ctx, e.clk.Now()); err == nil {
+	if _, err := e.svc.Tick(e.ctx); err == nil {
 		t.Fatal("reader error")
 	}
 	e.db.nextErr = nil
@@ -652,10 +659,16 @@ func TestTickAndSweepErrors(t *testing.T) {
 	e.mustAdmit("u1", 1)
 	e.clk.Set(tStart.Add(30 * time.Minute))
 	e.db.fault = failNth("read", "/roomSweeps/", 1)
-	if r := e.tick(); r.Failures != 1 || e.gate(1).State != GateOpen {
+	if r := e.tick(); r.Failures != 1 || r.Deferred != 1 || e.gate(1).State != GateOpen || !r.NextDueAt.After(e.clk.Now()) || r.More {
 		t.Fatalf("%+v", r)
 	}
 	e.db.fault = nil
+	if sr, _ := e.sweepQueued(1); sr.Attempts != 1 || !sr.DueAt.Equal(e.clk.Now().Add(5*time.Second)) || sr.LastError != "sweep_failed" {
+		t.Fatalf("%+v", sr)
+	}
+	e.clk.Add(5 * time.Second)
+	e.tick()
+	e.assertClosed(1, CloseEnded)
 	// later transactions of the sweep fail: each is an error, nothing half-done
 	for n := 1; n <= 2; n++ {
 		e2 := newEnv(t)
@@ -667,6 +680,7 @@ func TestTickAndSweepErrors(t *testing.T) {
 			t.Fatal(n, "expected an error")
 		}
 		e2.db.fault = nil
+		e2.clk.Add(time.Second) // a swept row is never due again at once
 		e2.tick()
 		e2.assertClosed(1, CloseEnded)
 	}
@@ -881,6 +895,7 @@ func TestLifecycleStorageFaults(t *testing.T) {
 	if g := e.gate(1); g.State != GateClosing {
 		t.Fatal(g.State)
 	}
+	e.clk.Add(time.Second)
 	e.tick()
 	e.assertClosed(1, CloseEnded)
 	// an epoch whose gate and queue record are both gone is nothing to sweep

@@ -86,7 +86,7 @@ func lifecycleRun(t *testing.T, seed uint64, st *propStats) {
 			_ = e.fake.Leave(sessions[i]) // already gone (ejected, deleted) is fine
 			sessions = append(sessions[:i], sessions[i+1:]...)
 		case k < 15:
-			if _, err := e.svc.Tick(e.ctx, e.clk.Now()); err != nil {
+			if _, err := e.svc.Tick(e.ctx); err != nil {
 				t.Fatal(err)
 			}
 		case k < 17 && moves < 4:
@@ -113,7 +113,7 @@ func lifecycleRun(t *testing.T, seed uint64, st *propStats) {
 	// is due leaves no provider room
 	e.clk.Set(tStart.Add(6 * time.Hour))
 	for i := 0; ; i++ {
-		r, err := e.svc.Tick(e.ctx, e.clk.Now())
+		r, err := e.svc.Tick(e.ctx)
 		if err != nil {
 			t.Fatal(err)
 		}

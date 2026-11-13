@@ -290,7 +290,7 @@ func TestConcurrentRollover(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			if i >= 4 {
-				_, _ = e.svc.Tick(e.ctx, e.clk.Now())
+				_, _ = e.svc.Tick(e.ctx)
 				return
 			}
 			results[i], _ = e.svc.Enter(e.ctx, EnterRequest{UserID: []string{"u1", "u2"}[i%2], Location: loc, RequestID: rid(20 + i), Role: c.RoleParticipant})

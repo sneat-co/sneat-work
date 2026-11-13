@@ -26,6 +26,8 @@ const (
 	revocationsCollection = "revocations"
 	// sweepsCollection is the lifecycle work queue (one record per epoch with work due).
 	sweepsCollection = "roomSweeps"
+	// parkedSweepsCollection holds queue rows Tick could not sweep (dead letters).
+	parkedSweepsCollection = "roomSweepsParked"
 )
 
 // RevocationKey is .../rooms/{id}/revocations/{userID}.
@@ -36,6 +38,11 @@ func RevocationKey(l Location, userID string) *record.Key {
 // SweepKey is ext/meetingus/roomSweeps/{digest(product, space, meeting, epoch)}.
 func SweepKey(l Location, epoch int) *record.Key {
 	return record.NewKeyWithParentAndID(extKey(), sweepsCollection, sweepID(l, epoch))
+}
+
+// ParkedSweepKey is ext/meetingus/roomSweepsParked/{id}: a dead-lettered queue row.
+func ParkedSweepKey(id string) *record.Key {
+	return record.NewKeyWithParentAndID(extKey(), parkedSweepsCollection, id)
 }
 
 func sweepID(l Location, epoch int) string {

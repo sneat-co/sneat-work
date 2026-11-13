@@ -44,6 +44,15 @@ const (
 	MaxEpochs = 8
 	// TickBatch is the most epochs one Tick sweeps.
 	TickBatch = 50
+	// TickBudget bounds one Tick's wall time (the room clock): no sweep
+	// starts after it; More reports what is left.
+	TickBudget = 20 * time.Second
+	// MaxSweepAttempts is how many consecutive failed sweeps a queue row
+	// gets (re-dated with backoff each time) before it is parked.
+	MaxSweepAttempts = 8
+	// tickRounds bounds the queries of one Tick (rows that failed are
+	// re-dated out of the due window, so later rounds reach real rooms).
+	tickRounds = 4
 	// openAdmissionsSlack: one person may hold maxDevices+2 open admissions.
 	openAdmissionsSlack = 2
 	maxScheduleSpan     = 23 * time.Hour
