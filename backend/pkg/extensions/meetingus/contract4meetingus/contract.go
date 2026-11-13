@@ -1,0 +1,189 @@
+// Package contract4meetingus holds the product-facing ports of the reusable
+// group video room and their DTOs. It contains no room logic: a product (for
+// example CommittedMe) implements EntryAuthority and ScheduleSource, and the
+// host binds them to room4meetingus.
+//
+// Both ports are READ-ONLY by contract and must perform every read through the
+// transaction they are given, so that the room's transaction conflict detection
+// fences the decision: a change to anything the product read between two room
+// transactions makes the later transaction re-run or fail. The room passes a
+// wrapper that exposes read methods only.
+package contract4meetingus
+
+import (
+	"context"
+	"time"
+
+	"github.com/dal-go/dalgo/dal"
+	"github.com/sneat-co/sneat-go-core/coretypes"
+)
+
+// ReadTx is the read-only transaction a port must do all its reads through.
+type ReadTx = dal.ReadTransaction
+
+// Role is the role requested for an entry. Only RoleParticipant ("on the
+// call") can be admitted at launch.
+type Role string
+
+const (
+	// RoleParticipant is the only admissible role.
+	RoleParticipant Role = "participant"
+	// RoleWatching is reserved and always refused in the MVP.
+	RoleWatching Role = "watching"
+)
+
+// ParticipantKind is the kind of person the authority admitted.
+type ParticipantKind string
+
+const (
+	KindMember ParticipantKind = "member"
+	KindMentor ParticipantKind = "mentor"
+)
+
+// SessionKind is the kind of scheduled session.
+type SessionKind string
+
+const (
+	SessionGroup    SessionKind = "group"
+	SessionOneToOne SessionKind = "one_to_one"
+)
+
+// Class classifies a refusal. A policy refusal is a definite answer about the
+// person ("not allowed"); a service refusal means the system could not decide
+// or could not complete the entry, which can never be read as absence.
+type Class string
+
+const (
+	ClassPolicy  Class = "policy"
+	ClassService Class = "service"
+)
+
+// Reason is why an entry was refused.
+type Reason string
+
+// Reasons a product's EntryAuthority may return (plan R3 (c) C1).
+const (
+	ReasonNotFound             Reason = "not_found"
+	ReasonNotBooked            Reason = "not_booked"
+	ReasonAcceptanceRequired   Reason = "acceptance_required"
+	ReasonAcceptancePending    Reason = "acceptance_pending"
+	ReasonNotAcceptedStarted   Reason = "not_accepted_started"
+	ReasonSuspendedForFunding  Reason = "suspended_for_funding"
+	ReasonOpensLater           Reason = "opens_later"
+	ReasonEnded                Reason = "ended"
+	ReasonMoved                Reason = "moved"
+	ReasonCancelled            Reason = "cancelled"
+	ReasonRevokedMisconduct    Reason = "revoked_misconduct"
+	ReasonAuthorityUnavailable Reason = "authority_unavailable"
+	ReasonSkipped              Reason = "skipped"
+)
+
+// Reasons only the room itself produces; a product returning one of them is a
+// malformed decision.
+const (
+	ReasonRoleRefused         Reason = "role_refused"
+	ReasonTooManyDevices      Reason = "too_many_devices"
+	ReasonScheduleUnavailable Reason = "schedule_unavailable"
+	ReasonProviderUnavailable Reason = "provider_unavailable"
+	ReasonStorageUnavailable  Reason = "storage_unavailable"
+	ReasonAdmissionExpired    Reason = "admission_expired"
+	ReasonDecisionExpired     Reason = "decision_expired"
+	ReasonTokenTooShort       Reason = "token_too_short"
+)
+
+var productReasons = map[Reason]Class{
+	ReasonNotFound: ClassPolicy, ReasonNotBooked: ClassPolicy, ReasonAcceptanceRequired: ClassPolicy,
+	ReasonAcceptancePending: ClassPolicy, ReasonNotAcceptedStarted: ClassPolicy, ReasonSuspendedForFunding: ClassPolicy,
+	ReasonOpensLater: ClassPolicy, ReasonEnded: ClassPolicy, ReasonMoved: ClassPolicy, ReasonCancelled: ClassPolicy,
+	ReasonRevokedMisconduct: ClassPolicy, ReasonSkipped: ClassPolicy,
+	ReasonAuthorityUnavailable: ClassService,
+}
+
+var roomReasons = map[Reason]Class{
+	ReasonRoleRefused: ClassPolicy, ReasonTooManyDevices: ClassPolicy,
+	ReasonScheduleUnavailable: ClassService, ReasonProviderUnavailable: ClassService, ReasonStorageUnavailable: ClassService,
+	ReasonAdmissionExpired: ClassService, ReasonDecisionExpired: ClassService, ReasonTokenTooShort: ClassService,
+}
+
+// Class returns the reason's classification, or "" for an unknown reason.
+func (r Reason) Class() Class {
+	if c, ok := productReasons[r]; ok {
+		return c
+	}
+	return roomReasons[r]
+}
+
+// FromProduct reports whether a product's EntryAuthority may return r.
+func (r Reason) FromProduct() bool {
+	_, ok := productReasons[r]
+	return ok
+}
+
+// EntryQuery asks whether UserID may enter MeetingID of Product in the role.
+// SpaceID is the space the CLIENT named; it is a lookup hint only and the
+// authority must decide from its own records (a decision for another space is
+// treated by the room as not_found). At is the room's clock.
+type EntryQuery struct {
+	UserID    string
+	Product   coretypes.ExtID
+	SpaceID   coretypes.SpaceID
+	MeetingID string
+	Role      Role
+	At        time.Time
+}
+
+// EntryDecision is the authority's answer for one operation.
+//
+// When Allowed, DecisionID, ValidUntil (after At), SpaceID, ContactID (the
+// person's Contactus contact id in that space), Kind and MaxDevices (devices
+// this person may connect at once, at least 1) are required. When not
+// Allowed, Reason is required and must be one of the product reasons.
+type EntryDecision struct {
+	Allowed    bool
+	Reason     Reason
+	DecisionID string
+	ValidUntil time.Time
+	SpaceID    coretypes.SpaceID
+	ContactID  string
+	Kind       ParticipantKind
+	MaxDevices int
+}
+
+// EntryAuthority is the product's current-authority port (plan C1). It must
+// be read-only and do all reads through tx. A returned error means the
+// authority is unavailable and grants nothing.
+type EntryAuthority interface {
+	AuthorizeEntry(ctx context.Context, tx ReadTx, q EntryQuery) (EntryDecision, error)
+}
+
+// Subject names one scheduled occurrence: the product's meeting id (for
+// CommittedMe the session id) in a space.
+type Subject struct {
+	Product   coretypes.ExtID
+	SpaceID   coretypes.SpaceID
+	MeetingID string
+}
+
+// Schedule is the product's current schedule of one occurrence (plan C2).
+// OccurrenceRevision changes on every move or cancellation. OpensAt is when
+// entry opens (CommittedMe: StartsAt minus five minutes). The room closes for
+// everyone at EndsAt plus ExtensionMinutes. RosterContactIDs are Contactus
+// contact ids in the occurrence's space.
+type Schedule struct {
+	MeetingID          string
+	OccurrenceRevision string
+	OpensAt            time.Time
+	StartsAt           time.Time
+	EndsAt             time.Time
+	ExtensionMinutes   int
+	Kind               SessionKind
+	SeriesID           string
+	RosterContactIDs   []string
+	Cancelled          bool
+}
+
+// ScheduleSource is the product's schedule port. Read-only, all reads through
+// tx. A returned error grants nothing.
+type ScheduleSource interface {
+	Schedule(ctx context.Context, tx ReadTx, s Subject) (Schedule, error)
+}
