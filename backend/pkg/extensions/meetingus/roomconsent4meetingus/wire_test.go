@@ -152,3 +152,26 @@ func TestWireNoRevisionGolden(t *testing.T) {
 		Recorded       AnswerResult `json:"recorded"`
 	}{fresh, callAsk, seriesAsk, answerBody(yesCall), yesCallRefused, answerBody(yesSeries), recorded})
 }
+
+// TestWireMembersGolden pins room_consent_members (follow-up A6): its
+// request body and its answers.
+func TestWireMembersGolden(t *testing.T) {
+	e, _ := membersEnv(t)
+	e.answered("u1", YesSeries)
+	e.answered("u3", NoSeries)
+	list := e.members("u2")
+	nm, err := e.cs.Members(e.ctx, MembersRequest{UserID: "u2", Location: loc, ETag: list.ETag})
+	if err != nil {
+		t.Fatal(err)
+	}
+	notFound := e.members("stranger1")
+	e.disc.Set(c.ConsentDisclosure{}, os.ErrNotExist)
+	unavailable := e.members("u2")
+	golden(t, "consent-members-wire.json", struct {
+		RequestBody        any         `json:"requestBody"`
+		Members            MembersView `json:"members"`
+		NotModified        MembersView `json:"notModified"`
+		NotFound           MembersView `json:"notFound"`
+		ConsentUnavailable MembersView `json:"consentUnavailable"`
+	}{map[string]any{"product": string(product), "spaceID": space, "meetingID": meetingID, "etag": list.ETag}, list, nm, notFound, unavailable})
+}

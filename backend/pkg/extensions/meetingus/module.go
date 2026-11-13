@@ -33,8 +33,9 @@ func Module() extension.Config {
 // room_agenda and room_agenda_adjust when there is a provider feed and some
 // product binding has an Agenda plan source, plus the consent endpoints
 // room_consent, room_consent_request and room_consent_answer when some
-// product binding has a Disclosure source. It is additive: hosts that call
-// Module are unaffected. The membership-end withdrawer and the recording
+// product binding has a Disclosure source, plus room_consent_members when
+// some product binding sets ConsentMemberStatusVisible. It is additive:
+// hosts that call Module are unaffected. The membership-end withdrawer and the recording
 // interlock's read side are roomconsent4meetingus.New(room) (WithdrawInTx,
 // Withdraw, MayRecordNow), for hosts to wire.
 func ModuleWithRoom(opts ...room4meetingus.Option) (extension.Config, error) {
@@ -67,6 +68,11 @@ func ModuleWithRoom(opts ...room4meetingus.Option) (extension.Config, error) {
 		routes = append(routes, extension.RegisterRoutes(func(handle extension.HTTPHandleFunc) {
 			api4meetingus.RegisterConsentRoutes(handle, cs)
 		}))
+		if svc.HasConsentMembers() { // a product that shows who agreed (follow-up A6)
+			routes = append(routes, extension.RegisterRoutes(func(handle extension.HTTPHandleFunc) {
+				api4meetingus.RegisterConsentMembersRoute(handle, cs)
+			}))
+		}
 	}
 	return extension.NewExtension(const4meetingus.ExtensionID, routes...), nil
 }

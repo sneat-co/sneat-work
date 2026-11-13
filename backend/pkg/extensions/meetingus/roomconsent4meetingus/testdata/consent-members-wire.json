@@ -1,0 +1,38 @@
+{
+ "requestBody": {
+  "etag": "49ff9136f9f690e76f1b1a347df0e1ca",
+  "meetingID": "sess1",
+  "product": "commitius",
+  "spaceID": "space1"
+ },
+ "members": {
+  "members": [
+   {
+    "contactId": "c-mentor1",
+    "status": "not_agreed"
+   },
+   {
+    "contactId": "c-u1",
+    "status": "agreed"
+   },
+   {
+    "contactId": "c-u2",
+    "status": "not_agreed"
+   },
+   {
+    "contactId": "c-u3",
+    "status": "not_agreed"
+   }
+  ],
+  "etag": "49ff9136f9f690e76f1b1a347df0e1ca"
+ },
+ "notModified": {
+  "notModified": true
+ },
+ "notFound": {
+  "reason": "not_found"
+ },
+ "consentUnavailable": {
+  "reason": "consent_unavailable"
+ }
+}

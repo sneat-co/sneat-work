@@ -289,3 +289,36 @@ func (f *Recording) RecordingRights(ctx context.Context, tx c.ReadTx, q c.Record
 	}
 	return decide(q)
 }
+
+// Roster is a fake SessionRosterSource.
+type Roster struct {
+	mu      sync.Mutex
+	members []c.SessionMember
+	err     error
+	calls   int
+}
+
+// NewRoster answers members to every call.
+func NewRoster(members ...c.SessionMember) *Roster { return &Roster{members: members} }
+
+// Set replaces the answer.
+func (f *Roster) Set(members []c.SessionMember, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.members, f.err = members, err
+}
+
+// Calls is the number of calls so far.
+func (f *Roster) Calls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+// SessionRoster implements contract4meetingus.SessionRosterSource.
+func (f *Roster) SessionRoster(context.Context, c.ReadTx, c.Subject) ([]c.SessionMember, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	return append([]c.SessionMember(nil), f.members...), f.err
+}

@@ -405,6 +405,12 @@ agenda needs both. This package adds the following, all additive:
   `invalid_request` (follow-up A4, 2026-11-13; fuzz-tested over every entry
   point that takes a Location).
 - `GateRecord.AgendaPlan` (`PinnedPlan`, `PinPlan`, `PlanHash`) below.
+- Consent seams (F24, `roomconsent4meetingus`): `ProductBinding.Disclosure`,
+  `ProductBinding.Recording`, `Service.HasConsent`, and the rate limits
+  `consent`, `consent_request`, `consent_answer`; follow-up A6 adds
+  `ProductBinding.ConsentMemberStatusVisible` with `ProductBinding.Roster`
+  (`New` refuses the flag without a disclosure source and a roster),
+  `Service.HasConsentMembers` and `consent_members` (12/min per user).
 
 ### The agenda plan is pinned on the epoch (PR 79 B1, 2026-11-13, pending founder confirmation)
 

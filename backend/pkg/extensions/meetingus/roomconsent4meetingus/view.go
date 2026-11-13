@@ -126,9 +126,8 @@ type RequestDTO struct {
 // View is one viewer's consent. A view with Reason not_found or
 // consent_unavailable carries nothing else.
 //
-// Design note (do not paint into a corner): a per-member "agreed / not
-// agreed" list for groups whose policy allows it would be a NEW field,
-// filled only under that policy; the fields here stay neutral per viewer.
+// The per-member "agreed / not agreed" list is a separate, policy-gated read
+// (Members, follow-up A6); the fields here stay neutral per viewer.
 type View struct {
 	Reason     string         `json:"reason,omitempty"`
 	Disclosure *DisclosureDTO `json:"disclosure"`

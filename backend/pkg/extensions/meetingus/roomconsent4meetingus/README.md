@@ -15,7 +15,9 @@ The endpoints are in `api4meetingus`:
 
 - `room_consent` reads the view;
 - `room_consent_request` opens a request;
-- `room_consent_answer` records an answer.
+- `room_consent_answer` records an answer;
+- `room_consent_members` lists who agreed, only under the product's policy
+  (decision 16).
 
 `meetingus.ModuleWithRoom` mounts them when at least one product binding has
 a `Disclosure` source. They do not need a provider feed.
@@ -325,20 +327,57 @@ confirmation.
     withdrawals from anyone with a stream, or withdraw on rejoin. The host
     must call `Withdraw`/`WithdrawInTx` when membership ends.
 14. **Rate limits** (per user, per minute): `consent` 60,
-    `consent_request` 6, `consent_answer` 30 (yes only)
+    `consent_request` 6, `consent_answer` 30 (yes only), `consent_members`
+    12
     (`room4meetingus.DefaultRateLimits`). Refusals and withdrawals are never
     limited (decision 7).
 15. **Logs.** A reduction that cannot be stored is logged by a digest of its
     command id, never with the person or the choice (PR 81 m3). An invalid
     disclosure is logged at most once per `LogInterval` = 1 min per room
     (per process), with the count held back.
-16. **Per-member status, later (design note).** The product owner is likely
-    to want a per-member "agreed / not agreed" list visible to group
-    members, and a door check "no consent, cannot enter" for groups that
-    require recording. The view stays neutral per viewer (decision 10);
-    such a list would be a separate, policy-gated field (for example
-    `members`), filled only under that policy, without changing any field
-    here. Not built.
+16. **Per-member status (follow-up A6, product-owner decision 2026-11-13).**
+    Verbatim: "We don't need to show on screen who consented and who not
+    but it can be on member profile or behind tooltip on consent/recording
+    status." / "Should not be in face but should be available". It is a
+    separate read, `room_consent_members` (below); the per-viewer view
+    (`room_consent`) is unchanged, and decision 10 still holds for it
+    (tested: its bytes are the same with the policy on and off).
+    - **Policy.** `ProductBinding.ConsentMemberStatusVisible` (default
+      false) with `ProductBinding.Roster` (`contract4meetingus.SessionRosterSource`:
+      the session's expected members and its mentor, each with contact id,
+      user id and kind; required with the flag, `room4meetingus.New` refuses
+      the binding otherwise). The endpoint is mounted only when some binding
+      sets the flag; for every other product it answers `not_found`.
+    - **Who may read it.** A person the entry authority admits to the
+      session **and** who is on that roster with the same contact id and
+      kind (members and the mentor); everyone else gets the same
+      `not_found`.
+    - **What it says.** For every roster person, in contact-id order,
+      `agreed` exactly when `MayRecordNow` would count them for this call
+      (a series or call yes under a current disclosure, no held reduction
+      that blocks the meeting, a stream that is not closed, a meeting that
+      is not cancelled), else `not_agreed`. Two states only: refused,
+      unanswered, withdrawn, stale and held are indistinguishable (tested:
+      byte-identical lists and etags). No counts, no reasons, no times.
+    - **Bounds.** It reads, per person, three small documents (the stream
+      head, the call summary and the hold: the hold is needed for "not
+      held"), never an event; the roster is capped at `MaxListedMembers` =
+      64. A roster that is too long or invalid (bad or duplicate ids, a kind
+      other than member or mentor), or no valid disclosure, is
+      `consent_unavailable`; a roster, schedule or authority failure is 503
+      `service_unavailable`. Rate limit `consent_members` 12/min per user. An
+      `etag` and `notModified` as for the view. It never writes.
+    - Rulings pending confirmation: the three reads per person (the brief
+      said two; fail closed needs the hold), the cap of 64, the rate limit,
+      and that a cancelled meeting lists everyone as `not_agreed`.
+
+    **Planned, not built (attorney-gated).** Product decisions 2026-11-13,
+    all pending legal review: a group may require recording as a join
+    condition; a person without consent is not admitted to the call; at the
+    door the person chooses "this session", "permanently" or "refuse"; a
+    withdrawal applies from the next session not yet committed that is
+    more than 24 h away. None of this is implemented; the room's entry does
+    not consult consent.
 
 ## Wire (UI ↔ server)
 
@@ -385,6 +424,11 @@ differs is `state_changed`).
   basedOnSeq, disclosure{wordingId, locale, version, hash, kind},
   occurrence{id, revision, start}}`. Answers with `{outcome: recorded|replayed|refused,
   reason?, recordedAs?, mismatch?, view}`.
+- `room_consent_members`: `{product, spaceID, meetingID, etag?}`. Answers
+  with `{members: [{contactId, status: agreed|not_agreed}], etag}` (the
+  `ETag` header is set), `{"notModified":true}`, or
+  `{"reason":"not_found"|"consent_unavailable"}`. Golden
+  `testdata/consent-members-wire.json`.
 - Errors:
   - 400 `invalid_request`;
   - 429 `rate_limited`, with `Retry-After` (never for a refusal or

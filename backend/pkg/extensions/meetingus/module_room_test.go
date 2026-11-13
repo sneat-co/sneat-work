@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"sort"
 	"testing"
 	"time"
@@ -167,6 +168,14 @@ func TestModuleWithRoomAndConsent(t *testing.T) {
 		Schedule: roomtest.NewSchedule(c.Schedule{}), Meetings: factory{}, Disclosure: roomtest.NewDisclosure(c.ConsentDisclosure{}),
 		Agenda: roomtest.NewAgendaPlan(c.AgendaPlan{})})
 	if m, err = ModuleWithRoom(opts...); err != nil || len(paths(m)) != 10 {
+		t.Fatal(paths(m), err)
+	}
+	// with the per-member status policy: room_consent_members too (A6)
+	opts = roomOpts()
+	opts[len(opts)-1] = room4meetingus.WithProduct(room4meetingus.ProductBinding{Product: "commitius", Authority: roomtest.NewAuthority(c.EntryDecision{}),
+		Schedule: roomtest.NewSchedule(c.Schedule{}), Meetings: factory{}, Disclosure: roomtest.NewDisclosure(c.ConsentDisclosure{}),
+		Roster: roomtest.NewRoster(), ConsentMemberStatusVisible: true})
+	if m, err = ModuleWithRoom(opts...); err != nil || len(paths(m)) != 8 || !slices.Contains(paths(m), "POST "+api4meetingus.RoomConsentMembersPath) {
 		t.Fatal(paths(m), err)
 	}
 }
