@@ -178,7 +178,8 @@ type Stored struct {
 // after its own writes (ErrReadAfterWrite) and dalgo (Firestore) refuses
 // one after the caller's.
 type ReadWriter struct {
-	tx      dal.ReadwriteTransaction
+	r       dal.ReadTransaction
+	tx      dal.ReadwriteTransaction // nil: read only
 	reads   map[consent.StreamKey]int
 	written map[consent.StreamKey]bool
 }
@@ -188,7 +189,13 @@ var _ consent.ReadWriter = (*ReadWriter)(nil)
 // On is the ReadWriter over the caller's transaction (plan r4 b-2: a
 // withdrawal and the caller's own writes commit together).
 func On(tx dal.ReadwriteTransaction) *ReadWriter {
-	return &ReadWriter{tx: tx, reads: map[consent.StreamKey]int{}, written: map[consent.StreamKey]bool{}}
+	return &ReadWriter{r: tx, tx: tx, reads: map[consent.StreamKey]int{}, written: map[consent.StreamKey]bool{}}
+}
+
+// OnRead is a read-only ReadWriter over tx (the recording interlock's and
+// the room's read side): Append is ErrInvalidAppend.
+func OnRead(tx dal.ReadTransaction) *ReadWriter {
+	return &ReadWriter{r: tx, reads: map[consent.StreamKey]int{}, written: map[consent.StreamKey]bool{}}
 }
 
 func (rw *ReadWriter) head(ctx context.Context, k consent.StreamKey) (int, error) {
@@ -200,7 +207,7 @@ func (rw *ReadWriter) head(ctx context.Context, k consent.StreamKey) (int, error
 	}
 	var h HeadRecord
 	rec := record.NewRecordWithData(HeadKey(k), &h)
-	if err := rw.tx.GetMulti(ctx, []record.Record{rec}); err != nil { // GetMulti: a missing head is no error
+	if err := rw.r.GetMulti(ctx, []record.Record{rec}); err != nil { // GetMulti: a missing head is no error
 		return 0, err
 	}
 	if rec.Exists() && (h.Product != k.Product || h.Series != k.Series || h.UserID != string(k.User) || h.Seq < 0 || h.Seq > HardMaxEvents) {
@@ -242,7 +249,7 @@ func (rw *ReadWriter) LoadStored(ctx context.Context, k consent.StreamKey) ([]St
 	for i := range recs {
 		recs[i] = record.NewRecordWithData(EventKey(k, i+1), &data[i])
 	}
-	if err := rw.tx.GetMulti(ctx, recs); err != nil {
+	if err := rw.r.GetMulti(ctx, recs); err != nil {
 		return nil, err
 	}
 	out := make([]Stored, n)
@@ -264,7 +271,7 @@ func (rw *ReadWriter) Append(ctx context.Context, k consent.StreamKey, expectedS
 // than events: the rest have none) and the head's update instant (zero:
 // the last event's At).
 func (rw *ReadWriter) AppendStored(ctx context.Context, k consent.StreamKey, expectedSeq int, events []consent.Event, annexes []Annex, at time.Time) error {
-	if rw.written[k] || len(events) == 0 || expectedSeq < 0 || len(annexes) > len(events) {
+	if rw.tx == nil || rw.written[k] || len(events) == 0 || expectedSeq < 0 || len(annexes) > len(events) {
 		return consent.ErrInvalidAppend
 	}
 	h, read := rw.reads[k]

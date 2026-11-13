@@ -1,0 +1,234 @@
+{
+ "fresh": {
+  "disclosure": {
+   "wordingId": "cm-recording-consent-v1-draft",
+   "locale": "en",
+   "version": 1,
+   "hash": "8b4c06a71b7b3a4bf6eba172ca63126050bf869073a047812b47adabbafa1c71",
+   "kind": "group",
+   "facts": {
+    "approver": "mentor",
+    "company": "Petamatic Limited",
+    "groupName": "Morning group",
+    "missedMembersCanWatch": true,
+    "moderators": "CommittedMe moderators",
+    "oneToOne": false,
+    "privacyEmail": "privacy@example.com"
+   }
+  },
+  "locales": [
+   "en",
+   "de",
+   "ru"
+  ],
+  "request": null,
+  "mine": "none",
+  "basedOnSeq": 0,
+  "recording": "off",
+  "canRequest": true,
+  "canControlRecording": true,
+  "etag": "6362c480ce47791f02552ec908b8f8bf"
+ },
+ "open": {
+  "disclosure": {
+   "wordingId": "cm-recording-consent-v1-draft",
+   "locale": "en",
+   "version": 1,
+   "hash": "8b4c06a71b7b3a4bf6eba172ca63126050bf869073a047812b47adabbafa1c71",
+   "kind": "group",
+   "facts": {
+    "approver": "mentor",
+    "company": "Petamatic Limited",
+    "groupName": "Morning group",
+    "missedMembersCanWatch": true,
+    "moderators": "CommittedMe moderators",
+    "oneToOne": false,
+    "privacyEmail": "privacy@example.com"
+   }
+  },
+  "locales": [
+   "en",
+   "de",
+   "ru"
+  ],
+  "request": {
+   "requestId": "d8ee1041613510e578e9747194731be2",
+   "scope": "series",
+   "askedBy": "c-u1",
+   "occurrenceId": "sess1",
+   "occurrenceStart": "2027-01-15T09:00:00.000Z",
+   "disclosure": {
+    "wordingId": "cm-recording-consent-v1-draft",
+    "locale": "en",
+    "version": 1,
+    "hash": "8b4c06a71b7b3a4bf6eba172ca63126050bf869073a047812b47adabbafa1c71",
+    "kind": "group",
+    "facts": {
+     "approver": "mentor",
+     "company": "Petamatic Limited",
+     "groupName": "Morning group",
+     "missedMembersCanWatch": true,
+     "moderators": "CommittedMe moderators",
+     "oneToOne": false,
+     "privacyEmail": "privacy@example.com"
+    }
+   }
+  },
+  "mine": "answer_needed",
+  "basedOnSeq": 0,
+  "recording": "waiting",
+  "canRequest": true,
+  "canControlRecording": true,
+  "etag": "d90667faae463d1b63450524074223c7"
+ },
+ "notModified": {
+  "notModified": true
+ },
+ "wordingUnsupported": {
+  "reason": "wording_unsupported",
+  "disclosure": null,
+  "locales": [
+   "en",
+   "de",
+   "ru"
+  ],
+  "request": {
+   "requestId": "d8ee1041613510e578e9747194731be2",
+   "scope": "series",
+   "askedBy": "c-u1",
+   "occurrenceId": "sess1",
+   "occurrenceStart": "2027-01-15T09:00:00.000Z",
+   "disclosure": null
+  },
+  "mine": "answer_needed",
+  "basedOnSeq": 0,
+  "recording": "waiting",
+  "canRequest": true,
+  "canControlRecording": true,
+  "etag": "7a4943c1a34cc5f69ee34a0b299c7a91"
+ },
+ "notFound": {
+  "reason": "not_found"
+ },
+ "consentUnavailable": {
+  "reason": "consent_unavailable"
+ },
+ "requestBody": {
+  "meetingID": "sess1",
+  "product": "commitius",
+  "requestID": "ask-request-000001",
+  "scope": "series",
+  "spaceID": "space1"
+ },
+ "requested": {
+  "outcome": "requested",
+  "view": {
+   "disclosure": {
+    "wordingId": "cm-recording-consent-v1-draft",
+    "locale": "en",
+    "version": 1,
+    "hash": "8b4c06a71b7b3a4bf6eba172ca63126050bf869073a047812b47adabbafa1c71",
+    "kind": "group",
+    "facts": {
+     "approver": "mentor",
+     "company": "Petamatic Limited",
+     "groupName": "Morning group",
+     "missedMembersCanWatch": true,
+     "moderators": "CommittedMe moderators",
+     "oneToOne": false,
+     "privacyEmail": "privacy@example.com"
+    }
+   },
+   "locales": [
+    "en",
+    "de",
+    "ru"
+   ],
+   "request": {
+    "requestId": "d8ee1041613510e578e9747194731be2",
+    "scope": "series",
+    "askedBy": "c-u1",
+    "occurrenceId": "sess1",
+    "occurrenceStart": "2027-01-15T09:00:00.000Z",
+    "disclosure": {
+     "wordingId": "cm-recording-consent-v1-draft",
+     "locale": "en",
+     "version": 1,
+     "hash": "8b4c06a71b7b3a4bf6eba172ca63126050bf869073a047812b47adabbafa1c71",
+     "kind": "group",
+     "facts": {
+      "approver": "mentor",
+      "company": "Petamatic Limited",
+      "groupName": "Morning group",
+      "missedMembersCanWatch": true,
+      "moderators": "CommittedMe moderators",
+      "oneToOne": false,
+      "privacyEmail": "privacy@example.com"
+     }
+    }
+   },
+   "mine": "answer_needed",
+   "basedOnSeq": 0,
+   "recording": "waiting",
+   "canRequest": true,
+   "canControlRecording": true,
+   "etag": "d90667faae463d1b63450524074223c7"
+  }
+ },
+ "requestRefused": {
+  "outcome": "refused",
+  "reason": "request_open",
+  "view": {
+   "disclosure": {
+    "wordingId": "cm-recording-consent-v1-draft",
+    "locale": "en",
+    "version": 1,
+    "hash": "8b4c06a71b7b3a4bf6eba172ca63126050bf869073a047812b47adabbafa1c71",
+    "kind": "group",
+    "facts": {
+     "approver": "mentor",
+     "company": "Petamatic Limited",
+     "groupName": "Morning group",
+     "missedMembersCanWatch": true,
+     "moderators": "CommittedMe moderators",
+     "oneToOne": false,
+     "privacyEmail": "privacy@example.com"
+    }
+   },
+   "locales": [
+    "en",
+    "de",
+    "ru"
+   ],
+   "request": {
+    "requestId": "d8ee1041613510e578e9747194731be2",
+    "scope": "series",
+    "askedBy": "c-u1",
+    "occurrenceId": "sess1",
+    "occurrenceStart": "2027-01-15T09:00:00.000Z",
+    "disclosure": {
+     "wordingId": "cm-recording-consent-v1-draft",
+     "locale": "en",
+     "version": 1,
+     "hash": "8b4c06a71b7b3a4bf6eba172ca63126050bf869073a047812b47adabbafa1c71",
+     "kind": "group",
+     "facts": {
+      "approver": "mentor",
+      "company": "Petamatic Limited",
+      "groupName": "Morning group",
+      "missedMembersCanWatch": true,
+      "moderators": "CommittedMe moderators",
+      "oneToOne": false,
+      "privacyEmail": "privacy@example.com"
+     }
+    }
+   },
+   "mine": "answer_needed",
+   "basedOnSeq": 0,
+   "recording": "waiting",
+   "canRequest": true,
+   "canControlRecording": true,
+   "etag": "d90667faae463d1b63450524074223c7"
+  }
+ }
+}

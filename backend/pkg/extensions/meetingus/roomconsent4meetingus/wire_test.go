@@ -1,0 +1,93 @@
+package roomconsent4meetingus
+
+import (
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+
+	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
+)
+
+// golden compares v's JSON with testdata/name (UPDATE_GOLDEN=1 rewrites it).
+// The UI mirrors these files; api4meetingus decodes their request bodies.
+func golden(t *testing.T, name string, v any) {
+	t.Helper()
+	got, err := json.MarshalIndent(v, "", " ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = append(got, '\n')
+	path := "testdata/" + name
+	if os.Getenv("UPDATE_GOLDEN") == "1" {
+		if err := os.WriteFile(path, got, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(want) {
+		t.Fatalf("%s changed (regenerate with UPDATE_GOLDEN=1 after a deliberate wire change):\n%s", name, got)
+	}
+}
+
+// answerBody is the room_consent_answer HTTP body of req (api4meetingus's
+// RoomConsentAnswerRequest).
+func answerBody(req AnswerRequest) map[string]any {
+	return map[string]any{"product": string(req.Product), "spaceID": string(req.SpaceID), "meetingID": req.MeetingID,
+		"requestId": req.RequestID, "choice": string(req.Choice), "basedOnSeq": req.BasedOnSeq,
+		"disclosure": map[string]any{"wordingId": req.WordingID, "locale": req.Locale, "version": req.Version, "hash": req.Hash, "kind": req.Kind}}
+}
+
+// TestWireGoldens pins the room_consent, room_consent_request and
+// room_consent_answer bodies.
+func TestWireGoldens(t *testing.T) {
+	e := newEnv(t)
+	e.inRoom(gateWith("u1", "u2", "u3"))
+	fresh := e.view("u2")
+	asked := e.ask("u1", ScopeSeries)
+	refusedAsk := e.ask("u2", ScopeSeries)
+	open := e.view("u2")
+	nm, err := e.cs.Consent(e.ctx, Request{UserID: "u2", Location: loc, ETag: open.ETag})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unsupported := e.view("u2", "fr")
+	notFound := e.view("stranger1")
+	yes := e.answerReq("u2", YesSeries)
+	recorded := e.answer(yes)
+	replayed := e.answer(yes)
+	stale := e.answerReq("u3", YesSeries)
+	stale.Hash = strings.Repeat("0", 64)
+	refused := e.answer(stale)
+	no := e.answerReq("u3", NoCall)
+	no.Version = 0
+	mismatch := e.answer(no)
+	e.disc.Set(c.ConsentDisclosure{}, os.ErrNotExist)
+	unavailable := e.view("u2")
+
+	golden(t, "consent-view-wire.json", struct {
+		Fresh              View `json:"fresh"`
+		Open               View `json:"open"`
+		NotModified        View `json:"notModified"`
+		WordingUnsupported View `json:"wordingUnsupported"`
+		NotFound           View `json:"notFound"`
+		ConsentUnavailable View `json:"consentUnavailable"`
+		RequestBody        any  `json:"requestBody"`
+		Requested          any  `json:"requested"`
+		RequestRefused     any  `json:"requestRefused"`
+	}{fresh, open, nm, unsupported, notFound, unavailable,
+		map[string]any{"product": string(product), "spaceID": space, "meetingID": meetingID, "requestID": "ask-request-000001", "scope": "series"},
+		asked, refusedAsk})
+	golden(t, "consent-answer-wire.json", struct {
+		YesBody      any          `json:"yesBody"`
+		Recorded     AnswerResult `json:"recorded"`
+		Replayed     AnswerResult `json:"replayed"`
+		StaleBody    any          `json:"staleBody"`
+		Refused      AnswerResult `json:"refused"`
+		NoBody       any          `json:"noBody"`
+		NoMismatched AnswerResult `json:"noMismatched"`
+	}{answerBody(yes), recorded, replayed, answerBody(stale), refused, answerBody(no), mismatch})
+}

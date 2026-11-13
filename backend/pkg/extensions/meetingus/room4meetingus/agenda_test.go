@@ -43,6 +43,15 @@ func TestAgendaSeams(t *testing.T) {
 		WithProduct(withAgenda), WithIntentRecovery(e.rec)); !ag.HasAgenda() {
 		t.Fatal("HasAgenda")
 	}
+	if e.svc.HasConsent() {
+		t.Fatal("consent without a disclosure source")
+	}
+	withConsent := e.svc.cf.products[product]
+	withConsent.Disclosure = roomtest.NewDisclosure(c.ConsentDisclosure{})
+	if cs, _ := New(WithClock(e.clk.Now), WithTransport("acct1", "test", e.tr), WithAliasKey(e.svc.cf.aliasKey),
+		WithProduct(withConsent), WithIntentRecovery(e.rec)); !cs.HasConsent() {
+		t.Fatal("HasConsent")
+	}
 	var rl *RateLimitedError
 	if err := lim.LimitUser(e.ctx, OpAgendaAdjust, "u1"); !errors.As(err, &rl) || rl.RetryAfter <= 0 {
 		t.Fatal("adjust budget not enforced", err)

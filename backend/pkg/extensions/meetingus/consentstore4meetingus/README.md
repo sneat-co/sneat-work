@@ -30,7 +30,9 @@ The stream then cannot be loaded, so its person never counts as consenting
   attempt of its own (`dal.TxWithAttempts(1)`, the contract's "it does not
   retry"). Contention (`ABORTED`) and a transient `UNAVAILABLE` are
   `ErrSequenceConflict`, so `Submit` retries a blocking command; after an
-  ambiguous commit the retry replays.
+  ambiguous commit the retry replays. `OnRead(tx)` reads through a read-only
+  transaction (a view, the recording interlock); its Append is
+  `ErrInvalidAppend`.
 - Instants are stored UTC at microsecond precision.
 - Bounds: a stream holds at most `MaxEvents` = 1000 events of which any is
   not blocking; a refusal or withdrawal may take it to `HardMaxEvents` = 2000.

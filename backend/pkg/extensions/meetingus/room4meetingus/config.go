@@ -74,6 +74,13 @@ type ProductBinding struct {
 	// Agenda is the product's agenda plan (F16b). Optional: without it the
 	// room serves no agenda for the product (roomagenda4meetingus).
 	Agenda c.AgendaPlanSource
+	// Disclosure is the product's recording-consent disclosure (F24).
+	// Optional: without it the room serves no consent for the product
+	// (roomconsent4meetingus) and nothing of it can ever be recorded.
+	Disclosure c.DisclosureSource
+	// Recording is who may ask for and control recording (F24). Optional:
+	// without it nobody may (fail closed).
+	Recording c.RecordingPolicy
 }
 
 // IntentFailure describes an entry whose intent could not be written.

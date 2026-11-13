@@ -84,7 +84,7 @@ func TestAnnexRoundTripAndHead(t *testing.T) {
 	var h HeadRecord
 	var stored []Stored
 	err = run(t, db, func(ctx context.Context, rw *ReadWriter) error {
-		if err := rw.tx.GetMulti(ctx, []record.Record{record.NewRecordWithData(HeadKey(key), &h)}); err != nil {
+		if err := rw.r.GetMulti(ctx, []record.Record{record.NewRecordWithData(HeadKey(key), &h)}); err != nil {
 			return err
 		}
 		var err error
@@ -106,7 +106,7 @@ func TestAnnexRoundTripAndHead(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = run(t, db, func(ctx context.Context, rw *ReadWriter) error {
-		return rw.tx.GetMulti(ctx, []record.Record{record.NewRecordWithData(HeadKey(k2), &h)})
+		return rw.r.GetMulti(ctx, []record.Record{record.NewRecordWithData(HeadKey(k2), &h)})
 	})
 	if !h.UpdatedAt.Equal(e.At) {
 		t.Fatal(h)
@@ -343,5 +343,25 @@ func TestRunTxErrors(t *testing.T) {
 	}
 	if !New(WithConflict(dalgo2memory.IsTransactionConflict)).conflict(dalgo2memory.ErrTransactionConflict) {
 		t.Fatal("classifier not added")
+	}
+}
+
+func TestOnRead(t *testing.T) {
+	db := newDB()
+	if err := run(t, db, func(ctx context.Context, rw *ReadWriter) error {
+		return rw.Append(ctx, key, 0, []consent.Event{ev(1, consent.EventWithdrawn, "")})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	err := db.RunReadonlyTransaction(withDB(db), func(ctx context.Context, tx dal.ReadTransaction) error {
+		rw := OnRead(tx)
+		evs, err := rw.Load(ctx, key)
+		if err != nil || len(evs) != 1 {
+			t.Fatal(evs, err)
+		}
+		return rw.Append(ctx, key, 1, []consent.Event{ev(2, consent.EventWithdrawn, "")})
+	})
+	if !errors.Is(err, consent.ErrInvalidAppend) {
+		t.Fatal(err)
 	}
 }
