@@ -10,9 +10,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
+	consent "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/consent4meetingus"
 	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
+	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/room4meetingus"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -38,6 +41,7 @@ var (
 	wordingPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,64}$`)
 	localePattern  = regexp.MustCompile(`^[a-z]{2,3}(-[a-z0-9]{1,8}){0,4}$`)
 	factKeyPattern = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
+	digestPattern  = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 // NormalizeLocale is the room's form of a BCP 47 tag: lower case, "_" read
@@ -47,48 +51,104 @@ func NormalizeLocale(s string) (string, bool) {
 	return l, len(l) <= 35 && localePattern.MatchString(l)
 }
 
-// Canonical is the canonical encoding of one locale of a disclosure: a JSON
-// object with the keys facts, kind, locale, scheme, version and wordingId,
-// every object's keys in byte order, no whitespace; strings NFC-normalised
-// and escaped as JSON.stringify does (", \, \b, \f, \n, \r, \t, other
-// controls as \u00xx in lower-case hex, nothing else escaped); integers in
-// decimal; true and false. facts is the canonical facts object alone (it is
-// stored with each consent event).
+// OccurrenceTime is the wire and hash layout of an occurrence start: RFC
+// 3339, UTC, microseconds (consent4meetingus.Normalize's precision).
+const OccurrenceTime = "2006-01-02T15:04:05.000000Z"
+
+// Occurrence is one call as a consent prompt names it: its id (the meeting
+// id) and its scheduled start.
+type Occurrence struct {
+	ID    string
+	Start time.Time
+}
+
+// startString is the start in OccurrenceTime.
+func (o Occurrence) startString() string { return consent.Normalize(o.Start).Format(OccurrenceTime) }
+
+// CanonicalInput is one prompt's disclosure: the wording in one locale and
+// the facts it states, plus what else the shown text depends on.
+type CanonicalInput struct {
+	WordingID string
+	Locale    string
+	Version   int
+	Kind      c.SessionKind
+	Facts     map[string]any
+	// TextDigest is the product's digest of the rendered wording text in
+	// this locale (optional, recommended: 64 lower-case hex characters).
+	// With it a text edit changes the hash even when the product forgets to
+	// bump the version (PR 81 product-owner item 1).
+	TextDigest string
+	// Occurrence is the call a call-scoped prompt names ("the call on
+	// [date, time]"; nil for a series prompt, which names no one call).
+	Occurrence *Occurrence
+}
+
+// Canonical is CanonicalOf for a series prompt without a text digest.
+func Canonical(wordingID, locale string, version int, kind c.SessionKind, facts map[string]any) (canonical, factsJSON string, err error) {
+	return CanonicalOf(CanonicalInput{WordingID: wordingID, Locale: locale, Version: version, Kind: kind, Facts: facts})
+}
+
+// CanonicalOf is the canonical encoding of one prompt's disclosure: a JSON
+// object with the keys facts, kind, locale, occurrence (call prompts only:
+// {"id", "start"} with the start in OccurrenceTime), scheme, textDigest
+// (only when given), version and wordingId; every object's keys in byte
+// order, no whitespace; strings NFC-normalised and escaped as
+// JSON.stringify does (", \, \b, \f, \n, \r, \t, other controls as \u00xx
+// in lower-case hex, nothing else escaped); integers in decimal; true and
+// false. facts is the canonical facts object alone (it is stored with each
+// consent event).
 //
 // The SHA-256 of the canonical encoding, in lower-case hex, is the
 // disclosure's hash (Hash). A client can recompute it with
 // JSON.stringify over the same object with sorted keys, after String
 // normalize("NFC").
-func Canonical(wordingID, locale string, version int, kind c.SessionKind, facts map[string]any) (canonical, factsJSON string, err error) {
-	if !wordingPattern.MatchString(wordingID) || len(wordingID) > maxWordingLen {
-		return "", "", fmt.Errorf("%w: wording id %q", ErrInvalidDisclosure, wordingID)
+func CanonicalOf(in CanonicalInput) (canonical, factsJSON string, err error) {
+	if !wordingPattern.MatchString(in.WordingID) || len(in.WordingID) > maxWordingLen {
+		return "", "", fmt.Errorf("%w: wording id %q", ErrInvalidDisclosure, in.WordingID)
 	}
-	loc, ok := NormalizeLocale(locale)
-	if !ok || loc != locale {
-		return "", "", fmt.Errorf("%w: locale %q", ErrInvalidDisclosure, locale)
+	loc, ok := NormalizeLocale(in.Locale)
+	if !ok || loc != in.Locale {
+		return "", "", fmt.Errorf("%w: locale %q", ErrInvalidDisclosure, in.Locale)
 	}
-	if version < 1 || version > maxVersion {
-		return "", "", fmt.Errorf("%w: version %d", ErrInvalidDisclosure, version)
+	if in.Version < 1 || in.Version > maxVersion {
+		return "", "", fmt.Errorf("%w: version %d", ErrInvalidDisclosure, in.Version)
 	}
-	if kind != c.SessionGroup && kind != c.SessionOneToOne {
-		return "", "", fmt.Errorf("%w: kind %q", ErrInvalidDisclosure, kind)
+	if in.Kind != c.SessionGroup && in.Kind != c.SessionOneToOne {
+		return "", "", fmt.Errorf("%w: kind %q", ErrInvalidDisclosure, in.Kind)
 	}
-	if factsJSON, err = canonicalFacts(facts, kind); err != nil {
+	if in.TextDigest != "" && !digestPattern.MatchString(in.TextDigest) {
+		return "", "", fmt.Errorf("%w: text digest %q", ErrInvalidDisclosure, in.TextDigest)
+	}
+	if o := in.Occurrence; o != nil && (!room4meetingus.ValidID(o.ID) || o.Start.IsZero()) {
+		return "", "", fmt.Errorf("%w: occurrence %+v", ErrInvalidDisclosure, *o)
+	}
+	if factsJSON, err = canonicalFacts(in.Facts, in.Kind); err != nil {
 		return "", "", err
 	}
 	var b strings.Builder
 	b.WriteString(`{"facts":`)
 	b.WriteString(factsJSON)
 	b.WriteString(`,"kind":`)
-	writeString(&b, string(kind))
+	writeString(&b, string(in.Kind))
 	b.WriteString(`,"locale":`)
-	writeString(&b, locale)
+	writeString(&b, in.Locale)
+	if o := in.Occurrence; o != nil {
+		b.WriteString(`,"occurrence":{"id":`)
+		writeString(&b, o.ID)
+		b.WriteString(`,"start":`)
+		writeString(&b, o.startString())
+		b.WriteString(`}`)
+	}
 	b.WriteString(`,"scheme":`)
 	writeString(&b, Scheme)
+	if in.TextDigest != "" {
+		b.WriteString(`,"textDigest":`)
+		writeString(&b, in.TextDigest)
+	}
 	b.WriteString(`,"version":`)
-	b.WriteString(strconv.Itoa(version))
+	b.WriteString(strconv.Itoa(in.Version))
 	b.WriteString(`,"wordingId":`)
-	writeString(&b, wordingID)
+	writeString(&b, in.WordingID)
 	b.WriteString(`}`)
 	return b.String(), factsJSON, nil
 }

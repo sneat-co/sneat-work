@@ -476,11 +476,18 @@ func (e *env) answerReq(uid string, choice Choice) AnswerRequest {
 	e.t.Helper()
 	v := e.view(uid)
 	req := AnswerRequest{UserID: uid, Location: loc, Choice: choice, BasedOnSeq: v.BasedOnSeq}
+	d := v.Disclosure
 	if v.Request != nil {
 		req.RequestID = v.Request.RequestID
+		if v.Request.Disclosure != nil {
+			d = v.Request.Disclosure // the prompt shown is the request's
+		}
 	}
-	if d := v.Disclosure; d != nil {
+	if d != nil {
 		req.WordingID, req.Locale, req.Version, req.Hash, req.Kind = d.WordingID, d.Locale, d.Version, d.Hash, d.Kind
+	}
+	if o := v.Occurrence; o != nil {
+		req.OccurrenceID, req.OccurrenceStart = o.ID, o.Start
 	}
 	return req
 }
@@ -544,3 +551,16 @@ func mustJSON(t *testing.T, v any) string {
 
 var _ = consent.ErrBlockingNotPersisted
 var _ = errors.New
+
+// invalidStream stores a stream the store can load but the domain refuses
+// (its summary marks it invalid): every Apply fails, nobody on it consents.
+func (e *env) invalidStream(uid string) {
+	e.t.Helper()
+	bad := consent.Event{Seq: 1, Purpose: consent.PurposeRecording, Type: consent.EventWithdrawn, User: consent.UserID(uid),
+		Scope: consent.Scope{Kind: consent.ScopeSeries}, At: tStart}
+	if err := e.db.DB.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return consentstore4meetingus.On(tx).AppendStored(ctx, streamKey(loc, series, uid), 0, []consent.Event{bad}, nil, tStart)
+	}); err != nil {
+		e.t.Fatal(err)
+	}
+}

@@ -117,8 +117,8 @@ func TestYesStaleDisclosure(t *testing.T) {
 	if v := e.view("u2"); v.Mine != MineAnswerNeeded || v.Recording != RecordingWaiting {
 		t.Fatal(v)
 	}
-	if res := e.answer(req); res.Outcome != OutcomeReplayed {
-		t.Fatal("the same body replays", res)
+	if res := e.answer(req); res.Reason != ReasonStaleDisclosure || len(e.stream("u2")) != 2 {
+		t.Fatal("the same body is decided afresh once its yes is no longer in force (PR 81 m1)", res)
 	}
 	req.BasedOnSeq = 2
 	if res := e.answer(req); res.Reason != ReasonStaleDisclosure || res.View.Disclosure.Version != 2 {
@@ -280,25 +280,40 @@ func TestRepeatedWithdrawalIsNotAReplay(t *testing.T) {
 	}
 }
 
-// A refusal or withdrawal is rate-limited only when it reduces nothing.
-func TestBlockingRateLimit(t *testing.T) {
+// A refusal or withdrawal is never rate-limited, whether it reduces a
+// consent in force or nothing (PR 81 M1, review R2); the identical
+// reduction as the latest event is a cheap replay.
+func TestBlockingNeverRateLimited(t *testing.T) {
 	e := asked(t, ScopeSeries)
 	e.answered("u2", YesSeries)
+	e.answered("u2", WithdrawCall) // this call only: the series yes stays in force for the others
+	if v := e.view("u2"); v.Mine != MineSeriesExceptCall {
+		t.Fatal(v.Mine)
+	}
 	e.lim.set(room4meetingus.OpConsentAnswer, true)
-	if res := e.answer(e.answerReq("u2", WithdrawSeries)); res.Outcome != OutcomeRecorded {
-		t.Fatal("a withdrawal of a yes in force is never rate-limited", res)
+	before := e.lim.count(room4meetingus.OpConsentAnswer)
+	for _, ch := range []Choice{WithdrawSeries, NoSeries, NoSeries, NoCall, WithdrawCall} {
+		if res := e.answer(e.answerReq("u2", ch)); res.Outcome != OutcomeRecorded && res.Outcome != OutcomeReplayed {
+			t.Fatal(ch, res)
+		}
 	}
-	var rl *room4meetingus.RateLimitedError
-	if _, err := e.cs.Answer(e.ctx, e.answerReq("u2", NoSeries)); !errors.As(err, &rl) {
-		t.Fatal("a no that reduces nothing", err)
+	if e.lim.count(room4meetingus.OpConsentAnswer) != before {
+		t.Fatal("a reduction consulted the limiter")
 	}
-	e.lim.set(room4meetingus.OpConsentAnswer, false)
-	if res := e.answer(e.answerReq("u2", NoSeries)); res.Outcome != OutcomeRecorded {
+	n := len(e.stream("u2"))
+	// the identical reduction again (another body: no basedOnSeq echo) is a
+	// replay that reads the summary alone and stores nothing
+	_, w0 := e.writes()
+	if res := e.answer(AnswerRequest{UserID: "u2", Location: loc, Choice: WithdrawCall}); res.Outcome != OutcomeReplayed || len(e.stream("u2")) != n {
 		t.Fatal(res)
+	}
+	if _, w := e.writes(); w != w0 {
+		t.Fatal("a replayed reduction wrote", strings.TrimPrefix(w, w0))
 	}
 }
 
-// A refusal that cannot be stored says so (ErrBlockingNotPersisted).
+// A refusal that cannot be stored says so (ErrBlockingNotPersisted); with
+// the database refusing writes it cannot be held either.
 func TestBlockingNotPersisted(t *testing.T) {
 	e := asked(t, ScopeSeries)
 	e.answered("u2", YesSeries)
@@ -309,7 +324,8 @@ func TestBlockingNotPersisted(t *testing.T) {
 		return nil
 	})
 	_, err := e.cs.Answer(e.ctx, e.answerReq("u2", WithdrawSeries))
-	if !errors.Is(err, consent.ErrBlockingNotPersisted) || !errors.Is(err, room4meetingus.ErrServiceUnavailable) {
+	var np *NotPersistedError
+	if !errors.Is(err, consent.ErrBlockingNotPersisted) || !errors.Is(err, room4meetingus.ErrServiceUnavailable) || !errors.As(err, &np) || np.Held {
 		t.Fatal(err)
 	}
 	_, err = e.cs.Answer(e.ctx, e.answerReq("u1", YesSeries))
@@ -317,11 +333,12 @@ func TestBlockingNotPersisted(t *testing.T) {
 		t.Fatal("a yes that fails is no blocking failure", err)
 	}
 	e.db.setFault(nil)
-	// a corrupt stream refuses even a no (and blocks recording on its own)
+	// a corrupt stream refuses even a no (and blocks recording on its own);
+	// the refusal is held
 	e2 := asked(t, ScopeSeries)
 	e2.put(consentstore4meetingus.HeadKey(streamKey(loc, series, "u2")), &consentstore4meetingus.HeadRecord{Product: string(product), Series: series,
 		UserID: "someone", Seq: 1})
-	if _, err := e2.cs.Answer(e2.ctx, AnswerRequest{UserID: "u2", Location: loc, Choice: NoSeries}); !errors.Is(err, consent.ErrBlockingNotPersisted) {
+	if _, err := e2.cs.Answer(e2.ctx, AnswerRequest{UserID: "u2", Location: loc, Choice: NoSeries}); !errors.As(err, &np) || !np.Held {
 		t.Fatal(err)
 	}
 	if ok, _, _, err := e2.mayRecord(); ok || err == nil {
@@ -332,22 +349,22 @@ func TestBlockingNotPersisted(t *testing.T) {
 // decideBlocking widens a call refusal without a call to a series refusal
 // (the domain's rule) and reports it.
 func TestRecordedAsWidening(t *testing.T) {
-	st := &state{key: streamKey(loc, series, "u2"), occ: consent.Occurrence{ID: meetingID, Start: tStart},
+	st := &state{key: streamKey(loc, series, "u2"), occ: consent.Occurrence{Start: tStart}, // no known call
 		events: []consent.Event{}}
 	req := AnswerRequest{UserID: "u2", Location: room4meetingus.Location{Product: product, SpaceID: space}, Choice: NoCall}
-	d, evs, _, err := decideBlocking(st, req, true, tStart)
+	d, evs, _, err := decideBlocking(st, st.events, req, tStart)
 	if err != nil || d.recordedAs != NoSeries || evs[0].Scope.Kind != consent.ScopeNone {
 		t.Fatal(d, evs, err)
 	}
 	req.Choice = WithdrawCall
-	if d, _, _, _ := decideBlocking(st, req, true, tStart); d.recordedAs != WithdrawSeries {
+	if d, _, _, _ := decideBlocking(st, st.events, req, tStart); d.recordedAs != WithdrawSeries {
 		t.Fatal(d)
 	}
 	// an Apply failure of a yes is an error
 	if _, _, _, err := decideYes(&state{cur: &current{version: 1, byLocale: map[string]string{"en": "h"}, kind: c.SessionGroup, wordingID: "w"},
 		reqs: RequestsRecord{SeriesAsk: &Ask{ID: "q", Scope: ScopeSeries, LapsesAt: tStart.Add(time.Hour)}}, key: st.key, occ: st.occ,
-		events: []consent.Event{{Seq: 1}}}, AnswerRequest{UserID: "u2", Location: loc, RequestID: "q", Choice: YesSeries, WordingID: "w", Locale: "en",
-		Version: 1, Hash: "h", Kind: "group", BasedOnSeq: 1}, tStart); err == nil {
+		events: []consent.Event{{Seq: 1}}}, []consent.Event{{Seq: 1}}, AnswerRequest{UserID: "u2", Location: loc, RequestID: "q", Choice: YesSeries,
+		WordingID: "w", Locale: "en", Version: 1, Hash: "h", Kind: "group"}, tStart); err == nil {
 		t.Fatal("a corrupt stream")
 	}
 }

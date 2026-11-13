@@ -21,13 +21,17 @@
    "de",
    "ru"
   ],
+  "occurrence": {
+   "id": "sess1",
+   "start": "2027-01-15T09:00:00.000000Z"
+  },
   "request": null,
   "mine": "none",
   "basedOnSeq": 0,
   "recording": "off",
   "canRequest": true,
   "canControlRecording": true,
-  "etag": "6362c480ce47791f02552ec908b8f8bf"
+  "etag": "9fb1072d77609c3dc6b0d162a4f3a90a"
  },
  "open": {
   "disclosure": {
@@ -51,12 +55,16 @@
    "de",
    "ru"
   ],
+  "occurrence": {
+   "id": "sess1",
+   "start": "2027-01-15T09:00:00.000000Z"
+  },
   "request": {
    "requestId": "d8ee1041613510e578e9747194731be2",
    "scope": "series",
    "askedBy": "c-u1",
    "occurrenceId": "sess1",
-   "occurrenceStart": "2027-01-15T09:00:00.000Z",
+   "occurrenceStart": "2027-01-15T09:00:00.000000Z",
    "disclosure": {
     "wordingId": "cm-recording-consent-v1-draft",
     "locale": "en",
@@ -79,7 +87,7 @@
   "recording": "waiting",
   "canRequest": true,
   "canControlRecording": true,
-  "etag": "d90667faae463d1b63450524074223c7"
+  "etag": "5816b77b07edffb80f239d3d6d262a32"
  },
  "notModified": {
   "notModified": true
@@ -92,12 +100,16 @@
    "de",
    "ru"
   ],
+  "occurrence": {
+   "id": "sess1",
+   "start": "2027-01-15T09:00:00.000000Z"
+  },
   "request": {
    "requestId": "d8ee1041613510e578e9747194731be2",
    "scope": "series",
    "askedBy": "c-u1",
    "occurrenceId": "sess1",
-   "occurrenceStart": "2027-01-15T09:00:00.000Z",
+   "occurrenceStart": "2027-01-15T09:00:00.000000Z",
    "disclosure": null
   },
   "mine": "answer_needed",
@@ -105,7 +117,7 @@
   "recording": "waiting",
   "canRequest": true,
   "canControlRecording": true,
-  "etag": "7a4943c1a34cc5f69ee34a0b299c7a91"
+  "etag": "92f73bcfbcf51d74b01f307ad746ac96"
  },
  "notFound": {
   "reason": "not_found"
@@ -144,12 +156,16 @@
     "de",
     "ru"
    ],
+   "occurrence": {
+    "id": "sess1",
+    "start": "2027-01-15T09:00:00.000000Z"
+   },
    "request": {
     "requestId": "d8ee1041613510e578e9747194731be2",
     "scope": "series",
     "askedBy": "c-u1",
     "occurrenceId": "sess1",
-    "occurrenceStart": "2027-01-15T09:00:00.000Z",
+    "occurrenceStart": "2027-01-15T09:00:00.000000Z",
     "disclosure": {
      "wordingId": "cm-recording-consent-v1-draft",
      "locale": "en",
@@ -172,7 +188,7 @@
    "recording": "waiting",
    "canRequest": true,
    "canControlRecording": true,
-   "etag": "d90667faae463d1b63450524074223c7"
+   "etag": "5816b77b07edffb80f239d3d6d262a32"
   }
  },
  "requestRefused": {
@@ -200,12 +216,16 @@
     "de",
     "ru"
    ],
+   "occurrence": {
+    "id": "sess1",
+    "start": "2027-01-15T09:00:00.000000Z"
+   },
    "request": {
     "requestId": "d8ee1041613510e578e9747194731be2",
     "scope": "series",
     "askedBy": "c-u1",
     "occurrenceId": "sess1",
-    "occurrenceStart": "2027-01-15T09:00:00.000Z",
+    "occurrenceStart": "2027-01-15T09:00:00.000000Z",
     "disclosure": {
      "wordingId": "cm-recording-consent-v1-draft",
      "locale": "en",
@@ -228,7 +248,63 @@
    "recording": "waiting",
    "canRequest": true,
    "canControlRecording": true,
-   "etag": "d90667faae463d1b63450524074223c7"
+   "etag": "5816b77b07edffb80f239d3d6d262a32"
   }
+ },
+ "callRequest": {
+  "disclosure": {
+   "wordingId": "cm-recording-consent-v1-draft",
+   "locale": "en",
+   "version": 1,
+   "hash": "8b4c06a71b7b3a4bf6eba172ca63126050bf869073a047812b47adabbafa1c71",
+   "kind": "group",
+   "facts": {
+    "approver": "mentor",
+    "company": "Petamatic Limited",
+    "groupName": "Morning group",
+    "missedMembersCanWatch": true,
+    "moderators": "CommittedMe moderators",
+    "oneToOne": false,
+    "privacyEmail": "privacy@example.com"
+   }
+  },
+  "locales": [
+   "en",
+   "de",
+   "ru"
+  ],
+  "occurrence": {
+   "id": "sess1",
+   "start": "2027-01-15T09:00:00.000000Z"
+  },
+  "request": {
+   "requestId": "d8ee1041613510e578e9747194731be2",
+   "scope": "call",
+   "askedBy": "c-u1",
+   "occurrenceId": "sess1",
+   "occurrenceStart": "2027-01-15T09:00:00.000000Z",
+   "disclosure": {
+    "wordingId": "cm-recording-consent-v1-draft",
+    "locale": "en",
+    "version": 1,
+    "hash": "9567fdef962389dbb9b6e539b7437204d54d881bd8371a8286dd0e2a238ea4a3",
+    "kind": "group",
+    "facts": {
+     "approver": "mentor",
+     "company": "Petamatic Limited",
+     "groupName": "Morning group",
+     "missedMembersCanWatch": true,
+     "moderators": "CommittedMe moderators",
+     "oneToOne": false,
+     "privacyEmail": "privacy@example.com"
+    }
+   }
+  },
+  "mine": "answer_needed",
+  "basedOnSeq": 0,
+  "recording": "waiting",
+  "canRequest": true,
+  "canControlRecording": true,
+  "etag": "28794eb5dcbb6362cbe9b391de7333d2"
  }
 }

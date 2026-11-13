@@ -11,12 +11,14 @@ import (
 	"github.com/dal-go/dalgo/dal"
 
 	consent "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/consent4meetingus"
+	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/consentstore4meetingus"
 	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/room4meetingus"
 )
 
-// wireTime is the instant layout of the wire (as the agenda's).
-const wireTime = "2006-01-02T15:04:05.000Z"
+// wireTime is the instant layout of the consent wire: an occurrence start
+// as the hash covers it (microseconds; B1).
+const wireTime = OccurrenceTime
 
 // Reasons of a view or a refusal (besides contract4meetingus.ReasonNotFound).
 const (
@@ -30,8 +32,10 @@ const (
 	// ReasonStaleDisclosure: a yes named a disclosure that is not the
 	// current one in its locale; the response carries the current one.
 	ReasonStaleDisclosure = "stale_disclosure"
-	// ReasonStateChanged: a yes was based on a stream head that is no
-	// longer the viewer's (another answer or a withdrawal came first).
+	// ReasonStateChanged: a yes was based on a view that is no longer the
+	// viewer's: another answer or a withdrawal came first (basedOnSeq), the
+	// call was moved (occurrence), or the yes it repeats is no longer in
+	// force.
 	ReasonStateChanged = "state_changed"
 	// ReasonNoRequest: a yes named no open request (or a lapsed one).
 	ReasonNoRequest = "no_request"
@@ -94,7 +98,15 @@ type DisclosureDTO struct {
 	Facts     json.RawMessage `json:"facts"`
 }
 
-// RequestDTO is the open request a viewer sees.
+// OccurrenceDTO is the room's call: its id and scheduled start (RFC 3339,
+// UTC, microseconds, OccurrenceTime). A yes_call echoes it unchanged.
+type OccurrenceDTO struct {
+	ID    string `json:"id"`
+	Start string `json:"start"`
+}
+
+// RequestDTO is the open request a viewer sees. Disclosure is the prompt's
+// own: a call request's hash also covers the call's id and start.
 type RequestDTO struct {
 	RequestID string `json:"requestId"`
 	Scope     Scope  `json:"scope"`
@@ -108,14 +120,20 @@ type RequestDTO struct {
 
 // View is one viewer's consent. A view with Reason not_found or
 // consent_unavailable carries nothing else.
+//
+// Design note (do not paint into a corner): a per-member "agreed / not
+// agreed" list for groups whose policy allows it would be a NEW field,
+// filled only under that policy; the fields here stay neutral per viewer.
 type View struct {
 	Reason     string         `json:"reason,omitempty"`
 	Disclosure *DisclosureDTO `json:"disclosure"`
 	Locales    []string       `json:"locales"`
+	Occurrence *OccurrenceDTO `json:"occurrence"`
 	Request    *RequestDTO    `json:"request"`
 	Mine       Mine           `json:"mine"`
-	// BasedOnSeq is the viewer's stream head this view was computed from;
-	// a yes must echo it (a withdrawal it did not see always wins).
+	// BasedOnSeq is the viewer's consent state this view was computed from
+	// (their stream head plus the reductions the room holds for them); a
+	// yes must echo it (a withdrawal it did not see always wins).
 	BasedOnSeq          int            `json:"basedOnSeq"`
 	Recording           RecordingState `json:"recording"`
 	CanRequest          bool           `json:"canRequest"`
@@ -144,10 +162,10 @@ func reasonView(r string) View { return View{Reason: r} }
 
 func wire(t time.Time) string { return t.UTC().Format(wireTime) }
 
-// dto is the current disclosure in locale.
-func (cur *current) dto(locale string) *DisclosureDTO {
-	return &DisclosureDTO{WordingID: cur.wordingID, Locale: locale, Version: cur.version, Hash: cur.byLocale[locale], Kind: string(cur.kind),
-		Facts: json.RawMessage(cur.facts)}
+// dto is the current disclosure in locale (call: of a call prompt).
+func (cur *current) dto(locale string, call bool) *DisclosureDTO {
+	return &DisclosureDTO{WordingID: cur.wordingID, Locale: locale, Version: cur.version, Hash: cur.disclosure(locale, call).Hash,
+		Kind: string(cur.kind), Facts: json.RawMessage(cur.facts)}
 }
 
 // locale picks the viewer's locale: the requested one (normalised) when the
@@ -165,10 +183,26 @@ func (cur *current) locale(asked string) (string, bool) {
 // the viewer's consent there is their series-level consent alone.
 const probeOccurrence consent.OccurrenceID = "series.probe"
 
+// own is the viewer's stream as the room decides it: the summary for the
+// room's call and for no call (the series alone), with the held reductions
+// applied; ok is false for a closed or invalid stream.
+func own(st *state) (forCall, seriesOnly []consent.Event, ok bool) {
+	if st.own.Closed() {
+		return nil, nil, false
+	}
+	forCall, _, err1 := withHolds(st.own.Events(), st.hold, st.key.User, st.occ)
+	seriesOnly, _, err2 := withHolds(consent.Decisive(st.own.Series, nil), st.hold, st.key.User, st.occ)
+	return forCall, seriesOnly, err1 == nil && err2 == nil
+}
+
 // mine maps the viewer's effective consent to the view's state.
 func mine(st *state, cur *current, open bool, now time.Time) Mine {
-	d := consent.EffectiveAny(st.events, st.key.User, st.occ, cur.all(), now)
-	series := consent.EffectiveAny(st.events, st.key.User, consent.Occurrence{ID: probeOccurrence, Start: st.occ.Start}, cur.all(), now)
+	forCall, seriesOnly, ok := own(st)
+	if !ok {
+		return MineNone // a closed or invalid stream: fail closed, never a yes
+	}
+	d := consent.EffectiveAny(forCall, st.key.User, st.occ, cur.all(), now)
+	series := consent.EffectiveAny(seriesOnly, st.key.User, consent.Occurrence{ID: probeOccurrence, Start: st.occ.Start}, cur.all(), now)
 	switch d.Reason {
 	case consent.ReasonConsentedSeries:
 		return MineYesSeries
@@ -191,29 +225,37 @@ func mine(st *state, cur *current, open bool, now time.Time) Mine {
 			return MineAnswerNeeded
 		}
 	}
-	return MineNone // no answer and nothing asked; an invalid stream (fail closed: never a yes)
+	return MineNone // no answer and nothing asked
 }
 
-// view computes the viewer's view from st (reads the safety set's streams
-// through tx when a request is open).
+// basedOn is the viewer's consent state a yes must echo: the stream head
+// plus the reductions the room holds (stored first by the next answer).
+func basedOn(st *state) int { return st.own.Seq + len(st.hold.Entries) }
+
+// view computes the viewer's view from st (reads the safety set's
+// summaries through tx when a request is open).
 func (s *Service) view(ctx context.Context, tx dal.ReadTransaction, loc room4meetingus.Location, st *state, asked string, now time.Time) (View, error) {
 	if st.cur == nil {
 		return reasonView(ReasonConsentUnavailable), nil
 	}
 	cur := st.cur
 	locale, supported := cur.locale(asked)
-	ask := st.reqs.open(loc.MeetingID, now)
-	v := View{Locales: cur.locales, Mine: mine(st, cur, ask != nil, now), BasedOnSeq: len(st.events), Recording: RecordingOff,
-		CanRequest: st.rights.CanRequest, CanControlRecording: st.rights.CanControl}
+	ask := st.reqs.open(loc.MeetingID, st.occ.Start, now)
+	occ := st.occurrence()
+	v := View{Locales: cur.locales, Occurrence: &OccurrenceDTO{ID: occ.ID, Start: occ.startString()}, Mine: mine(st, cur, ask != nil, now),
+		BasedOnSeq: basedOn(st), Recording: RecordingOff, CanRequest: st.rights.CanRequest, CanControlRecording: st.rights.CanControl}
 	if supported {
-		v.Disclosure = cur.dto(locale)
+		v.Disclosure = cur.dto(locale, false)
 	} else {
 		v.Reason = ReasonWordingUnsupported
 	}
 	if ask != nil {
 		v.Request = &RequestDTO{RequestID: ask.ID, Scope: ask.Scope, AskedBy: ask.AskedByContact, OccurrenceID: loc.MeetingID,
-			OccurrenceStart: wire(st.occ.Start), Disclosure: v.Disclosure}
-		ok, _, _, err := mayRecord(ctx, tx, loc, st.series, st.gate, st.occ, cur, now)
+			OccurrenceStart: wire(st.occ.Start)}
+		if supported {
+			v.Request.Disclosure = cur.dto(locale, ask.Scope == ScopeCall)
+		}
+		ok, _, _, err := mayRecord(ctx, tx, st.rw, loc, st.series, st.gate, st.occ, cur, now)
 		if err != nil {
 			return View{}, err
 		}
@@ -262,7 +304,7 @@ func (s *Service) fresh(ctx context.Context, loc room4meetingus.Location, userID
 	now := s.room.Now()
 	var v View
 	err := ro(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
-		st, err := s.read(ctx, tx, b, loc, userID, now)
+		st, err := s.read(ctx, tx, consentstore4meetingus.OnRead(tx), b, loc, userID, now)
 		if err != nil {
 			return err
 		}

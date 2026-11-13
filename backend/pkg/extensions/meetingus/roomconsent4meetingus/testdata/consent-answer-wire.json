@@ -10,6 +10,10 @@
    "wordingId": "cm-recording-consent-v1-draft"
   },
   "meetingID": "sess1",
+  "occurrence": {
+   "id": "sess1",
+   "start": "2027-01-15T09:00:00.000000Z"
+  },
   "product": "commitius",
   "requestId": "d8ee1041613510e578e9747194731be2",
   "spaceID": "space1"
@@ -38,12 +42,16 @@
     "de",
     "ru"
    ],
+   "occurrence": {
+    "id": "sess1",
+    "start": "2027-01-15T09:00:00.000000Z"
+   },
    "request": {
     "requestId": "d8ee1041613510e578e9747194731be2",
     "scope": "series",
     "askedBy": "c-u1",
     "occurrenceId": "sess1",
-    "occurrenceStart": "2027-01-15T09:00:00.000Z",
+    "occurrenceStart": "2027-01-15T09:00:00.000000Z",
     "disclosure": {
      "wordingId": "cm-recording-consent-v1-draft",
      "locale": "en",
@@ -66,7 +74,7 @@
    "recording": "waiting",
    "canRequest": true,
    "canControlRecording": true,
-   "etag": "0ee9b06eba0386c7973be1ce079653a5"
+   "etag": "439a65d590d643ceed23fd8927ab07a3"
   }
  },
  "replayed": {
@@ -93,12 +101,16 @@
     "de",
     "ru"
    ],
+   "occurrence": {
+    "id": "sess1",
+    "start": "2027-01-15T09:00:00.000000Z"
+   },
    "request": {
     "requestId": "d8ee1041613510e578e9747194731be2",
     "scope": "series",
     "askedBy": "c-u1",
     "occurrenceId": "sess1",
-    "occurrenceStart": "2027-01-15T09:00:00.000Z",
+    "occurrenceStart": "2027-01-15T09:00:00.000000Z",
     "disclosure": {
      "wordingId": "cm-recording-consent-v1-draft",
      "locale": "en",
@@ -121,7 +133,7 @@
    "recording": "waiting",
    "canRequest": true,
    "canControlRecording": true,
-   "etag": "0ee9b06eba0386c7973be1ce079653a5"
+   "etag": "439a65d590d643ceed23fd8927ab07a3"
   }
  },
  "staleBody": {
@@ -135,6 +147,10 @@
    "wordingId": "cm-recording-consent-v1-draft"
   },
   "meetingID": "sess1",
+  "occurrence": {
+   "id": "sess1",
+   "start": "2027-01-15T09:00:00.000000Z"
+  },
   "product": "commitius",
   "requestId": "d8ee1041613510e578e9747194731be2",
   "spaceID": "space1"
@@ -164,12 +180,16 @@
     "de",
     "ru"
    ],
+   "occurrence": {
+    "id": "sess1",
+    "start": "2027-01-15T09:00:00.000000Z"
+   },
    "request": {
     "requestId": "d8ee1041613510e578e9747194731be2",
     "scope": "series",
     "askedBy": "c-u1",
     "occurrenceId": "sess1",
-    "occurrenceStart": "2027-01-15T09:00:00.000Z",
+    "occurrenceStart": "2027-01-15T09:00:00.000000Z",
     "disclosure": {
      "wordingId": "cm-recording-consent-v1-draft",
      "locale": "en",
@@ -192,7 +212,7 @@
    "recording": "waiting",
    "canRequest": true,
    "canControlRecording": true,
-   "etag": "d90667faae463d1b63450524074223c7"
+   "etag": "5816b77b07edffb80f239d3d6d262a32"
   }
  },
  "noBody": {
@@ -206,6 +226,10 @@
    "wordingId": "cm-recording-consent-v1-draft"
   },
   "meetingID": "sess1",
+  "occurrence": {
+   "id": "sess1",
+   "start": "2027-01-15T09:00:00.000000Z"
+  },
   "product": "commitius",
   "requestId": "d8ee1041613510e578e9747194731be2",
   "spaceID": "space1"
@@ -235,12 +259,16 @@
     "de",
     "ru"
    ],
+   "occurrence": {
+    "id": "sess1",
+    "start": "2027-01-15T09:00:00.000000Z"
+   },
    "request": {
     "requestId": "d8ee1041613510e578e9747194731be2",
     "scope": "series",
     "askedBy": "c-u1",
     "occurrenceId": "sess1",
-    "occurrenceStart": "2027-01-15T09:00:00.000Z",
+    "occurrenceStart": "2027-01-15T09:00:00.000000Z",
     "disclosure": {
      "wordingId": "cm-recording-consent-v1-draft",
      "locale": "en",
@@ -263,7 +291,142 @@
    "recording": "waiting",
    "canRequest": true,
    "canControlRecording": true,
-   "etag": "a3c9a59397d4514c5b3aed83e27d4dc1"
+   "etag": "470c8687d7d4eae677c8550afbd3fd9c"
+  }
+ },
+ "yesCallBody": {
+  "basedOnSeq": 0,
+  "choice": "yes_call",
+  "disclosure": {
+   "hash": "9567fdef962389dbb9b6e539b7437204d54d881bd8371a8286dd0e2a238ea4a3",
+   "kind": "group",
+   "locale": "en",
+   "version": 1,
+   "wordingId": "cm-recording-consent-v1-draft"
+  },
+  "meetingID": "sess1",
+  "occurrence": {
+   "id": "sess1",
+   "start": "2027-01-15T09:00:00.000000Z"
+  },
+  "product": "commitius",
+  "requestId": "d8ee1041613510e578e9747194731be2",
+  "spaceID": "space1"
+ },
+ "recordedCall": {
+  "outcome": "recorded",
+  "view": {
+   "disclosure": {
+    "wordingId": "cm-recording-consent-v1-draft",
+    "locale": "en",
+    "version": 1,
+    "hash": "8b4c06a71b7b3a4bf6eba172ca63126050bf869073a047812b47adabbafa1c71",
+    "kind": "group",
+    "facts": {
+     "approver": "mentor",
+     "company": "Petamatic Limited",
+     "groupName": "Morning group",
+     "missedMembersCanWatch": true,
+     "moderators": "CommittedMe moderators",
+     "oneToOne": false,
+     "privacyEmail": "privacy@example.com"
+    }
+   },
+   "locales": [
+    "en",
+    "de",
+    "ru"
+   ],
+   "occurrence": {
+    "id": "sess1",
+    "start": "2027-01-15T09:00:00.000000Z"
+   },
+   "request": {
+    "requestId": "d8ee1041613510e578e9747194731be2",
+    "scope": "call",
+    "askedBy": "c-u1",
+    "occurrenceId": "sess1",
+    "occurrenceStart": "2027-01-15T09:00:00.000000Z",
+    "disclosure": {
+     "wordingId": "cm-recording-consent-v1-draft",
+     "locale": "en",
+     "version": 1,
+     "hash": "9567fdef962389dbb9b6e539b7437204d54d881bd8371a8286dd0e2a238ea4a3",
+     "kind": "group",
+     "facts": {
+      "approver": "mentor",
+      "company": "Petamatic Limited",
+      "groupName": "Morning group",
+      "missedMembersCanWatch": true,
+      "moderators": "CommittedMe moderators",
+      "oneToOne": false,
+      "privacyEmail": "privacy@example.com"
+     }
+    }
+   },
+   "mine": "yes_call",
+   "basedOnSeq": 2,
+   "recording": "waiting",
+   "canRequest": true,
+   "canControlRecording": true,
+   "etag": "18cec2759b6c8ea5f6fcebdad63a2781"
+  }
+ },
+ "movedBody": {
+  "basedOnSeq": 0,
+  "choice": "yes_call",
+  "disclosure": {
+   "hash": "9567fdef962389dbb9b6e539b7437204d54d881bd8371a8286dd0e2a238ea4a3",
+   "kind": "group",
+   "locale": "en",
+   "version": 1,
+   "wordingId": "cm-recording-consent-v1-draft"
+  },
+  "meetingID": "sess1",
+  "occurrence": {
+   "id": "sess1",
+   "start": "2027-01-15T09:00:00.000000Z"
+  },
+  "product": "commitius",
+  "requestId": "d8ee1041613510e578e9747194731be2",
+  "spaceID": "space1"
+ },
+ "movedRefused": {
+  "outcome": "refused",
+  "reason": "state_changed",
+  "view": {
+   "disclosure": {
+    "wordingId": "cm-recording-consent-v1-draft",
+    "locale": "en",
+    "version": 1,
+    "hash": "8b4c06a71b7b3a4bf6eba172ca63126050bf869073a047812b47adabbafa1c71",
+    "kind": "group",
+    "facts": {
+     "approver": "mentor",
+     "company": "Petamatic Limited",
+     "groupName": "Morning group",
+     "missedMembersCanWatch": true,
+     "moderators": "CommittedMe moderators",
+     "oneToOne": false,
+     "privacyEmail": "privacy@example.com"
+    }
+   },
+   "locales": [
+    "en",
+    "de",
+    "ru"
+   ],
+   "occurrence": {
+    "id": "sess1",
+    "start": "2027-01-15T10:00:00.000000Z"
+   },
+   "request": null,
+   "mine": "none",
+   "basedOnSeq": 0,
+   "recording": "off",
+   "canRequest": true,
+   "canControlRecording": true,
+   "etag": "225a1923e6d7398e1ffdb8e2501f1716"
   }
  }
 }

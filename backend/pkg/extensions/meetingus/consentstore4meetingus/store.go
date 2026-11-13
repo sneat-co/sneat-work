@@ -5,9 +5,17 @@
 //
 //	spaces/{s}/ext/meetingus/recordingConsents/{digest(product, series, user)}  head
 //	spaces/{s}/ext/meetingus/recordingConsents/{digest}/events/{seq}            events
+//	spaces/{s}/ext/meetingus/recordingConsents/{digest}/calls/{digest(occ)}     call summaries
 //
-// Every Append writes the head and its events in the caller's transaction,
-// whole documents, never a field path. Every read comes before every write.
+// The head carries the stream's decisive series summary and its validity,
+// a call summary document the decisive call events of one occurrence
+// (consent4meetingus.SeriesDecisive, CallDecisive), so a reader decides
+// one person's consent for one call from two small documents (Decisive)
+// instead of the whole stream (PR 81 m5). Every Append writes the head,
+// the call summaries it changes and its events in the caller's
+// transaction, whole documents, never a field path, recomputing the
+// summaries from the whole stream it read. Every read comes before every
+// write.
 package consentstore4meetingus
 
 import (
@@ -34,15 +42,22 @@ import (
 const (
 	headsCollection  = "recordingConsents"
 	eventsCollection = "events"
+	callsCollection  = "calls"
+	// SummaryVersion is the head's summary format; a head of another
+	// format is a corrupt stream (fail closed).
+	SummaryVersion = 1
 	// MaxEvents bounds a stream for every event that is not blocking: an
 	// Append that would take the stream past it is ErrStreamFull. A
 	// refusal or a withdrawal is stored up to HardMaxEvents.
 	MaxEvents = 1000
 	// HardMaxEvents bounds every stream (one Load reads at most this many
-	// documents). Past it even a withdrawal fails (ErrStreamFull), which the
-	// caller handles as ErrBlockingNotPersisted: consent unknown, no
-	// recording.
+	// documents). Past it even a withdrawal fails (ErrStreamFull).
 	HardMaxEvents = 2000
+	// YesCap is the last head a "yes" (an ask and its answer) may still be
+	// appended to: MaxEvents leaves it room. A stream past YesCap is Closed:
+	// nobody on it consents, so a reduction it can no longer take (past
+	// HardMaxEvents) changes nothing (PR 81 M2).
+	YesCap = MaxEvents - 2
 )
 
 var (
@@ -70,7 +85,10 @@ func digest(parts ...string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func validKey(k consent.StreamKey) bool {
+// ValidKey reports whether k is a stream key the store accepts (every
+// writer of a stream, the room and the membership-end withdrawer, checks
+// its keys with this one rule; PR 81 M3).
+func ValidKey(k consent.StreamKey) bool {
 	return spacePattern.MatchString(k.Space) && productPattern.MatchString(k.Product) &&
 		partPattern.MatchString(k.Series) && partPattern.MatchString(string(k.User))
 }
@@ -86,13 +104,35 @@ func EventKey(k consent.StreamKey, seq int) *record.Key {
 	return record.NewKeyWithParentAndID(HeadKey(k), eventsCollection, strconv.Itoa(seq))
 }
 
-// HeadRecord is a stream's head: its last Seq and whose stream it is.
+// CallKey is the call summary document of a stream for one occurrence.
+func CallKey(k consent.StreamKey, occ consent.OccurrenceID) *record.Key {
+	return record.NewKeyWithParentAndID(HeadKey(k), callsCollection, digest(string(occ)))
+}
+
+// HeadRecord is a stream's head: its last Seq, whose stream it is, and its
+// decisive series summary. Invalid is sticky: the whole stream was not a
+// valid consent4meetingus stream when last written (nobody on it consents).
+// Last is the stream's latest event (a reduction identical to it is a
+// no-op the room answers from the head alone).
 type HeadRecord struct {
-	Product   string    `json:"product" firestore:"product"`
-	Series    string    `json:"series" firestore:"series"`
-	UserID    string    `json:"userID" firestore:"userID"`
-	Seq       int       `json:"seq" firestore:"seq"`
-	UpdatedAt time.Time `json:"updatedAt" firestore:"updatedAt"`
+	Product   string        `json:"product" firestore:"product"`
+	Series    string        `json:"series" firestore:"series"`
+	UserID    string        `json:"userID" firestore:"userID"`
+	Seq       int           `json:"seq" firestore:"seq"`
+	UpdatedAt time.Time     `json:"updatedAt" firestore:"updatedAt"`
+	V         int           `json:"v" firestore:"v"`
+	Invalid   bool          `json:"invalid,omitempty" firestore:"invalid,omitempty"`
+	Decisive  []EventRecord `json:"decisive" firestore:"decisive"`
+	Last      *EventRecord  `json:"last,omitempty" firestore:"last,omitempty"`
+}
+
+// CallRecord is the decisive call summary of one occurrence of a stream.
+type CallRecord struct {
+	Product    string        `json:"product" firestore:"product"`
+	Series     string        `json:"series" firestore:"series"`
+	UserID     string        `json:"userID" firestore:"userID"`
+	Occurrence string        `json:"occurrence" firestore:"occurrence"`
+	Decisive   []EventRecord `json:"decisive" firestore:"decisive"`
 }
 
 // Annex is what the room stores with an event beyond the domain's fields:
@@ -113,6 +153,14 @@ type Annex struct {
 	// current one; Client is what the client sent.
 	Mismatch bool       `json:"mismatch,omitempty" firestore:"mismatch,omitempty"`
 	Client   *ClientRef `json:"client,omitempty" firestore:"client,omitempty"`
+	// AskedAt is when the request an ask event records was made (the
+	// event's At is when it was answered; its OccurrenceStart is the call
+	// the request showed).
+	AskedAt *time.Time `json:"askedAt,omitempty" firestore:"askedAt,omitempty"`
+	// Held: a refusal or withdrawal the room held first (it could not be
+	// stored when made) and stored later; the event's ClaimedAt is when it
+	// was made.
+	Held bool `json:"held,omitempty" firestore:"held,omitempty"`
 }
 
 // ClientRef is a disclosure reference as a client sent it.
@@ -166,11 +214,47 @@ func (r EventRecord) event() consent.Event {
 	}
 }
 
+func records(evs []consent.Event) []EventRecord {
+	out := make([]EventRecord, len(evs))
+	for i, e := range evs {
+		out[i] = toRecord(e, Annex{})
+	}
+	return out
+}
+
+func events(recs []EventRecord) []consent.Event {
+	out := make([]consent.Event, len(recs))
+	for i, r := range recs {
+		out[i] = r.event()
+	}
+	return out
+}
+
 // Stored is one loaded event with its annex.
 type Stored struct {
 	Event consent.Event
 	Annex Annex
 }
+
+// Summary is one stream's decisive state for one occurrence, read from its
+// head and that occurrence's call summary (Decisive).
+type Summary struct {
+	Seq     int
+	Invalid bool
+	Last    *consent.Event
+	Series  []consent.Event
+	Call    []consent.Event
+}
+
+// Events is the summary as a stream for consent4meetingus.Effective (the
+// caller checks Closed first: an invalid stream's summary decides nothing).
+func (s Summary) Events() []consent.Event {
+	return consent.Decisive(s.Series, s.Call)
+}
+
+// Closed: the stream takes no more "yes" (YesCap) or is invalid; the
+// person counts as not consenting to anything (PR 81 M2).
+func (s Summary) Closed() bool { return s.Invalid || s.Seq > YesCap }
 
 // ReadWriter is the store's consent4meetingus.ReadWriter over one dalgo
 // read-write transaction. It is not safe for concurrent use (neither is a
@@ -181,6 +265,7 @@ type ReadWriter struct {
 	r       dal.ReadTransaction
 	tx      dal.ReadwriteTransaction // nil: read only
 	reads   map[consent.StreamKey]int
+	loaded  map[consent.StreamKey][]consent.Event
 	written map[consent.StreamKey]bool
 }
 
@@ -189,40 +274,113 @@ var _ consent.ReadWriter = (*ReadWriter)(nil)
 // On is the ReadWriter over the caller's transaction (plan r4 b-2: a
 // withdrawal and the caller's own writes commit together).
 func On(tx dal.ReadwriteTransaction) *ReadWriter {
-	return &ReadWriter{r: tx, tx: tx, reads: map[consent.StreamKey]int{}, written: map[consent.StreamKey]bool{}}
+	return &ReadWriter{r: tx, tx: tx, reads: map[consent.StreamKey]int{}, loaded: map[consent.StreamKey][]consent.Event{},
+		written: map[consent.StreamKey]bool{}}
 }
 
 // OnRead is a read-only ReadWriter over tx (the recording interlock's and
 // the room's read side): Append is ErrInvalidAppend.
 func OnRead(tx dal.ReadTransaction) *ReadWriter {
-	return &ReadWriter{r: tx, reads: map[consent.StreamKey]int{}, written: map[consent.StreamKey]bool{}}
+	return &ReadWriter{r: tx, reads: map[consent.StreamKey]int{}, loaded: map[consent.StreamKey][]consent.Event{},
+		written: map[consent.StreamKey]bool{}}
 }
 
-func (rw *ReadWriter) head(ctx context.Context, k consent.StreamKey) (int, error) {
+func (rw *ReadWriter) readable(k consent.StreamKey) error {
 	if len(rw.written) > 0 {
-		return 0, consent.ErrReadAfterWrite
+		return consent.ErrReadAfterWrite
 	}
-	if !validKey(k) {
-		return 0, fmt.Errorf("%w: %+v", ErrInvalidKey, k)
+	if !ValidKey(k) {
+		return fmt.Errorf("%w: %+v", ErrInvalidKey, k)
+	}
+	return nil
+}
+
+// checkHead validates a read head (exists: the document exists).
+func checkHead(k consent.StreamKey, h *HeadRecord, exists bool) error {
+	if !exists {
+		*h = HeadRecord{}
+		return nil
+	}
+	ok := h.Product == k.Product && h.Series == k.Series && h.UserID == string(k.User) && h.Seq >= 0 && h.Seq <= HardMaxEvents &&
+		(h.Seq == 0 || h.V == SummaryVersion && h.Last != nil && h.Last.Seq == h.Seq && h.Last.UserID == h.UserID)
+	for _, d := range h.Decisive {
+		ok = ok && d.UserID == h.UserID && d.Seq >= 1 && d.Seq <= h.Seq
+	}
+	if !ok {
+		return fmt.Errorf("%w: head of %+v", ErrCorruptStream, k)
+	}
+	return nil
+}
+
+func (rw *ReadWriter) head(ctx context.Context, k consent.StreamKey) (HeadRecord, error) {
+	if err := rw.readable(k); err != nil {
+		return HeadRecord{}, err
 	}
 	var h HeadRecord
 	rec := record.NewRecordWithData(HeadKey(k), &h)
 	if err := rw.r.GetMulti(ctx, []record.Record{rec}); err != nil { // GetMulti: a missing head is no error
-		return 0, err
+		return HeadRecord{}, err
 	}
-	if rec.Exists() && (h.Product != k.Product || h.Series != k.Series || h.UserID != string(k.User) || h.Seq < 0 || h.Seq > HardMaxEvents) {
-		return 0, fmt.Errorf("%w: head %+v of %+v", ErrCorruptStream, h, k)
-	}
-	if !rec.Exists() {
-		h.Seq = 0
+	if err := checkHead(k, &h, rec.Exists()); err != nil {
+		return HeadRecord{}, err
 	}
 	rw.reads[k] = h.Seq
-	return h.Seq, nil
+	return h, nil
 }
 
 // Head implements consent4meetingus.ReadWriter.
 func (rw *ReadWriter) Head(ctx context.Context, k consent.StreamKey) (int, error) {
-	return rw.head(ctx, k)
+	h, err := rw.head(ctx, k)
+	return h.Seq, err
+}
+
+// Decisive reads the summaries of the streams of users (base with each
+// user) for occurrence occ: two small documents per stream, one GetMulti,
+// whatever a stream's length (the recording gate's and the views' read
+// side). Each stream's head counts as read (an Append to it is checked
+// against it).
+func (rw *ReadWriter) Decisive(ctx context.Context, base consent.StreamKey, users []consent.UserID, occ consent.OccurrenceID) (map[consent.UserID]Summary, error) {
+	heads := make([]HeadRecord, len(users))
+	calls := make([]CallRecord, len(users))
+	recs := make([]record.Record, 0, 2*len(users))
+	keys := make([]consent.StreamKey, len(users))
+	for i, u := range users {
+		keys[i] = base
+		keys[i].User = u
+		if err := rw.readable(keys[i]); err != nil {
+			return nil, err
+		}
+		recs = append(recs, record.NewRecordWithData(HeadKey(keys[i]), &heads[i]), record.NewRecordWithData(CallKey(keys[i], occ), &calls[i]))
+	}
+	if err := rw.r.GetMulti(ctx, recs); err != nil {
+		return nil, err
+	}
+	out := make(map[consent.UserID]Summary, len(users))
+	for i, k := range keys {
+		h, cr := &heads[i], &calls[i]
+		if err := checkHead(k, h, recs[2*i].Exists()); err != nil {
+			return nil, err
+		}
+		call := []EventRecord(nil)
+		if recs[2*i+1].Exists() {
+			ok := cr.Product == k.Product && cr.Series == k.Series && cr.UserID == string(k.User) && cr.Occurrence == string(occ)
+			for _, d := range cr.Decisive {
+				ok = ok && d.UserID == h.UserID && d.Seq >= 1 && d.Seq <= h.Seq
+			}
+			if !ok {
+				return nil, fmt.Errorf("%w: call summary %s of %+v", ErrCorruptStream, occ, k)
+			}
+			call = cr.Decisive
+		}
+		sum := Summary{Seq: h.Seq, Invalid: h.Invalid, Series: events(h.Decisive), Call: events(call)}
+		if h.Last != nil {
+			last := h.Last.event()
+			sum.Last = &last
+		}
+		rw.reads[k] = h.Seq
+		out[k.User] = sum
+	}
+	return out, nil
 }
 
 // Load implements consent4meetingus.ReadWriter.
@@ -239,10 +397,18 @@ func (rw *ReadWriter) Load(ctx context.Context, k consent.StreamKey) ([]consent.
 }
 
 // LoadStored is Load with every event's annex.
+//
+// It checks the head's summary against the events it loaded (a summary
+// that does not match its stream is a corrupt stream: fail closed).
 func (rw *ReadWriter) LoadStored(ctx context.Context, k consent.StreamKey) ([]Stored, error) {
-	n, err := rw.head(ctx, k)
-	if err != nil || n == 0 {
+	h, err := rw.head(ctx, k)
+	n := h.Seq
+	if err != nil {
 		return nil, err
+	}
+	if n == 0 {
+		rw.loaded[k] = nil
+		return nil, nil
 	}
 	data := make([]EventRecord, n)
 	recs := make([]record.Record, n)
@@ -259,6 +425,19 @@ func (rw *ReadWriter) LoadStored(ctx context.Context, k consent.StreamKey) ([]St
 		}
 		out[i] = Stored{Event: data[i].event(), Annex: data[i].Annex}
 	}
+	all := make([]consent.Event, n)
+	for i, st := range out {
+		all[i] = st.Event
+	}
+	want := records(consent.SeriesDecisive(all))
+	same := len(want) == len(h.Decisive) && h.Invalid == !consent.ValidStream(all, k.User) && *h.Last == toRecord(all[n-1], Annex{})
+	for i := 0; same && i < len(want); i++ {
+		same = want[i] == h.Decisive[i]
+	}
+	if !same {
+		return nil, fmt.Errorf("%w: the head's summary does not match %+v", ErrCorruptStream, k)
+	}
+	rw.loaded[k] = all
 	return out, nil
 }
 
@@ -277,12 +456,21 @@ func (rw *ReadWriter) AppendStored(ctx context.Context, k consent.StreamKey, exp
 	h, read := rw.reads[k]
 	if !read {
 		var err error // the head read an Append does first
-		if h, err = rw.head(ctx, k); err != nil {
+		var hr HeadRecord
+		if hr, err = rw.head(ctx, k); err != nil {
 			return err
 		}
+		h = hr.Seq
 	}
 	if h != expectedSeq {
 		return consent.ErrSequenceConflict
+	}
+	prev, loaded := rw.loaded[k]
+	if !loaded { // the summaries are recomputed from the whole stream
+		if _, err := rw.LoadStored(ctx, k); err != nil {
+			return err
+		}
+		prev = rw.loaded[k]
 	}
 	blocking := true
 	for i, e := range events {
@@ -298,9 +486,20 @@ func (rw *ReadWriter) AppendStored(ctx context.Context, k consent.StreamKey, exp
 	if at.IsZero() {
 		at = events[len(events)-1].At
 	}
-	recs := make([]record.Record, 0, len(events)+1)
+	all := append(append([]consent.Event{}, prev...), events...)
+	last := toRecord(all[n-1], Annex{})
+	recs := make([]record.Record, 0, 2*len(events)+1)
 	recs = append(recs, record.NewRecordWithData(HeadKey(k), &HeadRecord{Product: k.Product, Series: k.Series, UserID: string(k.User), Seq: n,
-		UpdatedAt: consent.Normalize(at)}))
+		UpdatedAt: consent.Normalize(at), V: SummaryVersion, Invalid: !consent.ValidStream(all, k.User),
+		Decisive: records(consent.SeriesDecisive(all)), Last: &last}))
+	touched := map[consent.OccurrenceID]bool{}
+	for _, e := range events {
+		if o := e.Scope.Occurrence; (e.Type == consent.EventAnswered || e.Type == consent.EventWithdrawn) && e.Scope.Kind == consent.ScopeCall && !touched[o] {
+			touched[o] = true
+			recs = append(recs, record.NewRecordWithData(CallKey(k, o), &CallRecord{Product: k.Product, Series: k.Series, UserID: string(k.User),
+				Occurrence: string(o), Decisive: records(consent.CallDecisive(all, o))}))
+		}
+	}
 	for i, e := range events {
 		var a Annex
 		if i < len(annexes) {
@@ -310,6 +509,7 @@ func (rw *ReadWriter) AppendStored(ctx context.Context, k consent.StreamKey, exp
 		recs = append(recs, record.NewRecordWithData(EventKey(k, e.Seq), &r))
 	}
 	rw.written[k] = true // from here on the transaction writes: no more reads
+	rw.loaded[k], rw.reads[k] = all, n
 	return rw.tx.SetMulti(ctx, recs)
 }
 

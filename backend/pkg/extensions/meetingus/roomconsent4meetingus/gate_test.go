@@ -282,10 +282,7 @@ func TestConcurrentRefusals(t *testing.T) {
 // An invalid (but loadable) stream refuses every Apply: a no fails typed.
 func TestInvalidStreamRefusesAndBlocks(t *testing.T) {
 	e := asked(t, ScopeSeries)
-	k := streamKey(loc, series, "u2")
-	bad := consentstore4meetingus.EventRecord{Seq: 1, CommandID: "", Purpose: "recording", Type: "withdrawn", UserID: "u2", ScopeKind: "series"}
-	e.put(consentstore4meetingus.HeadKey(k), &consentstore4meetingus.HeadRecord{Product: string(product), Series: series, UserID: "u2", Seq: 1})
-	e.put(consentstore4meetingus.EventKey(k, 1), &bad)
+	e.invalidStream("u2")
 	if _, err := e.cs.Answer(e.ctx, AnswerRequest{UserID: "u2", Location: loc, Choice: NoSeries}); !errors.Is(err, consent.ErrBlockingNotPersisted) {
 		t.Fatal(err)
 	}
@@ -385,9 +382,7 @@ func TestMembershipEndWithdrawal(t *testing.T) {
 	}
 	e.db.setFault(nil)
 	// an invalid stream: Apply refuses, typed
-	k := streamKey(loc, series, "u9")
-	e.put(consentstore4meetingus.HeadKey(k), &consentstore4meetingus.HeadRecord{Product: string(product), Series: series, UserID: "u9", Seq: 1})
-	e.put(consentstore4meetingus.EventKey(k, 1), &consentstore4meetingus.EventRecord{Seq: 1, UserID: "u9"})
+	e.invalidStream("u9")
 	w9 := w
 	w9.UserID = "u9"
 	if err := e.cs.Withdraw(e.ctx, w9); !errors.Is(err, consent.ErrBlockingNotPersisted) {

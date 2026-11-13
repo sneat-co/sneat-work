@@ -9,6 +9,7 @@ import (
 	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-go-core/facade"
 
+	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/consentstore4meetingus"
 	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/room4meetingus"
 )
@@ -22,6 +23,20 @@ const (
 	// MaxCallAsks bounds the call requests of a series held at once
 	// (lapsed ones are dropped on every write).
 	MaxCallAsks = 16
+	// MaxCallAsksPerAsker bounds one person's open call requests in a
+	// series (with the one series request, so one member cannot fill the
+	// series' requests and lock the others out; PR 81 m4).
+	MaxCallAsksPerAsker = 2
+)
+
+// Request refusal reasons.
+const (
+	// ReasonRequestConflict: the request id was used for a request of
+	// another scope or call (PR 81 m6).
+	ReasonRequestConflict = "request_conflict"
+	// ReasonRequestLimit: the asker holds MaxCallAsksPerAsker open call
+	// requests in the series already.
+	ReasonRequestLimit = "request_limit"
 )
 
 // Outcomes of a request or an answer.
@@ -69,7 +84,7 @@ func (s *Service) Ask(ctx context.Context, req AskRequest) (AskResult, error) {
 	var reason string
 	err := facade.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		now := s.room.Now()
-		st, err := s.read(ctx, tx, b, req.Location, req.UserID, now)
+		st, err := s.read(ctx, tx, consentstore4meetingus.OnRead(tx), b, req.Location, req.UserID, now)
 		if err != nil {
 			return err
 		}
@@ -115,7 +130,14 @@ func decideAsk(st *state, req AskRequest, now time.Time) (string, *RequestsRecor
 	if req.Scope == ScopeCall {
 		slot = reqs.callAsk(req.MeetingID)
 	}
-	if slot.open(now) {
+	// a request id names one request: the same id for another scope or
+	// call is a conflict, never a second request
+	for _, a := range append([]*Ask{reqs.SeriesAsk}, callAsks(&reqs)...) {
+		if a != nil && a != slot && a.AskedBy == req.UserID && a.ClientRequestID == req.RequestID {
+			return ReasonRequestConflict, nil, nil
+		}
+	}
+	if slot.live(st.occ.Start, now) {
 		switch {
 		case slot.AskedBy != req.UserID:
 			return ReasonRequestOpen, nil, nil
@@ -139,19 +161,33 @@ func decideAsk(st *state, req AskRequest, now time.Time) (string, *RequestsRecor
 	if !out.SeriesAsk.open(now) {
 		out.SeriesAsk = nil
 	}
+	mine := 0
 	for _, a := range reqs.CallAsks {
 		replaced := req.Scope == ScopeCall && a.MeetingID == req.MeetingID
 		if a.open(now) && !replaced {
 			out.CallAsks = append(out.CallAsks, a)
+			if a.AskedBy == req.UserID {
+				mine++
+			}
 		}
 	}
-	if req.Scope == ScopeSeries {
+	switch {
+	case req.Scope == ScopeSeries:
 		out.SeriesAsk = &ask
-	} else {
-		if len(out.CallAsks) >= MaxCallAsks {
-			return string(c.ReasonRoomBusy), nil, nil
-		}
-		out.CallAsks = append(out.CallAsks, ask)
+		return "", &out, nil
+	case mine >= MaxCallAsksPerAsker:
+		return ReasonRequestLimit, nil, nil
+	case len(out.CallAsks) >= MaxCallAsks:
+		return string(c.ReasonRoomBusy), nil, nil
 	}
+	out.CallAsks = append(out.CallAsks, ask)
 	return "", &out, nil
+}
+
+func callAsks(r *RequestsRecord) []*Ask {
+	out := make([]*Ask, len(r.CallAsks))
+	for i := range r.CallAsks {
+		out[i] = &r.CallAsks[i]
+	}
+	return out
 }

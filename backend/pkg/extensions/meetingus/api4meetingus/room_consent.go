@@ -72,16 +72,25 @@ type ConsentDisclosureRef struct {
 	Kind      string `json:"kind"`
 }
 
+// ConsentOccurrenceRef is the view's occurrence, echoed unchanged.
+type ConsentOccurrenceRef struct {
+	ID    string `json:"id"`
+	Start string `json:"start"`
+}
+
 // RoomConsentAnswerRequest is the room_consent_answer body. RequestID is
 // the open request's id (the view's request.requestId; a yes needs it);
-// BasedOnSeq the view's basedOnSeq; Disclosure the view's disclosure. A
-// refusal or a withdrawal is accepted without them.
+// BasedOnSeq the view's basedOnSeq; Disclosure the disclosure of the
+// prompt shown (the view's request.disclosure); Occurrence the view's
+// occurrence (a yes_call needs it). A refusal or a withdrawal is accepted
+// without them.
 type RoomConsentAnswerRequest struct {
 	RoomRequest
 	RequestID  string               `json:"requestId,omitempty"`
 	Choice     string               `json:"choice"`
 	BasedOnSeq int                  `json:"basedOnSeq"`
 	Disclosure ConsentDisclosureRef `json:"disclosure"`
+	Occurrence ConsentOccurrenceRef `json:"occurrence"`
 }
 
 // Validate checks required fields.
@@ -117,6 +126,6 @@ func roomConsentAnswer(svc ConsentService) http.HandlerFunc {
 		d := req.Disclosure
 		return svc.Answer(ctx, roomconsent4meetingus.AnswerRequest{UserID: userID, Location: req.location(), RequestID: req.RequestID,
 			Choice: roomconsent4meetingus.Choice(req.Choice), WordingID: d.WordingID, Locale: d.Locale, Version: d.Version, Hash: d.Hash,
-			Kind: d.Kind, BasedOnSeq: req.BasedOnSeq})
+			Kind: d.Kind, BasedOnSeq: req.BasedOnSeq, OccurrenceID: req.Occurrence.ID, OccurrenceStart: req.Occurrence.Start})
 	})
 }

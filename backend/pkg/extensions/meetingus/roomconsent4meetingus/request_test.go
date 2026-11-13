@@ -24,7 +24,7 @@ func TestAskSeriesAndReplay(t *testing.T) {
 	req := AskRequest{UserID: "u1", Location: loc, RequestID: "ask-request-000001", Scope: ScopeSeries}
 	res, err := e.cs.Ask(e.ctx, req)
 	if err != nil || res.Outcome != OutcomeRequested || res.View.Request == nil || res.View.Request.Scope != ScopeSeries ||
-		res.View.Request.AskedBy != "c-u1" || res.View.Request.OccurrenceID != meetingID || res.View.Request.OccurrenceStart != "2027-01-15T09:00:00.000Z" ||
+		res.View.Request.AskedBy != "c-u1" || res.View.Request.OccurrenceID != meetingID || res.View.Request.OccurrenceStart != "2027-01-15T09:00:00.000000Z" ||
 		res.View.Request.Disclosure == nil || res.View.Recording != RecordingWaiting {
 		t.Fatalf("%+v %v", res, err)
 	}

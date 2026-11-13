@@ -39,12 +39,20 @@ type DisclosureSubject struct {
 //     string (at most 1024 bytes of UTF-8), a bool, or an integer within
 //     plus or minus 2^53-1. Anything else is an invalid disclosure: the room
 //     offers no consent and records nothing.
+//   - TextDigests (optional, RECOMMENDED) maps each locale to the product's
+//     digest of the wording text it renders there: 64 lower-case hex
+//     characters, e.g. the SHA-256 of the rendered template. The room
+//     hashes it with the locale, so a text edit changes what a consent
+//     names even when a version bump is forgotten. When given it must name
+//     every locale. Without it the hash covers the wording id, not the text:
+//     the version rule above is then the product's whole obligation.
 type ConsentDisclosure struct {
-	WordingID string
-	Locales   []string
-	Version   int
-	Kind      SessionKind
-	Facts     map[string]any
+	WordingID   string
+	Locales     []string
+	Version     int
+	Kind        SessionKind
+	Facts       map[string]any
+	TextDigests map[string]string
 }
 
 // DisclosureSource is the product's disclosure port. Read-only, all reads

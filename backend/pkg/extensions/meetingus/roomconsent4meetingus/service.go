@@ -27,6 +27,7 @@ import (
 // Service is the consent service of a room service.
 type Service struct {
 	room *room4meetingus.Service
+	dlog *logLimiter // the invalid-disclosure log, per room (PR 81 m3)
 }
 
 // New returns the consent service of room.
@@ -34,10 +35,19 @@ func New(room *room4meetingus.Service) (*Service, error) {
 	if room == nil {
 		return nil, room4meetingus.ErrInvalidConfig
 	}
-	return &Service{room: room}, nil
+	return &Service{room: room, dlog: newLogLimiter()}, nil
 }
 
-var errNotMember = errors.New("roomconsent4meetingus: not a member")
+var (
+	errNotMember = errors.New("roomconsent4meetingus: not a member")
+	// ErrInvalidSeries: the schedule's series id is not one the consent
+	// store can key (consentstore4meetingus.ValidKey): consent is
+	// unavailable for the series and nothing is recorded (PR 81 M3).
+	ErrInvalidSeries = errors.New("roomconsent4meetingus: series id the consent store cannot key")
+	// ErrEpochNotCurrent: MayRecordNow was asked about an epoch that is not
+	// the room's current one (PR 81 m2).
+	ErrEpochNotCurrent = errors.New("roomconsent4meetingus: not the room's current epoch")
+)
 
 func (s *Service) binding(loc room4meetingus.Location) (room4meetingus.ProductBinding, bool) {
 	b, ok := s.room.Product(loc.Product)
@@ -60,39 +70,52 @@ func unavailable(err error) error {
 }
 
 // current is the product's current disclosure, validated and hashed per
-// locale.
+// locale, for a series prompt and for a call prompt of the room's
+// occurrence (whose hash also covers the call's id and start, B1).
 type current struct {
 	wordingID string
 	version   int
 	kind      c.SessionKind
 	facts     string            // canonical facts JSON
 	locales   []string          // normalised, in the product's order (the first is the default)
-	byLocale  map[string]string // locale -> hash
+	byLocale  map[string]string // locale -> series prompt hash
+	call      map[string]string // locale -> call prompt hash (the room's occurrence)
 }
 
-// disclosure is the domain disclosure of a locale.
-func (cur *current) disclosure(locale string) consent.Disclosure {
-	return consent.Disclosure{Version: cur.version, Hash: cur.byLocale[locale], Kind: consent.Kind(cur.kind)}
+// disclosure is the domain disclosure of a locale (call: of a call prompt).
+func (cur *current) disclosure(locale string, call bool) consent.Disclosure {
+	h := cur.byLocale[locale]
+	if call {
+		h = cur.call[locale]
+	}
+	return consent.Disclosure{Version: cur.version, Hash: h, Kind: consent.Kind(cur.kind)}
 }
 
-// all is the domain disclosure of every locale.
+// all is every current domain disclosure: each locale's series and call
+// prompt (a "yes" counts under the one it was given to).
 func (cur *current) all() []consent.Disclosure {
-	out := make([]consent.Disclosure, len(cur.locales))
-	for i, l := range cur.locales {
-		out[i] = cur.disclosure(l)
+	out := make([]consent.Disclosure, 0, 2*len(cur.locales))
+	for _, l := range cur.locales {
+		out = append(out, cur.disclosure(l, false), cur.disclosure(l, true))
 	}
 	return out
 }
 
-// validate checks and hashes a product disclosure against the schedule's kind.
-func validate(d c.ConsentDisclosure, kind c.SessionKind) (*current, error) {
+// validate checks and hashes a product disclosure against the schedule's
+// kind, for the room's occurrence.
+func validate(d c.ConsentDisclosure, kind c.SessionKind, occ Occurrence) (*current, error) {
 	if d.Kind != kind {
 		return nil, fmt.Errorf("%w: kind %q, the schedule's %q", ErrInvalidDisclosure, d.Kind, kind)
 	}
 	if len(d.Locales) == 0 || len(d.Locales) > MaxLocales {
 		return nil, fmt.Errorf("%w: %d locales", ErrInvalidDisclosure, len(d.Locales))
 	}
-	cur := &current{wordingID: d.WordingID, version: d.Version, kind: d.Kind, byLocale: map[string]string{}}
+	digests := map[string]string{}
+	for raw, dg := range d.TextDigests {
+		l, _ := NormalizeLocale(raw)
+		digests[l] = dg
+	}
+	cur := &current{wordingID: d.WordingID, version: d.Version, kind: d.Kind, byLocale: map[string]string{}, call: map[string]string{}}
 	for _, raw := range d.Locales {
 		l, ok := NormalizeLocale(raw)
 		if !ok {
@@ -101,13 +124,25 @@ func validate(d c.ConsentDisclosure, kind c.SessionKind) (*current, error) {
 		if _, dup := cur.byLocale[l]; dup {
 			continue
 		}
-		canon, facts, err := Canonical(d.WordingID, l, d.Version, d.Kind, d.Facts)
+		in := CanonicalInput{WordingID: d.WordingID, Locale: l, Version: d.Version, Kind: d.Kind, Facts: d.Facts, TextDigest: digests[l]}
+		if len(d.TextDigests) > 0 && in.TextDigest == "" {
+			return nil, fmt.Errorf("%w: no text digest for %q", ErrInvalidDisclosure, l)
+		}
+		canon, facts, err := CanonicalOf(in)
+		if err != nil {
+			return nil, err
+		}
+		in.Occurrence = &occ
+		callCanon, _, err := CanonicalOf(in)
 		if err != nil {
 			return nil, err
 		}
 		cur.facts = facts
-		cur.byLocale[l] = Hash(canon)
+		cur.byLocale[l], cur.call[l] = Hash(canon), Hash(callCanon)
 		cur.locales = append(cur.locales, l)
+	}
+	if len(digests) > len(cur.locales) {
+		return nil, fmt.Errorf("%w: text digests for locales it lacks", ErrInvalidDisclosure)
 	}
 	return cur, nil
 }
@@ -118,15 +153,26 @@ type state struct {
 	sched  c.Schedule
 	series string
 	occ    consent.Occurrence
-	cur    *current // nil: no valid current disclosure (discErr)
+	cur    *current // nil: no valid current disclosure (disc)
 	disc   error
+	badKey bool // the series cannot be keyed: nothing is read or stored
 	gate   *room4meetingus.GateRecord
 	reqs   RequestsRecord
 	reqRec record.Record
+	hold   HoldRecord // the viewer's reductions the room holds for this meeting
 	key    consent.StreamKey
+	rw     *consentstore4meetingus.ReadWriter
+	own    consentstore4meetingus.Summary // the viewer's stream, decisive for occ
+	// stream and events are the viewer's whole stream (answer transactions
+	// only; the views read the summary).
 	stream []consentstore4meetingus.Stored
 	events []consent.Event
 	rights c.RecordingRights
+}
+
+// occurrence is the room's call as the wire names it.
+func (st *state) occurrence() Occurrence {
+	return Occurrence{ID: string(st.occ.ID), Start: st.occ.Start}
 }
 
 // seriesOf is the schedule's series, or the meeting itself without one.
@@ -156,27 +202,48 @@ func (s *Service) readSchedule(ctx context.Context, tx dal.ReadTransaction, b ro
 	}
 	st.sched, st.series = sched, seriesOf(sched, loc.MeetingID)
 	st.occ = consent.Occurrence{ID: consent.OccurrenceID(loc.MeetingID), Start: consent.Normalize(sched.StartsAt)}
+	if st.badKey = !consentstore4meetingus.ValidKey(streamKey(loc, st.series, "u")); st.badKey {
+		st.disc = ErrInvalidSeries
+		s.logDisclosure(ctx, loc, st.disc)
+		return nil
+	}
 	d, err := b.Disclosure.CurrentDisclosure(ctx, room4meetingus.ReadOnly(tx), c.DisclosureSubject{Subject: subj, SeriesID: st.series})
 	if err == nil {
-		st.cur, err = validate(d, sched.Kind)
+		st.cur, err = validate(d, sched.Kind, st.occurrence())
 	}
 	if err != nil {
 		st.disc = err
-		logus.Errorf(ctx, "roomconsent4meetingus: no valid disclosure for %s/%s/%s: %v", loc.Product, loc.SpaceID, loc.MeetingID, err)
+		s.logDisclosure(ctx, loc, err)
 	}
 	return nil
 }
 
-// readRoom reads the room's gate (if any) and the series' requests.
-func readRoom(ctx context.Context, tx dal.ReadTransaction, loc room4meetingus.Location, st *state) error {
+// logDisclosure logs a room's disclosure failure at most once per
+// LogInterval (it repeats on every view and answer).
+func (s *Service) logDisclosure(ctx context.Context, loc room4meetingus.Location, err error) {
+	if ok, skipped := s.dlog.allow(loc, s.room.Now()); ok {
+		logus.Errorf(ctx, "roomconsent4meetingus: no valid disclosure for %s/%s/%s (%d held back): %v", loc.Product, loc.SpaceID, loc.MeetingID,
+			skipped, err)
+	}
+}
+
+// readRoom reads the room's gate (if any), the series' requests and the
+// viewer's held reductions.
+func readRoom(ctx context.Context, tx dal.ReadTransaction, loc room4meetingus.Location, userID string, st *state) error {
 	room := &room4meetingus.RoomRecord{}
 	roomRec := record.NewRecordWithData(room4meetingus.RoomKey(loc), room)
 	st.reqRec = record.NewRecordWithData(RequestsKey(loc, st.series), &st.reqs)
-	if err := tx.GetMulti(ctx, []record.Record{roomRec, st.reqRec}); err != nil {
+	holdRec := record.NewRecordWithData(HoldKey(loc, userID), &st.hold)
+	if err := tx.GetMulti(ctx, []record.Record{roomRec, st.reqRec, holdRec}); err != nil {
 		return err
 	}
 	if st.reqRec.Exists() && (st.reqs.Product != string(loc.Product) || st.reqs.Series != st.series) {
 		return fmt.Errorf("requests record of %s names %s/%s", st.series, st.reqs.Product, st.reqs.Series)
+	}
+	if !holdRec.Exists() {
+		st.hold = HoldRecord{}
+	} else if !st.hold.of(loc, userID) {
+		return fmt.Errorf("hold record of %s names %s/%s/%s", userID, st.hold.Product, st.hold.MeetingID, st.hold.UserID)
 	}
 	if !roomRec.Exists() || room.CurrentEpoch < 1 {
 		return nil
@@ -193,12 +260,13 @@ func readRoom(ctx context.Context, tx dal.ReadTransaction, loc room4meetingus.Lo
 	return nil
 }
 
-// read reads everything a viewer's consent depends on through tx, reads
-// only: membership (errNotMember), schedule, disclosure, gate, requests,
-// the viewer's stream and the viewer's recording rights.
-func (s *Service) read(ctx context.Context, tx dal.ReadTransaction, b room4meetingus.ProductBinding, loc room4meetingus.Location,
-	userID string, now time.Time) (*state, error) {
-	st := &state{}
+// read reads everything a viewer's consent depends on through rw's
+// transaction tx, reads only: membership (errNotMember), schedule,
+// disclosure, gate, requests, holds, the viewer's stream summary and the
+// viewer's recording rights.
+func (s *Service) read(ctx context.Context, tx dal.ReadTransaction, rw *consentstore4meetingus.ReadWriter, b room4meetingus.ProductBinding,
+	loc room4meetingus.Location, userID string, now time.Time) (*state, error) {
+	st := &state{rw: rw}
 	m, ok, err := s.room.AuthorizeMember(ctx, tx, b, userID, loc, now)
 	if err != nil {
 		return nil, err
@@ -210,19 +278,33 @@ func (s *Service) read(ctx context.Context, tx dal.ReadTransaction, b room4meeti
 	if err := s.readSchedule(ctx, tx, b, loc, st); err != nil {
 		return nil, err
 	}
-	if err := readRoom(ctx, tx, loc, st); err != nil {
+	if err := readRoom(ctx, tx, loc, userID, st); err != nil {
 		return nil, err
 	}
 	st.key = streamKey(loc, st.series, userID)
-	if st.stream, err = consentstore4meetingus.OnRead(tx).LoadStored(ctx, st.key); err != nil {
-		return nil, err
+	if !st.badKey {
+		sums, err := rw.Decisive(ctx, st.key, []consent.UserID{st.key.User}, st.occ.ID)
+		if err != nil {
+			return nil, err
+		}
+		st.own = sums[st.key.User]
+	}
+	st.rights = s.rights(ctx, tx, b, loc, st, userID)
+	return st, nil
+}
+
+// loadFull reads the viewer's whole stream (an answer transaction, after
+// read and before any write).
+func (st *state) loadFull(ctx context.Context) error {
+	var err error
+	if st.stream, err = st.rw.LoadStored(ctx, st.key); err != nil {
+		return err
 	}
 	st.events = make([]consent.Event, len(st.stream))
 	for i, e := range st.stream {
 		st.events[i] = e.Event
 	}
-	st.rights = s.rights(ctx, tx, b, loc, st, userID)
-	return st, nil
+	return nil
 }
 
 // rights asks the product's recording policy (none, or a failure: nobody
@@ -294,28 +376,41 @@ func population(gate *room4meetingus.GateRecord) (users []consent.UserID, unsafe
 	return slices.Compact(users), unsafe || gate.RecordingUnsafe()
 }
 
-// mayRecord evaluates the safety set of gate through tx: ok only when
-// everyone in it consents to occ under a current disclosure and the gate is
-// safe. The count is SERVER ONLY.
-func mayRecord(ctx context.Context, tx dal.ReadTransaction, loc room4meetingus.Location, series string, gate *room4meetingus.GateRecord,
-	occ consent.Occurrence, cur *current, now time.Time) (ok bool, blocking int, unsafe bool, err error) {
+// mayRecord evaluates the safety set of gate through rw: ok only when
+// everyone in it consents to occ under a current disclosure, none of them
+// has a held reduction for this meeting or a closed stream, and the gate is
+// safe. It reads two summary documents and one hold document per person,
+// whatever their streams' lengths. The count is SERVER ONLY.
+func mayRecord(ctx context.Context, tx dal.ReadTransaction, rw *consentstore4meetingus.ReadWriter, loc room4meetingus.Location, series string,
+	gate *room4meetingus.GateRecord, occ consent.Occurrence, cur *current, now time.Time) (ok bool, blocking int, unsafe bool, err error) {
 	users, unsafe := population(gate)
-	rw := consentstore4meetingus.OnRead(tx)
-	streams, err := consent.LoadStreams(ctx, rw, streamKey(loc, series, ""), users)
+	sums, err := rw.Decisive(ctx, streamKey(loc, series, ""), users, occ.ID)
 	if err != nil {
 		return false, 0, unsafe, err
 	}
-	ok, blocking = consent.MayRecordAny(users, streams, occ, cur.all(), now)
-	return ok && !unsafe, blocking, unsafe, nil
+	holds, err := readHolds(ctx, tx, loc, users)
+	if err != nil {
+		return false, 0, unsafe, err
+	}
+	for _, u := range users {
+		sum := sums[u]
+		if sum.Closed() || holds[u] || !consent.EffectiveAny(sum.Events(), u, occ, cur.all(), now).Consented {
+			blocking++
+		}
+	}
+	return len(users) > 0 && blocking == 0 && !unsafe, blocking, unsafe, nil
 }
 
 // MayRecordNow is the recording interlock's read side (for F25): whether
 // the room's epoch may be recorded at the room's now. It reads, through tx,
-// the epoch's gate, the schedule, the current disclosure and the stream of
-// every person in the safety set (live and superseded credentials, open
-// admissions, known connections): call it inside the transaction that
-// writes the recording command, so a concurrent withdrawal conflicts with
-// it (consent4meetingus's interlock). ok needs every one of them to consent
+// the room (epoch must be its current one, else ErrEpochNotCurrent), the
+// epoch's gate, the schedule (a cancelled meeting is never recorded), the
+// current disclosure, and for every person in the safety set (live and
+// superseded credentials until retired, open admissions, known
+// connections) their stream summary and held reductions: call it inside the
+// transaction that writes the recording command, so a concurrent
+// withdrawal (which always rewrites the stream's head) conflicts with it
+// (consent4meetingus's interlock). ok needs every one of them to consent
 // and the gate to be safe (unsafe: RecordingUnsafe or a connection the gate
 // cannot map to a person). blocking is SERVER ONLY: never show it, or
 // anything derived from it, to participants. Any failure is an error and
@@ -332,13 +427,20 @@ func (s *Service) MayRecordNow(ctx context.Context, tx dal.ReadTransaction, loc 
 	if st.cur == nil {
 		return false, 0, false, st.disc
 	}
+	room := &room4meetingus.RoomRecord{}
 	gate := &room4meetingus.GateRecord{}
+	roomRec := record.NewRecordWithData(room4meetingus.RoomKey(loc), room)
 	gateRec := record.NewRecordWithData(room4meetingus.EpochKey(loc, epoch), gate)
-	if err = tx.GetMulti(ctx, []record.Record{gateRec}); err != nil {
+	if err = tx.GetMulti(ctx, []record.Record{roomRec, gateRec}); err != nil {
 		return false, 0, false, err
 	}
-	if !gateRec.Exists() {
+	switch {
+	case !roomRec.Exists() || room.CurrentEpoch != epoch:
+		return false, 0, false, fmt.Errorf("%w: epoch %d", ErrEpochNotCurrent, epoch)
+	case !gateRec.Exists():
 		return false, 0, false, fmt.Errorf("roomconsent4meetingus: epoch %d has no gate", epoch)
+	case st.sched.Cancelled:
+		return false, 0, false, nil
 	}
-	return mayRecord(ctx, tx, loc, st.series, gate, st.occ, st.cur, s.room.Now())
+	return mayRecord(ctx, tx, consentstore4meetingus.OnRead(tx), loc, st.series, gate, st.occ, st.cur, s.room.Now())
 }

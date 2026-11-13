@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
 )
@@ -38,7 +39,8 @@ func golden(t *testing.T, name string, v any) {
 func answerBody(req AnswerRequest) map[string]any {
 	return map[string]any{"product": string(req.Product), "spaceID": string(req.SpaceID), "meetingID": req.MeetingID,
 		"requestId": req.RequestID, "choice": string(req.Choice), "basedOnSeq": req.BasedOnSeq,
-		"disclosure": map[string]any{"wordingId": req.WordingID, "locale": req.Locale, "version": req.Version, "hash": req.Hash, "kind": req.Kind}}
+		"disclosure": map[string]any{"wordingId": req.WordingID, "locale": req.Locale, "version": req.Version, "hash": req.Hash, "kind": req.Kind},
+		"occurrence": map[string]any{"id": req.OccurrenceID, "start": req.OccurrenceStart}}
 }
 
 // TestWireGoldens pins the room_consent, room_consent_request and
@@ -68,6 +70,20 @@ func TestWireGoldens(t *testing.T) {
 	e.disc.Set(c.ConsentDisclosure{}, os.ErrNotExist)
 	unavailable := e.view("u2")
 
+	// a call request: its prompt hash covers the call; a yes_call to a call
+	// moved since the view is refused state_changed (B1)
+	ec := newEnv(t)
+	ec.inRoom(gateWith("u1", "u2", "u3"))
+	ec.ask("u1", ScopeCall)
+	callView := ec.view("u2")
+	yesCall := ec.answerReq("u2", YesCall)
+	moved := ec.answerReq("u3", YesCall)
+	recordedCall := ec.answer(yesCall)
+	s := baseSchedule()
+	s.StartsAt, s.EndsAt = s.StartsAt.Add(time.Hour), s.EndsAt.Add(time.Hour)
+	ec.sched.Set(s, nil)
+	movedRefused := ec.answer(moved)
+
 	golden(t, "consent-view-wire.json", struct {
 		Fresh              View `json:"fresh"`
 		Open               View `json:"open"`
@@ -78,9 +94,10 @@ func TestWireGoldens(t *testing.T) {
 		RequestBody        any  `json:"requestBody"`
 		Requested          any  `json:"requested"`
 		RequestRefused     any  `json:"requestRefused"`
+		CallRequest        View `json:"callRequest"`
 	}{fresh, open, nm, unsupported, notFound, unavailable,
 		map[string]any{"product": string(product), "spaceID": space, "meetingID": meetingID, "requestID": "ask-request-000001", "scope": "series"},
-		asked, refusedAsk})
+		asked, refusedAsk, callView})
 	golden(t, "consent-answer-wire.json", struct {
 		YesBody      any          `json:"yesBody"`
 		Recorded     AnswerResult `json:"recorded"`
@@ -89,5 +106,10 @@ func TestWireGoldens(t *testing.T) {
 		Refused      AnswerResult `json:"refused"`
 		NoBody       any          `json:"noBody"`
 		NoMismatched AnswerResult `json:"noMismatched"`
-	}{answerBody(yes), recorded, replayed, answerBody(stale), refused, answerBody(no), mismatch})
+		YesCallBody  any          `json:"yesCallBody"`
+		RecordedCall AnswerResult `json:"recordedCall"`
+		MovedBody    any          `json:"movedBody"`
+		MovedRefused AnswerResult `json:"movedRefused"`
+	}{answerBody(yes), recorded, replayed, answerBody(stale), refused, answerBody(no), mismatch, answerBody(yesCall), recordedCall, answerBody(moved),
+		movedRefused})
 }

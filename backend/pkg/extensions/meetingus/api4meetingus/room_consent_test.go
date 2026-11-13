@@ -137,13 +137,17 @@ func TestRoomConsentAnswerEndpoint(t *testing.T) {
 	setupMockVerify(t)
 	f := &fakeConsent{answer: roomconsent4meetingus.AnswerResult{Outcome: roomconsent4meetingus.OutcomeRecorded, Mismatch: true}}
 	h := consentRoutes(f)[RoomConsentAnswerPath]
-	bodies := goldenBodies(t, "consent-answer-wire.json", "yesBody", "noBody")
+	bodies := goldenBodies(t, "consent-answer-wire.json", "yesBody", "noBody", "yesCallBody")
 	rec := call(t, h, bodies[0])
 	a := f.gotA
 	if rec.Code != http.StatusOK || a.UserID != "u1" || a.Choice != roomconsent4meetingus.YesSeries || a.RequestID != "d8ee1041613510e578e9747194731be2" ||
 		a.WordingID != "cm-recording-consent-v1-draft" || a.Locale != "en" || a.Version != 1 || a.Kind != "group" || len(a.Hash) != 64 ||
 		a.BasedOnSeq != 0 || a.MeetingID != "sess1" {
 		t.Fatalf("%d %+v", rec.Code, a)
+	}
+	if rec = call(t, h, bodies[2]); rec.Code != http.StatusOK || f.gotA.Choice != roomconsent4meetingus.YesCall || f.gotA.OccurrenceID != "sess1" ||
+		f.gotA.OccurrenceStart != "2027-01-15T09:00:00.000000Z" {
+		t.Fatalf("the occurrence echo: %d %+v", rec.Code, f.gotA)
 	}
 	if !json.Valid(rec.Body.Bytes()) || rec.Body.String()[:40] != `{"outcome":"recorded","mismatch":true,"v` {
 		t.Fatal(rec.Body.String())
@@ -161,7 +165,12 @@ func TestRoomConsentAnswerEndpoint(t *testing.T) {
 	}
 	// a refusal that was not stored is told apart: the client must retry it
 	f.err = fmt.Errorf("%w: %w", consent.ErrBlockingNotPersisted, room4meetingus.ErrServiceUnavailable)
-	if rec = call(t, h, bodies[1]); rec.Code != http.StatusServiceUnavailable || rec.Body.String() != `{"error":"not_persisted"}` {
+	if rec = call(t, h, bodies[1]); rec.Code != http.StatusServiceUnavailable || rec.Body.String() != `{"error":"not_persisted","held":false}` ||
+		rec.Header().Get("Retry-After") != "2" {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
+	f.err = &roomconsent4meetingus.NotPersistedError{Held: true, Err: errors.New("schedule down")}
+	if rec = call(t, h, bodies[1]); rec.Code != http.StatusServiceUnavailable || rec.Body.String() != `{"error":"not_persisted","held":true}` {
 		t.Fatal(rec.Code, rec.Body.String())
 	}
 	f.err = errors.New("down")

@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
 )
@@ -20,8 +21,14 @@ type hashVectors struct {
 		Version   int            `json:"version"`
 		Kind      string         `json:"kind"`
 		Facts     map[string]any `json:"facts"`
-		Canonical string         `json:"canonical"`
-		Hash      string         `json:"hash"`
+		// TextDigest and Occurrence (a call prompt's) are optional inputs.
+		TextDigest string `json:"textDigest"`
+		Occurrence *struct {
+			ID    string `json:"id"`
+			Start string `json:"start"`
+		} `json:"occurrence"`
+		Canonical string `json:"canonical"`
+		Hash      string `json:"hash"`
 	} `json:"vectors"`
 }
 
@@ -32,11 +39,19 @@ func TestHashVectors(t *testing.T) {
 		t.Fatal(err)
 	}
 	var hv hashVectors
-	if err := json.Unmarshal(b, &hv); err != nil || hv.Scheme != Scheme || len(hv.Vectors) != 4 {
-		t.Fatal(hv.Scheme, err)
+	if err := json.Unmarshal(b, &hv); err != nil || hv.Scheme != Scheme || len(hv.Vectors) != 7 {
+		t.Fatal(hv.Scheme, len(hv.Vectors), err)
 	}
 	for _, v := range hv.Vectors {
-		can, facts, err := Canonical(v.WordingID, v.Locale, v.Version, c.SessionKind(v.Kind), v.Facts)
+		in := CanonicalInput{WordingID: v.WordingID, Locale: v.Locale, Version: v.Version, Kind: c.SessionKind(v.Kind), Facts: v.Facts, TextDigest: v.TextDigest}
+		if o := v.Occurrence; o != nil {
+			start, err := time.Parse(time.RFC3339Nano, o.Start)
+			if err != nil {
+				t.Fatal(err)
+			}
+			in.Occurrence = &Occurrence{ID: o.ID, Start: start}
+		}
+		can, facts, err := CanonicalOf(in)
 		if err != nil || can != v.Canonical || Hash(can) != v.Hash || !strings.Contains(can, `"facts":`+facts+`,`) {
 			t.Errorf("%s:\n got %s %s %v\nwant %s %s", v.Name, can, Hash(can), err, v.Canonical, v.Hash)
 		}
@@ -137,7 +152,7 @@ func TestNormalizeLocale(t *testing.T) {
 func TestValidateDisclosure(t *testing.T) {
 	d := baseDisclosure()
 	d.Locales = []string{"EN", "de", "en"} // normalised, deduplicated, in order
-	cur, err := validate(d, c.SessionGroup)
+	cur, err := validate(d, c.SessionGroup, testOcc)
 	if err != nil || len(cur.locales) != 2 || cur.locales[0] != "en" || cur.byLocale["en"] == cur.byLocale["de"] {
 		t.Fatal(cur, err)
 	}
@@ -150,8 +165,10 @@ func TestValidateDisclosure(t *testing.T) {
 	} {
 		d := baseDisclosure()
 		mod(&d)
-		if _, err := validate(d, c.SessionGroup); !errors.Is(err, ErrInvalidDisclosure) {
+		if _, err := validate(d, c.SessionGroup, testOcc); !errors.Is(err, ErrInvalidDisclosure) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 }
+
+var testOcc = Occurrence{ID: meetingID, Start: tStart}

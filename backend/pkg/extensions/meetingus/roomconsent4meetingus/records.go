@@ -73,22 +73,28 @@ func (r *RequestsRecord) callAsk(meetingID string) *Ask {
 	return nil
 }
 
-// open is the request a viewer of meetingID sees at now: the series ask
-// when open, else the meeting's call ask when open.
-func (r *RequestsRecord) open(meetingID string, now time.Time) *Ask {
+// live: a call ask is open and still about its call as scheduled now (a
+// rescheduled call's ask lapses: its prompt named the old date and time).
+func (a *Ask) live(start, now time.Time) bool {
+	return a.open(now) && (a.Scope != ScopeCall || a.OccurrenceStart.Equal(start))
+}
+
+// open is the request a viewer of meetingID (scheduled at start) sees at
+// now: the series ask when open, else the meeting's call ask when live.
+func (r *RequestsRecord) open(meetingID string, start, now time.Time) *Ask {
 	if r.SeriesAsk.open(now) {
 		return r.SeriesAsk
 	}
-	if a := r.callAsk(meetingID); a.open(now) {
+	if a := r.callAsk(meetingID); a.live(start, now) {
 		return a
 	}
 	return nil
 }
 
-// byID is the open ask with id at now (series or the meeting's call).
-func (r *RequestsRecord) byID(id, meetingID string, now time.Time) *Ask {
+// byID is the open ask with id at now (series, or the meeting's live call ask).
+func (r *RequestsRecord) byID(id, meetingID string, start, now time.Time) *Ask {
 	for _, a := range []*Ask{r.SeriesAsk, r.callAsk(meetingID)} {
-		if a.open(now) && a.ID == id {
+		if a.live(start, now) && a.ID == id {
 			return a
 		}
 	}
