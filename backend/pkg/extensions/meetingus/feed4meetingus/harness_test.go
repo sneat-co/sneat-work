@@ -350,7 +350,13 @@ func newEnv(t *testing.T, fakeOpts ...dailyfake.Option) *env {
 func newEnvSpan(t *testing.T, span time.Duration, fakeOpts ...dailyfake.Option) *env {
 	t.Helper()
 	e := &env{t: t, clk: &clock{t: tStart.Add(-5 * time.Minute)}, db: newRecDB()}
-	e.fake = dailyfake.New(e.clk.Now, append([]dailyfake.Option{dailyfake.WithWebhooks(hookKey)}, fakeOpts...)...)
+	// Presence drops a departure at once here (Daily lists it ~30 s longer):
+	// these tests pin the retirement rulings' timing. Under the real lag a
+	// readback still shows the slot, so retirement only comes later (a shown
+	// slot is never retired): conservative. The lag itself is pinned in
+	// room4meetingus (ban confirmation, extension, emptiness, device slots).
+	base := []dailyfake.Option{dailyfake.WithWebhooks(hookKey), dailyfake.WithPresenceLag(0)}
+	e.fake = dailyfake.New(e.clk.Now, append(base, fakeOpts...)...)
 	client, err := daily4meetingus.New(daily4meetingus.Config{Mode: p.ModeTest, RoomHost: "fake.daily.test",
 		APIKey: p.NewSecret(e.fake.APIKey()), HTTPClient: e.fake.Client(), Now: e.clk.Now, Retries: -1})
 	if err != nil {

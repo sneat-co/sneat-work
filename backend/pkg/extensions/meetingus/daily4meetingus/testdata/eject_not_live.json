@@ -1,0 +1,19 @@
+{
+  "provisional": true,
+  "name": "eject_not_live",
+  "request": {
+    "method": "POST",
+    "path": "/v1/rooms/grpt-abcdefghijklmnopqrstuvwxyz0123456789ABCD/eject",
+    "body": {
+      "ids": [
+        "fake-session-1"
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "ejectedIds": []
+    }
+  }
+}

@@ -208,7 +208,7 @@ func TestTokenTooShortIsNotRevealed(t *testing.T) {
 }
 
 func TestDeviceSlotsAndRetirement(t *testing.T) {
-	e := newEnv(t)
+	e := newPromptEnv(t)
 	issued := e.clk.Now()
 	a := e.mustAdmit("u1", 1)
 	b := e.mustAdmit("u1", 2)

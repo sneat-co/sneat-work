@@ -131,6 +131,9 @@ func (e *entry) ensure(ctx context.Context, epoch int, gate GateRecord) (GateRec
 			return nil
 		}
 		g.Provider = ProviderRecord{State: next, URL: pr.URL, Attempts: pr.Attempts, UpdatedAt: now}
+		if next == ProviderUnknown {
+			g.Provider.ClaimUntil = pr.ClaimUntil // a create with an unknown outcome may still apply until then
+		}
 		if next == ProviderReady {
 			g.Provider.URL = room.URL
 		}

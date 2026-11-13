@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -31,7 +32,14 @@ const (
 	maxBackoff     = 5 * time.Second
 	maxRetryAfter  = 3600 // seconds; clamps a hostile Retry-After before it is multiplied
 	maxEjectIDs    = 100
-	maxPresence    = 2 * p.MaxGroupConnections
+	// maxPresence bounds one presence page. It is a sanity bound against a
+	// runaway response, NOT a room-size check: Daily lists a departed
+	// connection for ~30 s and one user id up to 3 times (rejoins and
+	// displacement, measured 2026-11-13), so a full room of 12 with churn
+	// lists far more than 12 entries. 8 x 12 leaves twice the observed 3
+	// listings per connection, plus headroom; entries are then de-duplicated
+	// by user id.
+	maxPresence = 8 * p.MaxGroupConnections
 )
 
 // roomHostPattern admits Daily domains; *.daily.test is the reserved,
@@ -522,9 +530,12 @@ type presenceJSON struct {
 	JoinTime time.Time `json:"joinTime"`
 }
 
-// Presence lists live connections in one room via GET /rooms/{name}/presence
-// (PROVISIONAL shape {total_count, data[]}). The result is bounded and
-// total_count must equal the page, so a truncated list is never trusted.
+// Presence lists connections in one room via GET /rooms/{name}/presence
+// (shape {total_count, data[]}, confirmed 2026-11-13). The page is bounded
+// and total_count must equal it, so a truncated list is never trusted. The
+// list is conservative: departed connections stay listed for ~30 s, so it is
+// de-duplicated by provider user id (the latest join wins: with unique user
+// ids only the newest session of an id can be live) and is never a live count.
 func (c *Client) Presence(ctx context.Context, room string) ([]p.PresentParticipant, error) {
 	const op = "presence"
 	if !c.group(room) {
@@ -541,18 +552,32 @@ func (c *Client) Presence(ctx context.Context, room string) ([]p.PresentParticip
 		return nil, mismatch(op)
 	}
 	out := make([]p.PresentParticipant, 0, len(resp.Data))
+	at := map[string]int{} // user id -> index in out
 	for _, x := range resp.Data {
 		alias, slot, ok := p.SplitUserID(x.UserID)
 		if x.Room != room || !p.ValidOpaqueID(x.ID) || !ok || x.JoinTime.Unix() <= 0 || x.JoinTime.Year() >= 2100 {
 			return nil, mismatch(op)
 		}
-		out = append(out, p.PresentParticipant{SessionID: x.ID, UserID: x.UserID, Alias: alias, Slot: slot, JoinedAt: x.JoinTime})
+		pp := p.PresentParticipant{SessionID: x.ID, UserID: x.UserID, Alias: alias, Slot: slot, JoinedAt: x.JoinTime}
+		if i, dup := at[x.UserID]; dup {
+			if x.JoinTime.After(out[i].JoinedAt) {
+				out[i] = pp
+			}
+			continue
+		}
+		at[x.UserID] = len(out)
+		out = append(out, pp)
 	}
 	return out, nil
 }
 
-// Eject disconnects provider sessions (POST /rooms/{name}/eject {"ids":[...]},
-// PROVISIONAL). It does not prevent a rejoin.
+// Eject disconnects provider sessions (POST /rooms/{name}/eject {"ids":[...]}).
+// It does not prevent a rejoin. Daily answers 200 {"ejectedIds":[...]} and
+// lists only the sessions it ejected: a session that is not live (a departed
+// or displaced one presence still lists) gets 200 with nothing ejected
+// (measured 2026-11-13). So the answer is compared with the ids sent: all
+// ejected is nil, any missing is KindNotLive, an answer without ejectedIds
+// is KindUnknownOutcome. A room hosting no call answers 404 (KindNotFound).
 func (c *Client) Eject(ctx context.Context, room string, providerSessionIDs ...string) error {
 	const op = "eject"
 	if !c.group(room) || len(providerSessionIDs) == 0 || len(providerSessionIDs) > maxEjectIDs {
@@ -563,15 +588,32 @@ func (c *Client) Eject(ctx context.Context, room string, providerSessionIDs ...s
 			return p.NewError(p.KindInvalidRequest, op, 0)
 		}
 	}
-	_, err := doJSON[json.RawMessage](c, ctx, op, http.MethodPost, "/rooms/"+room+"/eject",
-		map[string]any{"ids": providerSessionIDs}, false)
-	return err
+	resp, err := doJSON[struct {
+		Ejected *[]string `json:"ejectedIds"`
+	}](c, ctx, op, http.MethodPost, "/rooms/"+room+"/eject", map[string]any{"ids": providerSessionIDs}, false)
+	switch {
+	case err != nil:
+		return err
+	case resp.Ejected == nil:
+		return p.NewError(p.KindUnknownOutcome, op, http.StatusOK)
+	}
+	for _, id := range providerSessionIDs {
+		if !slices.Contains(*resp.Ejected, id) {
+			return p.NewError(p.KindNotLive, op, http.StatusOK)
+		}
+	}
+	return nil
 }
 
 // Ban ejects one provider user id (one device slot) and asks Daily to refuse
-// its rejoin (POST /rooms/{name}/eject {"user_ids":[id],"ban":true},
-// PROVISIONAL, as in the seed). API acknowledgement is not proof that a
-// reconnect is refused. The id must be exactly UserID(alias, slot).
+// its rejoin (POST /rooms/{name}/eject {"user_ids":[id],"ban":true}). Measured
+// 2026-11-13: in a call, 200 {"ejectedIds":[...]} (empty when the id was not
+// connected) and a fresh-token rejoin is refused; with no call in progress,
+// 404 "does not seem to be hosting a call currently" (KindNotFound) and
+// NOTHING is recorded: the banned user then joins normally. A ban is
+// therefore "nothing to ban now" on 404, and never durable state: the room
+// refuses revoked people at entry itself. The id must be exactly
+// UserID(alias, slot).
 func (c *Client) Ban(ctx context.Context, room, userID string) error {
 	const op = "ban"
 	if _, _, ok := p.SplitUserID(userID); !ok || !c.group(room) {

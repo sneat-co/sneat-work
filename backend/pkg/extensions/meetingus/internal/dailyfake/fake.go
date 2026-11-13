@@ -69,8 +69,11 @@ type room struct {
 	transcr   json.RawMessage
 	perms     json.RawMessage
 	banned    map[string]bool
-	sessions  []*session
-	recState  RecordingState
+	sessions  []*session // live connections
+	// departed: ended connections presence still lists until left+lag
+	// (Daily keeps a departure listed for ~30 s, measured 2026-11-13).
+	departed []*session
+	recState RecordingState
 }
 
 // RecordingState is the fake's explicit room-level recording state. It is NOT
@@ -128,7 +131,7 @@ func (f *Fake) TransitionRecording(roomName string, to RecordingState) error {
 
 type session struct {
 	id, user, room, meeting string
-	joined                  time.Time
+	joined, left            time.Time
 }
 
 type claims struct {
@@ -153,7 +156,18 @@ type Fake struct {
 	hookKey   []byte
 	hooks     []Webhook
 	hookSeq   int
+	lag       time.Duration
+	expired   map[string]bool // names of rooms removed at their expiry (DELETE still answers 200)
 }
+
+// DefaultPresenceLag is how long the fake's presence keeps listing an ended
+// connection, as real Daily does (28.8-33.6 s measured 2026-11-13; joins
+// show at once).
+const DefaultPresenceLag = 31 * time.Second
+
+// WithPresenceLag sets how long presence lists an ended connection (0: drop
+// it at once, unlike Daily).
+func WithPresenceLag(d time.Duration) Option { return func(f *Fake) { f.lag = d } }
 
 // Webhook is one signed webhook delivery the fake emitted (PROVISIONAL Daily
 // shape and signing, see ../../daily4meetingus/testdata/README.md).
@@ -232,12 +246,15 @@ func WithDuplicateStatus(s int) Option { return func(f *Fake) { f.dupStatus = s 
 
 // DuplicateBehaviour is what a second join with an already-connected provider
 // user id does while enforce_unique_user_ids is on. Real Daily behaviour is
-// PROVISIONAL (README question), so both are modelled.
+// measured on 2026-11-13 (the newer connection wins); both are modelled.
 type DuplicateBehaviour int
 
 const (
-	DuplicateRefused   DuplicateBehaviour = iota // the second join is refused (default)
-	DuplicateDisplaces                           // the earlier session is ejected, the new one joins
+	// DuplicateDisplaces: the earlier session is ejected and the new one
+	// joins (default: real Daily, 2026-11-13: "Duplicate user_id" to the
+	// older tab 12 ms after the newer one joined).
+	DuplicateDisplaces DuplicateBehaviour = iota
+	DuplicateRefused                      // the second join is refused (not Daily's behaviour)
 )
 
 // WithDuplicateUserBehaviour sets the unique-user-id behaviour.
@@ -252,7 +269,7 @@ func WithExpiredRoomsRetained() Option { return func(f *Fake) { f.retain = true 
 // New builds a Fake driven by now.
 func New(now func() time.Time, opts ...Option) *Fake {
 	f := &Fake{now: now, apiKey: "fake-api-key", domain: "fake.daily.test", dupStatus: http.StatusBadRequest,
-		rooms: map[string]*room{}, tokens: map[string]claims{}}
+		rooms: map[string]*room{}, tokens: map[string]claims{}, lag: DefaultPresenceLag, expired: map[string]bool{}}
 	for _, o := range opts {
 		o(f)
 	}
@@ -287,6 +304,18 @@ func (f *Fake) RoomCount() int {
 		}
 	}
 	return live
+}
+
+// Live is the number of live connections in a room as the provider sees
+// them (presence lists ended ones for a while longer); 0 for no room.
+func (f *Fake) Live(roomName string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.purge()
+	if r, ok := f.rooms[roomName]; ok {
+		return len(r.sessions)
+	}
+	return 0
 }
 
 // Join connects a participant to a room with a token and returns the session id.
@@ -324,8 +353,7 @@ func (f *Fake) Join(roomName, token string) (string, error) {
 			if f.dupUser == DuplicateRefused {
 				return "", ErrDuplicateUser
 			}
-			f.emit("participant.left", s)
-			r.sessions = append(r.sessions[:i], r.sessions[i+1:]...)
+			f.end(r, i)
 			break
 		}
 	}
@@ -347,13 +375,27 @@ func (f *Fake) Leave(sessionID string) error {
 	for _, r := range f.rooms {
 		for i, s := range r.sessions {
 			if s.id == sessionID {
-				f.emit("participant.left", s)
-				r.sessions = append(r.sessions[:i], r.sessions[i+1:]...)
+				f.end(r, i)
 				return nil
 			}
 		}
 	}
 	return ErrNoSession
+}
+
+// end ends live session i of r: it leaves presence only after the lag, and
+// when the last live connection ends the call ends and its bans are
+// forgotten (PESSIMISTIC: whether a Daily ban outlives the call session was
+// not measured; the room never relies on it). Caller holds the lock.
+func (f *Fake) end(r *room, i int) {
+	s := r.sessions[i]
+	f.emit("participant.left", s)
+	s.left = f.now()
+	r.sessions = append(r.sessions[:i], r.sessions[i+1:]...)
+	r.departed = append(r.departed, s)
+	if len(r.sessions) == 0 {
+		r.banned = map[string]bool{}
+	}
 }
 
 // purge ejects everyone from expired rooms and removes them, unless expired
@@ -368,9 +410,10 @@ func (f *Fake) purge() {
 			f.emit("participant.left", s) // ejected at the room expiry
 		}
 		if f.retain {
-			r.sessions = nil
+			r.sessions, r.departed = nil, nil
 		} else {
 			delete(f.rooms, n)
+			f.expired[n] = true
 		}
 	}
 }
@@ -540,11 +583,15 @@ func (f *Fake) getRoom(name string) (int, []byte) {
 
 func (f *Fake) deleteRoom(name string) (int, []byte) {
 	r, ok := f.rooms[name]
+	if !ok && f.expired[name] { // Daily: after expiry GET is 404 but DELETE still 200 (2026-11-13)
+		delete(f.expired, name)
+		return reply(http.StatusOK, map[string]any{"deleted": true, "name": name})
+	}
 	if !ok {
 		return apiError(http.StatusNotFound, "room not found")
 	}
 	for _, s := range r.sessions {
-		f.emit("participant.left", s) // deleting a room disconnects everyone in it
+		f.emit("participant.left", s) // deleting a room disconnects everyone in it ("no-room", 2026-11-13)
 	}
 	delete(f.rooms, name)
 	return reply(http.StatusOK, map[string]any{"deleted": true, "name": name})
@@ -643,18 +690,21 @@ func (f *Fake) eject(name string, in []byte) (int, []byte) {
 	if json.Unmarshal(in, &req) != nil || len(req.IDs)+len(req.UserIDs) == 0 {
 		return apiError(http.StatusBadRequest, "invalid eject request")
 	}
+	if len(r.sessions) == 0 { // Daily, 2026-11-13: nothing is recorded (a ban included)
+		return reply(http.StatusNotFound, map[string]string{"error": "not-found", "info": "room " + name + " does not seem to be hosting a call currently"})
+	}
 	ejected := []string{}
-	kept := r.sessions[:0]
-	for _, s := range r.sessions {
-		if slices.Contains(req.IDs, s.id) || slices.Contains(req.UserIDs, s.user) {
+	// Daily lists only live sessions it ejected: a stale id is 200 with nothing ejected
+	ban := req.Ban && len(req.UserIDs) > 0
+	for i := 0; i < len(r.sessions); {
+		if s := r.sessions[i]; slices.Contains(req.IDs, s.id) || slices.Contains(req.UserIDs, s.user) {
 			ejected = append(ejected, s.id)
-			f.emit("participant.left", s)
+			f.end(r, i)
 			continue
 		}
-		kept = append(kept, s)
+		i++
 	}
-	r.sessions = kept
-	if req.Ban {
+	if ban {
 		for _, u := range req.UserIDs {
 			r.banned[u] = true
 		}
@@ -674,8 +724,18 @@ func (f *Fake) presence(name string) (int, []byte) {
 		Join    string `json:"joinTime"`
 		Meeting string `json:"mtgSessionId"`
 	}
-	data := make([]entry, 0, len(r.sessions))
-	for _, s := range r.sessions {
+	now := f.now()
+	kept := r.departed[:0]
+	for _, s := range r.departed {
+		if now.Before(s.left.Add(f.lag)) {
+			kept = append(kept, s)
+		}
+	}
+	r.departed = kept
+	listed := append(append([]*session(nil), r.departed...), r.sessions...)
+	slices.SortStableFunc(listed, func(a, b *session) int { return a.joined.Compare(b.joined) })
+	data := make([]entry, 0, len(listed))
+	for _, s := range listed {
 		data = append(data, entry{s.id, s.user, name, s.joined.UTC().Format("2006-01-02T15:04:05.000Z"), s.meeting})
 	}
 	return reply(http.StatusOK, map[string]any{"total_count": len(data), "data": data})

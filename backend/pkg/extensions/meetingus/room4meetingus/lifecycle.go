@@ -60,17 +60,28 @@ func (g *GateRecord) beginClose(r CloseReason, now time.Time) bool {
 // confirmed gone (or never existed): every outstanding credential is retired
 // (nothing can be admitted to a room that does not exist) and every pending
 // ejection is confirmed.
+//
+// Each retired credential becomes a credentialLog write in the same
+// transaction, so at most maxCloseRetires are retired per call (Firestore
+// allows 500 writes per transaction; review minor 4): with more, the epoch
+// stays closing and the next sweep (due a second later) retires the rest.
 func (g *GateRecord) finishClose(now time.Time) bool {
 	if g.State != GateClosing {
 		return false
 	}
 	at := now
-	g.State, g.ClosedAt = GateClosed, &at
+	n := 0
 	for i := range g.Credentials {
-		if g.Credentials[i].RetiredAt == nil {
-			g.Credentials[i].RetiredAt, g.Credentials[i].RetiredBy = &at, retiredRoomClosed
+		if g.Credentials[i].RetiredAt != nil {
+			continue
 		}
+		if n == maxCloseRetires {
+			return true // more next time; the close is not finished
+		}
+		g.Credentials[i].RetiredAt, g.Credentials[i].RetiredBy = &at, retiredRoomClosed
+		n++
 	}
+	g.State, g.ClosedAt = GateClosed, &at
 	for i := range g.Ejections {
 		if g.Ejections[i].ConfirmedAt == nil {
 			g.Ejections[i].ConfirmedAt = &at
@@ -166,8 +177,10 @@ func (g *GateRecord) dueAt(now time.Time, cf *config) time.Time {
 		if g.Cleanup != nil {
 			at = g.Cleanup.NextAt
 		}
-		if g.Provider.State == ProviderCreating && g.Provider.ClaimUntil.After(at) {
-			at = g.Provider.ClaimUntil // an entrant may still be creating the room: delete after its claim
+		if (g.Provider.State == ProviderCreating || g.Provider.State == ProviderUnknown) && g.Provider.ClaimUntil.After(at) {
+			// an entrant may still be creating the room, or a create with an
+			// unknown outcome may still apply: delete after the claim (minor 6)
+			at = g.Provider.ClaimUntil
 		}
 		return at
 	}
@@ -533,6 +546,10 @@ func (s *Service) maintainOpen(ctx context.Context, loc Location, epoch int, g *
 	if !g.mayHaveProviderRoom() {
 		return providerWork{snap: &presenceSnapshot{At: now}, noRoom: true}
 	}
+	if !s.sameAccount(ctx, g) {
+		out.Failed = true
+		return providerWork{probed: true, failed: true}
+	}
 	work := s.ban(ctx, g.RoomName, bans)
 	work.probed = true
 	if work.banFailed != nil {
@@ -568,15 +585,25 @@ func (s *Service) cleanup(ctx context.Context, g *GateRecord) providerWork {
 	if !g.mayHaveProviderRoom() {
 		return providerWork{attempt: true, gone: true}
 	}
+	if !s.sameAccount(ctx, g) {
+		return providerWork{attempt: true, failure: "account_mismatch"}
+	}
 	t := s.cf.transport
 	work := providerWork{attempt: true}
+	// The eject is best effort: deleting the room ends every connection
+	// (Daily, 2026-11-13: "no-room" within 1.3-1.7 s), and only the readback
+	// that finds no room finishes the close. Presence lists departed
+	// sessions for ~30 s, so a KindNotLive answer is expected (review minor 3).
 	if present, err := t.Presence(ctx, g.RoomName); err == nil && len(present) > 0 {
 		ids := make([]string, 0, len(present))
 		for _, pp := range present {
 			ids = append(ids, pp.SessionID)
 		}
-		if err := t.Eject(ctx, g.RoomName, ids...); err == nil {
+		switch err := t.Eject(ctx, g.RoomName, ids...); {
+		case err == nil:
 			work.ejected = len(ids)
+		case !errors.Is(err, p.ErrNotLive):
+			logus.Warningf(ctx, "meetingus room: eject before delete failed (the delete ends the connections): kind=%s", p.KindOf(err))
 		}
 	}
 	if err := t.CloseRoom(ctx, g.RoomName); err != nil {
@@ -592,6 +619,19 @@ func (s *Service) cleanup(ctx context.Context, g *GateRecord) providerWork {
 		work.failure = string(p.KindOf(err))
 	}
 	return work
+}
+
+// sameAccount: the epoch's room was created under this service's provider
+// account and mode. Otherwise a 404 from this account would "confirm gone" a
+// room that still exists in the other one, so no provider step runs: the
+// epoch stays as it is, logged at ERROR, until the configuration is fixed
+// (review minor 7).
+func (s *Service) sameAccount(ctx context.Context, g *GateRecord) bool {
+	if g.Account == s.cf.account && g.Mode == string(s.cf.mode) {
+		return true
+	}
+	logus.Errorf(ctx, "meetingus room: epoch room belongs to another provider account or mode; no provider step: session=%s epoch=%d", g.MeetingID, g.Epoch)
+	return false
 }
 
 // TickResult is what one Tick did.

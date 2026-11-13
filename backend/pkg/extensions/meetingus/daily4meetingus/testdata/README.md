@@ -134,3 +134,37 @@ fixtures `webhook_*.json`, implementation `../webhook.go`)
 33. Accounts: is one webhook (one secret) configured per Daily domain, and
     can two secrets be active during a rotation? The verifier accepts several
     secrets per account.
+
+## Answered by the first real Daily run (2026-11-13)
+
+Source: the qualification run report
+(`~/.wb/reports/cm-peer-groups-park/daily-qualification-20261113.md`,
+server-client section). `ban_no_call.json` and `eject_not_live.json` are
+built from the shapes it reports. They stay marked `provisional` because
+they are reconstructed from the report, not raw captures.
+
+- 2: `enable_recording: false` reads back as `""`; `enable_transcription_storage`
+  is absent; `permissions` comes back as sent (`EnsureRoom` passes).
+- 9: past `exp` (with `eject_at_room_exp`) everyone is ejected with the same
+  client error as a moderator eject; GET is then 404 but DELETE still 200
+  `{"deleted":true}` (the fake models both). A deleted room ends every
+  connection (`no-room`).
+- 13/14: `enforce_unique_user_ids` DISPLACES: the older connection of a user
+  id is ejected ("Duplicate user_id") when a newer one joins. The fake's
+  default is now `DuplicateDisplaces`.
+- 16: presence shape holds; a join shows within 0.4-0.8 s, but a departure
+  (exit, tab closed, offline) stays listed for 28.8-33.6 s, and one user id
+  can be listed up to 3 times. The client de-duplicates by user id (latest
+  join) and bounds a page at 96 entries; the fake lists an ended connection
+  for `DefaultPresenceLag` (31 s).
+- 17: eject answers `{"ejectedIds":[...]}` with only the sessions it ejected:
+  a stale id gives 200 `{"ejectedIds":[]}` (`eject_not_live.json`). The
+  client returns `KindNotLive` when any id sent was not ejected.
+- 18: an in-call ban ejects and refuses a fresh-token rejoin; a ban while
+  no call is in progress is 404 ("does not seem to be hosting a call
+  currently", `ban_no_call.json`) and records nothing: the user then joined
+  normally. Whether a ban outlives the call session is not known; the fake
+  pessimistically forgets bans when the last connection ends.
+- Tokens: without `eject_at_token_exp` a connection stays past the token's
+  `exp` (seen at +90 s); an expired token is refused at join; a token can be
+  reused in a second tab before `exp` (the first is displaced).

@@ -571,8 +571,22 @@ func allow(uid string, at time.Time) c.EntryDecision {
 
 func newEnv(t *testing.T, opts ...Option) *env {
 	t.Helper()
+	return newEnvWith(t, nil, opts...)
+}
+
+// newPromptEnv is newEnv with a fake whose presence drops a departure at
+// once (unlike Daily, which lists it ~30 s longer): for the device-slot
+// rulings, which assume prompt departure facts (webhooks); the lag's effect
+// on them is pinned by TestDeviceSlotsUnderPresenceLag.
+func newPromptEnv(t *testing.T, opts ...Option) *env {
+	t.Helper()
+	return newEnvWith(t, []dailyfake.Option{dailyfake.WithPresenceLag(0)}, opts...)
+}
+
+func newEnvWith(t *testing.T, fakeOpts []dailyfake.Option, opts ...Option) *env {
+	t.Helper()
 	e := &env{t: t, clk: &clock{t: tStart.Add(-5 * time.Minute)}, db: newRecDB(), rec: &recovery{}}
-	e.fake = dailyfake.New(e.clk.Now)
+	e.fake = dailyfake.New(e.clk.Now, fakeOpts...)
 	e.http = &httpCounter{next: e.fake}
 	client, err := daily4meetingus.New(daily4meetingus.Config{Mode: p.ModeTest, RoomHost: "fake.daily.test",
 		APIKey: p.NewSecret(e.fake.APIKey()), HTTPClient: &http.Client{Transport: e.http}, Now: e.clk.Now, Retries: -1})

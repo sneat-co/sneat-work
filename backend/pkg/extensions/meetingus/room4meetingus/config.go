@@ -52,6 +52,9 @@ const (
 	MaxEpochs = 8
 	// TickBatch is the most epochs one Tick sweeps.
 	TickBatch = 50
+	// maxCloseRetires bounds the credentials one closing transaction
+	// retires (each is a credentialLog write; Firestore allows 500).
+	maxCloseRetires = 400
 	// TickBudget bounds one Tick's wall time (the room clock): no sweep
 	// starts after it; More reports what is left.
 	TickBudget = 20 * time.Second

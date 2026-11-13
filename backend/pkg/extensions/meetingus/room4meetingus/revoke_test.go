@@ -35,6 +35,23 @@ func (e *env) present(room string) int {
 	return len(pp)
 }
 
+// untilConfirmed ticks at each due time (at most 3 min of room clock) until
+// uid's ejection is confirmed.
+func (e *env) untilConfirmed(uid string) EjectionEntry {
+	e.t.Helper()
+	deadline := e.clk.Now().Add(3 * time.Minute)
+	for e.ejection(uid).ConfirmedAt == nil {
+		r := e.tick()
+		if r.NextDueAt.IsZero() || r.NextDueAt.After(deadline) {
+			e.t.Fatalf("not confirmed: %+v %+v", r, e.ejection(uid))
+		}
+		if e.ejection(uid).ConfirmedAt == nil {
+			e.clk.Set(r.NextDueAt)
+		}
+	}
+	return e.ejection(uid)
+}
+
 func (e *env) ejection(uid string) EjectionEntry {
 	e.t.Helper()
 	g := e.gate(e.currentEpoch())
@@ -90,8 +107,8 @@ func TestRoomDepartedDuringSession(t *testing.T) {
 	e.clk.Set(tStart.Add(6 * time.Minute))
 	fresh := e.mustAdmit("u2", 9) // X holds an unexpired token on the second slot
 	e.revoke("u2", c.ReasonRevokedMisconduct)
-	if e.tr.bans.Load() != 1 || e.present(room) != 1 {
-		t.Fatal("X not banned and disconnected", e.tr.bans.Load(), e.present(room))
+	if e.tr.bans.Load() != 1 || e.fake.Live(room) != 1 {
+		t.Fatal("X not banned and disconnected", e.tr.bans.Load(), e.fake.Live(room))
 	}
 	ej := e.ejection("u2")
 	if ej.BannedAt == nil || ej.ConfirmedAt != nil || ej.Reason != c.ReasonRevokedMisconduct || ej.Attempts != 1 {
@@ -105,14 +122,7 @@ func TestRoomDepartedDuringSession(t *testing.T) {
 	}
 	// a readback that leaves X out confirms it once X's fresh token can no
 	// longer be used to join; X's credentials retire
-	for range 20 {
-		if e.ejection("u2").ConfirmedAt != nil {
-			break
-		}
-		e.clk.Add(DefaultReadbackInterval)
-		e.tick()
-	}
-	if ej := e.ejection("u2"); ej.ConfirmedAt == nil || ej.ConfirmedAt.Before(e.gate(1).usableUntil("u2")) {
+	if ej := e.untilConfirmed("u2"); ej.ConfirmedAt.Before(e.gate(1).usableUntil("u2")) {
 		t.Fatalf("%+v", ej)
 	}
 	if cr, ok := e.logged("u2", 9); !ok || cr.RetiredBy != retiredRevoked {
@@ -139,8 +149,8 @@ func TestRoomDepartedDuringSession(t *testing.T) {
 		e.clk.Set(tStart.Add(at))
 		e.tick()
 	}
-	if e.present(room) != 1 || e.tr.bans.Load() != bans || func() bool { g := e.gate(1); return g.ejectionOf("u1") >= 0 }() {
-		t.Fatal("a departed member was put out", e.present(room), e.tr.bans.Load())
+	if e.fake.Live(room) != 1 || e.tr.bans.Load() != bans || func() bool { g := e.gate(1); return g.ejectionOf("u1") >= 0 }() {
+		t.Fatal("a departed member was put out", e.fake.Live(room), e.tr.bans.Load())
 	}
 	e.leave(sess[0]) // M leaves when they choose
 	// a funding refusal or a departure cannot be sent as a revocation
@@ -178,11 +188,7 @@ func TestRevokeBanFailuresAreRetried(t *testing.T) {
 	if ej := e.ejection("u2"); ej.BannedAt == nil {
 		t.Fatalf("%+v", ej)
 	}
-	e.clk.Add(DefaultReadbackInterval)
-	e.tick()
-	if ej := e.ejection("u2"); ej.ConfirmedAt == nil {
-		t.Fatalf("%+v", ej)
-	}
+	e.untilConfirmed("u2") // once the departure ages out of presence
 	// a malformed stored alias is a failed ban, never a crash
 	e2, _, _ := twoConnected(t)
 	e2.editGate(func(g *GateRecord) { g.Participants[1].Alias = "bad alias" })
@@ -222,9 +228,7 @@ func TestRevokeStillConnectedIsBannedAgain(t *testing.T) {
 	e.tr.banNoop.Store(false)
 	e.clk.Set(ej.NextAt)
 	e.tick()
-	e.clk.Add(DefaultReadbackInterval)
-	e.tick()
-	if ej := e.ejection("u2"); ej.ConfirmedAt == nil || ej.Attempts != 2 {
+	if ej := e.untilConfirmed("u2"); ej.Attempts != 2 {
 		t.Fatalf("%+v", ej)
 	}
 }
@@ -254,14 +258,12 @@ func TestRevokeBanFindsNoCall(t *testing.T) {
 	if e.tr.bans.Load() != bans+1 || e.ejection("u2").BannedAt == nil {
 		t.Fatalf("%+v", e.ejection("u2"))
 	}
-	e.clk.Add(DefaultReadbackInterval)
-	if r := e.tick(); r.Ejected != 1 {
-		t.Fatalf("%+v %+v", r, e.ejection("u2"))
-	}
-	// gone, and their credentials unusable: confirmed without a ban
+	e.untilConfirmed("u2")
+	// gone (and aged out of presence), their credentials unusable: confirmed without a ban
 	e2, sess, _ := twoConnected(t)
 	e2.clk.Set(tStart.Add(6 * time.Minute))
 	e2.leave(sess[1])
+	e2.clk.Add(PresenceDepartureLag)
 	e2.tr.banErr.Store(p.NewError(p.KindNotFound, "ban", 404))
 	e2.revoke("u2", c.ReasonRevokedMisconduct)
 	e2.clk.Add(DefaultReadbackInterval)

@@ -311,11 +311,20 @@ type Transport interface {
 	// and reads the room back; a failed readback is KindUnknownOutcome.
 	SetRoomExpiry(ctx context.Context, name string, exp time.Time) (Room, error)
 	IssueEntryToken(ctx context.Context, req TokenRequest) (Credential, error)
+	// Presence lists the room's connections. It is CONSERVATIVE (Daily,
+	// measured 2026-11-13): a join shows within a second, but a departure
+	// stays listed for about 30 s, so it is never a live count. One entry per
+	// provider user id (the latest join).
 	Presence(ctx context.Context, room string) ([]PresentParticipant, error)
-	// Eject disconnects the given provider sessions. It does not stop a rejoin.
+	// Eject disconnects the given provider sessions. It does not stop a
+	// rejoin. Sessions that are not live (presence lists departed ones for
+	// ~30 s) are KindNotLive: nothing to eject for them.
 	Eject(ctx context.Context, room string, providerSessionIDs ...string) error
-	// Ban ejects one provider user id (one device slot) and denies it rejoining
-	// (PROVISIONAL provider behaviour).
+	// Ban ejects one provider user id (one device slot) and denies it
+	// rejoining while the call lasts. A room hosting no call answers
+	// KindNotFound and records NOTHING (Daily, 2026-11-13: the banned user
+	// then joined normally): a ban is not durable provider state, so entry
+	// refusal must never rely on it.
 	Ban(ctx context.Context, room, userID string) error
 	// BanAlias bans every device slot 1..MaxDeviceSlot of the alias, in batches.
 	// On any failure BanResult.Unconfirmed lists the slots whose ban is not

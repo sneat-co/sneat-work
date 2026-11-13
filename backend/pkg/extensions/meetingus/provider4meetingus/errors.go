@@ -19,6 +19,11 @@ const (
 	KindInvalidProfile Kind = "invalid_profile"
 	KindInvalidRequest Kind = "invalid_request"
 	KindMismatch       Kind = "profile_mismatch" // existing room does not match the requested profile
+	// KindNotLive: an eject completed, but some given sessions were not live
+	// (Daily answers 200 {"ejectedIds":[]} for them): nothing was ejected for
+	// those; the live ones were. Neither UnknownOutcome nor
+	// DefinitelyNotApplied: the call's outcome is known.
+	KindNotLive Kind = "not_live"
 )
 
 // Error is the only error type the port returns. It deliberately carries no
@@ -41,6 +46,7 @@ var (
 	ErrInvalidProfile = &Error{Kind: KindInvalidProfile}
 	ErrInvalidRequest = &Error{Kind: KindInvalidRequest}
 	ErrMismatch       = &Error{Kind: KindMismatch}
+	ErrNotLive        = &Error{Kind: KindNotLive}
 )
 
 // Error implements error with fixed, secret-free text.

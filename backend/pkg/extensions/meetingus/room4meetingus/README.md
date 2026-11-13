@@ -513,14 +513,22 @@ reason and the instant).
   `closing` from the instant.
 - **Close.** `closing` refuses every entry (also an entrant between its
   transactions: the provider claim, tx2 and tx3 re-read the gate). The sweep
-  then reads presence, ejects every session (best effort), deletes the
-  provider room and reads it back: only a readback that finds no room
+  then reads presence, ejects every session (best effort: deleting the room
+  ends every connection, Daily measured 2026-11-13 `no-room` within 1.3-1.7
+  s, and presence lists departed sessions, so `not_live` is expected), deletes
+  the provider room and reads it back: only a readback that finds no room
   finishes the close (`closed`), retires every remaining credential
-  (`room_closed`, moved to the credential log) and removes the queue row. Any
+  (`room_closed`, moved to the credential log; at most 400 per transaction,
+  the rest on the next sweep a second later, under Firestore's 500-write
+  limit) and removes the queue row. An epoch whose room was created under
+  another provider account or mode gets no provider step at all (ERROR
+  log, `LastFailure: account_mismatch`): a 404 from this account proves
+  nothing about the other one. Any
   failure (delete transient or permanent, readback failure, the room still
   present) keeps `closing` with `Cleanup.Attempts`, `LastFailure` and a
   backoff (5 s doubling, at most 5 min); the next due sweep repeats it. A
-  creation claim still held delays the cleanup to the claim's end. An epoch
+  creation claim still held, or a create with an unknown outcome (which
+  keeps its claim), delays the cleanup to the claim's end. An epoch
   whose provider room was never claimed closes without a provider call. A
   closed epoch is never re-entered.
 - **Moved or cancelled (item 2; review M4 ruling 2026-11-13, pending owner

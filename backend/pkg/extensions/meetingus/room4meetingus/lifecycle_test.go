@@ -169,6 +169,11 @@ func TestExtensionAllLeave(t *testing.T) {
 	e.leave(sess[0])
 	e.leave(sess[1])
 	e.tick()
+	if g := e.gate(1); g.State != GateOpen || g.EmptySince != nil {
+		t.Fatalf("presence still lists them (it lags departures): %+v", g)
+	}
+	e.clk.Add(PresenceDepartureLag)
+	e.tick()
 	if g := e.gate(1); g.State != GateOpen || g.EmptySince == nil {
 		t.Fatalf("%+v", g)
 	}
@@ -180,7 +185,7 @@ func TestExtensionAllLeave(t *testing.T) {
 	if e.fake.RoomCount() != 0 || e.tr.closes.Load() != 1 || e.tr.gets.Load() != 1 {
 		t.Fatal("room not deleted and read back", e.fake.RoomCount(), e.tr.closes.Load(), e.tr.gets.Load())
 	}
-	e.clk.Set(tStart.Add(25 * time.Minute))
+	e.clk.Set(tStart.Add(26 * time.Minute))
 	if res := e.enter("u1", 3); res.Outcome != OutcomeRefused || res.Reason != c.ReasonEnded {
 		t.Fatalf("%+v", res)
 	}
@@ -211,13 +216,21 @@ func TestExtensionRejoinDeadline(t *testing.T) {
 	e.assertClosed(1, CloseEnded)
 }
 
+// Presence lags departures (~30 s, Daily 2026-11-13): right after the last
+// other person left, a reconnect is still admitted (accepted, README); once
+// the listing ages out the room is empty and a reconnect is ended.
 func TestNoReconnectToAnEmptyRoom(t *testing.T) {
 	e, sess, _ := twoConnected(t)
 	e.clk.Set(tStart.Add(23 * time.Minute))
 	e.leave(sess[0])
 	e.leave(sess[1])
+	if res := e.enter("u1", 2); res.Outcome != OutcomeAdmitted {
+		t.Fatalf("within the presence lag: %+v", res)
+	}
+	tokens := e.tr.tokens.Load()
+	e.clk.Add(PresenceDepartureLag)
 	res := e.enter("u1", 3)
-	if res.Reason != c.ReasonEnded || e.tr.tokens.Load() != 2 {
+	if res.Reason != c.ReasonEnded || e.tr.tokens.Load() != tokens {
 		t.Fatalf("%+v", res)
 	}
 	if a := e.admission("u1", 3); a.State != AdmissionRevoked {

@@ -95,6 +95,11 @@ func TestFixturesServedByFake(t *testing.T) {
 	replay("presence")
 	replay("set_room_expiry")
 	replay("eject")
+	replay("ban_no_call") // nobody is in the call: 404, nothing recorded
+	if _, err := f.Join(roomName, mint(t, f, roomName, "abcdefghijklmnopqrstuvwxyz012345-2", 1800000000, 1800000060)); err != nil {
+		t.Fatal(err)
+	}
+	replay("eject_not_live") // the ejected session is no longer live: 200, nothing ejected
 	replay("ban")
 	replay("create_room_duplicate")
 	replay("delete_room")
@@ -203,7 +208,7 @@ func TestJoinRulesAndCap(t *testing.T) {
 }
 
 func TestUniqueUserIDs(t *testing.T) {
-	f, _ := newFake()
+	f, _ := newFake(WithDuplicateUserBehaviour(DuplicateRefused))
 	call(t, f, "POST", "/v1/rooms", createBody(roomName, 1800003600, 5, true))
 	now := t0.Unix()
 	a := mint(t, f, roomName, "alias-a", now, now+120)
@@ -428,7 +433,7 @@ func TestExpiredRoomsRetained(t *testing.T) {
 }
 
 func TestDuplicateUserBehaviours(t *testing.T) {
-	f, _ := newFake(WithDuplicateUserBehaviour(DuplicateDisplaces))
+	f, clk := newFake() // displacement is the default, as on Daily
 	call(t, f, "POST", "/v1/rooms", createBody(roomName, 1800003600, 2, true))
 	tok := mint(t, f, roomName, "alias-a-1", t0.Unix(), t0.Unix()+60)
 	first, err := f.Join(roomName, tok)
@@ -442,8 +447,75 @@ func TestDuplicateUserBehaviours(t *testing.T) {
 	if err := f.Leave(first); !errors.Is(err, ErrNoSession) {
 		t.Fatal("first session must be gone", err)
 	}
+	// presence lags the displacement: both sessions are listed for ~30 s
 	_, body, _ := call(t, f, "GET", "/v1/rooms/"+roomName+"/presence", "")
+	if !bytes.Contains([]byte(body), []byte(`"total_count":2`)) {
+		t.Fatal(body)
+	}
+	clk.Add(DefaultPresenceLag)
+	_, body, _ = call(t, f, "GET", "/v1/rooms/"+roomName+"/presence", "")
 	if !bytes.Contains([]byte(body), []byte(`"total_count":1`)) {
+		t.Fatal(body)
+	}
+}
+
+// Daily, 2026-11-13: an ended connection stays in presence for ~30 s; joins
+// show at once; a ban with nobody in the call records nothing; bans end
+// with the call; a DELETE after the room expired still answers 200.
+func TestRealDailyBehaviours(t *testing.T) {
+	f, clk := newFake()
+	call(t, f, "POST", "/v1/rooms", createBody(roomName, 1800003600, 5, true))
+	now := t0.Unix()
+	a, _ := f.Join(roomName, mint(t, f, roomName, "alias-a-1", now, now+600))
+	if f.Live(roomName) != 1 || f.Live("nope") != 0 {
+		t.Fatal("live count")
+	}
+	listed := func() int {
+		_, body, _ := call(t, f, "GET", "/v1/rooms/"+roomName+"/presence", "")
+		return bytes.Count([]byte(body), []byte(`"userId"`))
+	}
+	if err := f.Leave(a); err != nil || listed() != 1 {
+		t.Fatal("a departure leaves presence at once", err)
+	}
+	if st, _, _ := call(t, f, "POST", "/v1/rooms/"+roomName+"/eject", `{"user_ids":["alias-a-1"],"ban":true}`); st != 404 {
+		t.Fatal("ban with no call", st)
+	}
+	if _, err := f.Join(roomName, mint(t, f, roomName, "alias-a-1", now, now+600)); err != nil {
+		t.Fatal("a ban with no call was recorded", err)
+	}
+	clk.Add(DefaultPresenceLag)
+	if listed() != 1 {
+		t.Fatal("the departure is still listed after the lag")
+	}
+	// a ban in a call holds while the call lasts, and ends with it
+	if st, _, _ := call(t, f, "POST", "/v1/rooms/"+roomName+"/eject", `{"user_ids":["alias-a-1"],"ban":true}`); st != 200 {
+		t.Fatal(st)
+	}
+	b, _ := f.Join(roomName, mint(t, f, roomName, "alias-b-1", now, now+600))
+	if _, err := f.Join(roomName, mint(t, f, roomName, "alias-a-1", now, now+600)); !errors.Is(err, ErrBanned) {
+		t.Fatal(err)
+	}
+	_ = f.Leave(b)
+	if _, err := f.Join(roomName, mint(t, f, roomName, "alias-a-1", now, now+600)); err != nil {
+		t.Fatal("a ban outlived its call", err)
+	}
+	// an expired room: GET 404, DELETE 200 once
+	clk.Add(time.Unix(1800003600, 0).Sub(clk.Now()))
+	if st, _, _ := call(t, f, "GET", "/v1/rooms/"+roomName, ""); st != 404 {
+		t.Fatal(st)
+	}
+	if st, _, _ := call(t, f, "DELETE", "/v1/rooms/"+roomName, ""); st != 200 {
+		t.Fatal(st)
+	}
+	if st, _, _ := call(t, f, "DELETE", "/v1/rooms/"+roomName, ""); st != 404 {
+		t.Fatal(st)
+	}
+	// WithPresenceLag(0) drops departures at once
+	g, _ := newFake(WithPresenceLag(0))
+	call(t, g, "POST", "/v1/rooms", createBody(roomName, 1800003600, 5, true))
+	s, _ := g.Join(roomName, mint(t, g, roomName, "alias-a-1", now, now+600))
+	_ = g.Leave(s)
+	if _, body, _ := call(t, g, "GET", "/v1/rooms/"+roomName+"/presence", ""); !bytes.Contains([]byte(body), []byte(`"total_count":0`)) {
 		t.Fatal(body)
 	}
 }
