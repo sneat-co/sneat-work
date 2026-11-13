@@ -397,3 +397,14 @@ func TestNewRevisionAfterTheEnd(t *testing.T) {
 		t.Fatal(e.room(), e.gate(1).CloseReason)
 	}
 }
+
+// recheck: an admission for another revision than the schedule's (the live
+// epoch closed and the move applied between the transactions) is moved.
+func TestRecheckMoved(t *testing.T) {
+	g := &GateRecord{State: GateOpen, OccurrenceRevision: "rev1", ClosesAt: tStart.Add(time.Hour), EndsAt: tStart.Add(time.Hour)}
+	adm := &AdmissionRecord{OccurrenceRevision: "rev1", Deadline: tStart.Add(time.Minute), DecisionValidUntil: tStart.Add(time.Hour)}
+	v := verdict{dec: c.EntryDecision{ValidUntil: tStart.Add(time.Hour)}, sched: c.Schedule{OccurrenceRevision: "rev2"}}
+	if r := recheck(v, adm, g, tStart, false); r != c.ReasonMoved {
+		t.Fatal(r)
+	}
+}

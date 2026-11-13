@@ -68,7 +68,9 @@ type RoomOpenError struct {
 	ClosesAt time.Time
 }
 
-func (e *RoomOpenError) Error() string        { return ErrRoomOpen.Error() + " until " + e.ClosesAt.UTC().Format(time.RFC3339) }
+func (e *RoomOpenError) Error() string {
+	return ErrRoomOpen.Error() + " until " + e.ClosesAt.UTC().Format(time.RFC3339)
+}
 func (e *RoomOpenError) Is(target error) bool { return target == ErrRoomOpen }
 
 // RoomLifecycle is the room's port for the product's mutations (C3): the

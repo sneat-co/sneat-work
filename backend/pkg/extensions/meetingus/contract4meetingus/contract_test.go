@@ -1,6 +1,10 @@
 package contract4meetingus
 
-import "testing"
+import (
+	"errors"
+	"testing"
+	"time"
+)
 
 func TestReasonClasses(t *testing.T) {
 	policy := []Reason{ReasonNotFound, ReasonNotBooked, ReasonAcceptanceRequired, ReasonAcceptancePending, ReasonNotAcceptedStarted,
@@ -61,5 +65,13 @@ func TestRevocationReason(t *testing.T) {
 		if _, ok := RevocationReason(r); ok {
 			t.Fatal(r)
 		}
+	}
+}
+
+func TestRoomOpenError(t *testing.T) {
+	at := time.Date(2027, 1, 15, 9, 30, 0, 0, time.UTC)
+	var err error = &RoomOpenError{ClosesAt: at}
+	if !errors.Is(err, ErrRoomOpen) || errors.Is(err, errors.New("other")) || err.Error() != "meetingus: the room is open until 2027-01-15T09:30:00Z" {
+		t.Fatal(err)
 	}
 }

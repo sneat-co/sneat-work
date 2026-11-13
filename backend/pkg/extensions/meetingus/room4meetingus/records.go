@@ -274,31 +274,31 @@ type ConnectionsRecord struct {
 // GateRecord is .../rooms/{id}/epochs/{e}: the serialisation point of an
 // epoch. Every admission transition that allocates reads and writes it.
 type GateRecord struct {
-	Epoch              int                  `json:"epoch" firestore:"epoch"`
-	MeetingKey         string               `json:"meetingKey" firestore:"meetingKey"`
-	Product            string               `json:"product" firestore:"product"`
-	SpaceID            string               `json:"spaceID" firestore:"spaceID"`
-	MeetingID          string               `json:"meetingID" firestore:"meetingID"`
-	OccurrenceRevision string               `json:"occurrenceRevision" firestore:"occurrenceRevision"`
+	Epoch              int    `json:"epoch" firestore:"epoch"`
+	MeetingKey         string `json:"meetingKey" firestore:"meetingKey"`
+	Product            string `json:"product" firestore:"product"`
+	SpaceID            string `json:"spaceID" firestore:"spaceID"`
+	MeetingID          string `json:"meetingID" firestore:"meetingID"`
+	OccurrenceRevision string `json:"occurrenceRevision" firestore:"occurrenceRevision"`
 	// PendingRevision: the occurrence moved while this epoch was open. The
 	// epoch keeps its own times until it closes normally; the new revision
 	// then opens a new epoch (review M4, pending owner confirmation).
-	PendingRevision string `json:"pendingRevision,omitempty" firestore:"pendingRevision,omitempty"`
-	Account            string               `json:"account" firestore:"account"`
-	Mode               string               `json:"mode" firestore:"mode"`
-	RoomName           string               `json:"roomName" firestore:"roomName"`
-	State              GateState            `json:"state" firestore:"state"`
-	OpensAt            time.Time            `json:"opensAt" firestore:"opensAt"`
-	StartsAt           time.Time            `json:"startsAt" firestore:"startsAt"`
-	EndsAt             time.Time            `json:"endsAt" firestore:"endsAt"`
-	ClosesAt           time.Time            `json:"closesAt" firestore:"closesAt"`
-	Provider           ProviderRecord       `json:"provider" firestore:"provider"`
-	Participants       []ParticipantEntry   `json:"participants" firestore:"participants"`
-	OpenAdmissions     []OpenAdmissionEntry `json:"openAdmissions" firestore:"openAdmissions"`
-	Credentials        []CredentialEntry    `json:"credentials" firestore:"credentials"`
-	Connections        []ConnectionEntry    `json:"connections" firestore:"connections"`
-	Seq                int                  `json:"seq" firestore:"seq"`
-	CreatedAt          time.Time            `json:"createdAt" firestore:"createdAt"`
+	PendingRevision string               `json:"pendingRevision,omitempty" firestore:"pendingRevision,omitempty"`
+	Account         string               `json:"account" firestore:"account"`
+	Mode            string               `json:"mode" firestore:"mode"`
+	RoomName        string               `json:"roomName" firestore:"roomName"`
+	State           GateState            `json:"state" firestore:"state"`
+	OpensAt         time.Time            `json:"opensAt" firestore:"opensAt"`
+	StartsAt        time.Time            `json:"startsAt" firestore:"startsAt"`
+	EndsAt          time.Time            `json:"endsAt" firestore:"endsAt"`
+	ClosesAt        time.Time            `json:"closesAt" firestore:"closesAt"`
+	Provider        ProviderRecord       `json:"provider" firestore:"provider"`
+	Participants    []ParticipantEntry   `json:"participants" firestore:"participants"`
+	OpenAdmissions  []OpenAdmissionEntry `json:"openAdmissions" firestore:"openAdmissions"`
+	Credentials     []CredentialEntry    `json:"credentials" firestore:"credentials"`
+	Connections     []ConnectionEntry    `json:"connections" firestore:"connections"`
+	Seq             int                  `json:"seq" firestore:"seq"`
+	CreatedAt       time.Time            `json:"createdAt" firestore:"createdAt"`
 	// Counters of what every gate write moves out of the gate: retired
 	// credentials (each kept as a credentialLog document) and open admissions
 	// dropped after their deadline (their admission documents stay pending

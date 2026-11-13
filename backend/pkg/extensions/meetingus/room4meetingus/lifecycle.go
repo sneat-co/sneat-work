@@ -635,28 +635,29 @@ func (s *Service) Tick(ctx context.Context) (TickResult, error) {
 	}
 	var res TickResult
 	start := s.now()
-	seen := map[string]bool{}
-	budget := false
 	full := func() bool { return res.Swept-res.Deferred >= TickBatch || res.Swept >= 2*TickBatch }
+	after, budget := "", false // after: the due key of the last row seen (later rounds start past it)
 	for round := 0; round < tickRounds && !full() && !budget; round++ {
-		rows, err := querySweeps(ctx, db, dal.WhereField("due", dal.LessThen, dueKey(s.now(), "~")), TickBatch)
+		where := []dal.Condition{dal.WhereField("due", dal.LessThen, dueKey(s.now(), "~"))}
+		if after != "" {
+			where = append(where, dal.WhereField("due", dal.GreaterThen, after))
+		}
+		rows, err := querySweeps(ctx, db, where, TickBatch)
 		if err != nil {
 			return res, err
 		}
-		fresh := 0
 		for _, r := range rows {
-			if seen[r.id] || full() {
-				continue
+			if full() {
+				break
 			}
 			if s.now().Sub(start) >= TickBudget {
 				budget = true
 				break
 			}
-			seen[r.id] = true
-			fresh++
+			after = r.Due
 			s.tickRow(ctx, r, &res)
 		}
-		if fresh == 0 || len(rows) < TickBatch {
+		if len(rows) < TickBatch {
 			break
 		}
 	}
@@ -804,10 +805,10 @@ type sweepRow struct {
 }
 
 // querySweeps reads up to limit work-queue records in due order, optionally filtered.
-func querySweeps(ctx context.Context, rs dal.ReadSession, where dal.Condition, limit int) ([]sweepRow, error) {
+func querySweeps(ctx context.Context, rs dal.ReadSession, where []dal.Condition, limit int) ([]sweepRow, error) {
 	var qb dal.IQueryBuilder = dal.From(dal.NewCollectionRef(sweepsCollection, "", extKey())).NewQuery()
-	if where != nil {
-		qb = qb.Where(where)
+	if len(where) > 0 {
+		qb = qb.Where(where...)
 	}
 	q := qb.OrderBy(dal.AscendingField("due")).Limit(limit).
 		SelectIntoRecord(func() record.Record { return record.NewRecordWithData(SweepKey(Location{}, 0), &SweepRecord{}) })

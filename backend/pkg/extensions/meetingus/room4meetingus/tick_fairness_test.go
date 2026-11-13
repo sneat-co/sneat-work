@@ -115,3 +115,89 @@ func TestFailedReadbacksDoNotHotLoop(t *testing.T) {
 		})
 	}
 }
+
+// Failed sweeps have their own allowance: a Tick stops once TickBatch sweeps
+// succeeded, mid-round, and the next round starts past the rows it saw.
+func TestTickStopsAtTheBatchMidRound(t *testing.T) {
+	e := newEnv(t)
+	at := e.clk.Now()
+	put := func(name string, i int, due time.Time) {
+		l := Location{Product: product, SpaceID: space, MeetingID: fmt.Sprintf("%s%d", name, i)}
+		e.put(SweepKey(l, 1), &SweepRecord{Product: string(product), SpaceID: string(space), MeetingID: l.MeetingID, Epoch: 1,
+			DueAt: due, Due: dueKey(due, sweepID(l, 1))})
+	}
+	for i := range 30 {
+		put("poison", i, at.Add(-time.Minute)) // first in the queue
+	}
+	for i := range 60 {
+		put("orphan", i, at)
+	}
+	e.db.fault = func(op, key string) error {
+		if strings.Contains(key, "poison") && !strings.Contains(key, "roomSweeps") {
+			return errors.New("gate down")
+		}
+		return nil
+	}
+	r := e.tick()
+	e.db.fault = nil
+	if r.Swept != 30+TickBatch || r.Deferred != 30 || !r.More {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// The re-dating and parking transactions fail safe: a row they cannot
+// change stays as it is (logged), and is reported neither parked nor
+// deferred; a row someone else re-dated is left alone.
+func TestTickRowStorageFaults(t *testing.T) {
+	e := newEnv(t)
+	at := e.clk.Now()
+	bad := Location{Product: "unbound", SpaceID: space, MeetingID: "m"}
+	row := sweepRow{id: sweepID(bad, 1), SweepRecord: SweepRecord{Product: "unbound", SpaceID: string(space), MeetingID: "m", Epoch: 1,
+		DueAt: at, Due: dueKey(at, sweepID(bad, 1))}}
+	for _, op := range []string{"read", "write"} { // the row cannot be read, or written
+		e.put(SweepKey(bad, 1), &row.SweepRecord)
+		e.db.fault = failNth(op, "/roomSweeps/", 1)
+		if n := e.svc.park(e.ctx, row, "unbound"); n != 0 {
+			t.Fatal(op, n)
+		}
+		e.db.fault = failNth(op, "/roomSweeps/", 1)
+		if p, d := e.svc.deferSweep(e.ctx, row); p != 0 || d != 0 {
+			t.Fatal(op, p, d)
+		}
+		e.db.fault = nil
+	}
+	// gone, or re-dated by someone else: nothing to do
+	moved := row
+	moved.Due = dueKey(at.Add(time.Minute), row.id)
+	e.put(SweepKey(bad, 1), &moved.SweepRecord)
+	if p, d := e.svc.deferSweep(e.ctx, row); p != 0 || d != 0 {
+		t.Fatal(p, d)
+	}
+	e.deleteDoc(SweepKey(bad, 1))
+	if p, d := e.svc.deferSweep(e.ctx, row); p != 0 || d != 0 {
+		t.Fatal(p, d)
+	}
+	if n := e.svc.park(e.ctx, row, "unbound"); n != 1 { // nothing to move, still reported once
+		t.Fatal(n)
+	}
+	// ParkedSweeps reports storage errors
+	if _, err := e.svc.ParkedSweeps(noDB()); err == nil {
+		t.Fatal("no database")
+	}
+	base := e.db.queries
+	e.db.queryErr = func(n int) error {
+		if n == base+1 {
+			return errors.New("query down")
+		}
+		return nil
+	}
+	if _, err := e.svc.ParkedSweeps(e.ctx); err == nil {
+		t.Fatal("query error")
+	}
+	e.db.queryErr = nil
+	e.db.nextErr = errors.New("next down")
+	if _, err := e.svc.ParkedSweeps(e.ctx); err == nil {
+		t.Fatal("reader error")
+	}
+	e.db.nextErr = nil
+}

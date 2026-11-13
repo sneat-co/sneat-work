@@ -302,6 +302,14 @@ func TestApplyEjectionReadbacks(t *testing.T) {
 	if ej := run(due, providerWork{snap: &presenceSnapshot{At: banned}}); !ej.NextAt.Equal(now.Add(DefaultReadbackInterval)) || ej.ConfirmedAt != nil {
 		t.Fatalf("stale readback: %+v", ej)
 	}
+	// left out, but a credential of theirs could still join: watched until it cannot
+	usable := now.Add(time.Minute)
+	g := &GateRecord{Credentials: []CredentialEntry{{UserID: "u1", PlannedExpiry: usable}}, Ejections: []EjectionEntry{due}}
+	n := 0
+	s.applyEjection(g, &g.Ejections[0], providerWork{probed: true, snap: &presenceSnapshot{At: now}}, now, &n)
+	if ej := g.Ejections[0]; ej.ConfirmedAt != nil || !ej.NextAt.Equal(usable.Add(p.TokenSkew)) {
+		t.Fatalf("still usable: %+v", ej)
+	}
 	confirmed := EjectionEntry{UserID: "u1", Alias: alias, ConfirmedAt: &banned, NextAt: banned}
 	if ej := run(confirmed, providerWork{snap: shown}); ej.ConfirmedAt != nil || !ej.NextAt.Equal(now) {
 		t.Fatalf("reopen: %+v", ej)
