@@ -45,12 +45,13 @@ type Service struct {
 	afterReads func()
 }
 
-// New builds the agenda service over the room core and its provider feed.
-func New(room *room4meetingus.Service, feed *feed4meetingus.Feed) (*Service, error) {
+// New builds the agenda service over the room core and its provider feed
+// (both required: a nil one is a wiring error and panics).
+func New(room *room4meetingus.Service, feed *feed4meetingus.Feed) *Service {
 	if room == nil || feed == nil {
-		return nil, room4meetingus.ErrInvalidConfig
+		panic("roomagenda4meetingus.New: nil room or feed")
 	}
-	return &Service{room: room, feed: feed, cache: newCache()}, nil
+	return &Service{room: room, feed: feed, cache: newCache()}
 }
 
 // Request asks for the agenda of a room.

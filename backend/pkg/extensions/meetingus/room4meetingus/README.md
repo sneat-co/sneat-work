@@ -396,7 +396,7 @@ agenda needs both. This package adds the following, all additive:
   the entry window. Any product refusal returns `ok == false`, which the
   caller answers as a uniform `not_found`. An authority failure or a
   malformed decision is `ErrServiceUnavailable`.
-- `Service.LimitUser`, `Service.Now`, `Service.Product`.
+- `Service.LimitUser`, `Service.Now`, `Service.Product`, `Service.HasAgenda`.
 - `ReadOnly(tx)`: the ports' read-only view.
 - `Location.Valid`, `ValidID`, `ValidRequestID`.
 

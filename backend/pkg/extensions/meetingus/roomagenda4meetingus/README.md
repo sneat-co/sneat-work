@@ -119,7 +119,10 @@ pending founder confirmation.
      `basedOnVersion == timelineVersion` at the stamp. A vote must instead
      carry the open request's `requestedAt`: another open request is stale. A
      vote is not version-checked, so unrelated changes never invalidate it.
-     A stale request gets `stale` with the fresh view.
+     A stale request gets `stale` with the fresh view. A client acting on a
+     cached view (at most 1 s old) whose version has moved on since (a slot
+     boundary passed) also gets `stale`, and resubmits on the fresh view if
+     the intent still holds.
    - **Idempotency:** the log entry keeps `(userID, requestID)`. A replay of
      an applied request answers `applied` with the current view and writes
      nothing. The same request id with another kind is `invalid_request`.

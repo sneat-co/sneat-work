@@ -20,9 +20,12 @@ import (
 )
 
 func TestNew(t *testing.T) {
-	if _, err := New(nil, nil); !errors.Is(err, room4meetingus.ErrInvalidConfig) {
-		t.Fatal(err)
-	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("nil room accepted")
+		}
+	}()
+	New(nil, nil)
 }
 
 func TestLogKeyIsUnderTheClientDeniedExtension(t *testing.T) {
@@ -394,11 +397,7 @@ func swapPlan(t *testing.T, e *env, src c.AgendaPlanSource) *Service {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ag, err := New(svc, e.feed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return ag
+	return New(svc, e.feed)
 }
 
 // ---- version and etag ------------------------------------------------------

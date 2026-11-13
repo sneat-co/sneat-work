@@ -391,9 +391,7 @@ func newEnvSpan(t *testing.T, span time.Duration, roomOpts ...room4meetingus.Opt
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e.ag, err = New(e.svc, e.feed); err != nil {
-		t.Fatal(err)
-	}
+	e.ag = New(e.svc, e.feed)
 	t.Cleanup(func() {
 		e.db.mu.Lock()
 		defer e.db.mu.Unlock()

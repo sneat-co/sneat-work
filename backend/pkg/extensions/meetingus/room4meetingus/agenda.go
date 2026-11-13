@@ -41,6 +41,17 @@ func (s *Service) Product(id coretypes.ExtID) (ProductBinding, bool) {
 	return b, ok
 }
 
+// HasAgenda reports whether some product binding has an agenda plan source
+// (meetingus.ModuleWithRoom mounts the agenda endpoints only then).
+func (s *Service) HasAgenda() bool {
+	for _, b := range s.cf.products {
+		if b.Agenda != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // ReadOnly is the read-only view of tx that product ports receive: read
 // methods only, so a port cannot write through the room's transaction.
 func ReadOnly(tx dal.ReadTransaction) c.ReadTx { return readOnly{tx: tx} }

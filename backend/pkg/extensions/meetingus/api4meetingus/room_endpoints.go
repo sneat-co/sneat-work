@@ -198,6 +198,14 @@ func roomEndpoint[R any, PR interface {
 	*R
 	Validate() error
 }](do func(ctx context.Context, w http.ResponseWriter, userID string, req R) (any, error)) http.HandlerFunc {
+	return roomEndpointMax[R, PR](maxRoomBody, do)
+}
+
+// roomEndpointMax is roomEndpoint with a body bound of limit bytes.
+func roomEndpointMax[R any, PR interface {
+	*R
+	Validate() error
+}](limit int64, do func(ctx context.Context, w http.ResponseWriter, userID string, req R) (any, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		noStore(w)
 		ctx, err := apicore.VerifyRequestAndCreateUserContext(w, r, verify.DefaultJsonWithAuthRequired)
@@ -206,7 +214,7 @@ func roomEndpoint[R any, PR interface {
 		}
 		// decoded here, not by apicore, so every malformed body gets the same fixed answer
 		var req R
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRoomBody))
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 		if err = dec.Decode(PR(&req)); err != nil || dec.More() {
 			writeError(w, room4meetingus.ErrInvalidRequest)
 			return

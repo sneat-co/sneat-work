@@ -8,6 +8,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 
 	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
+	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus/roomtest"
 )
 
 func TestAgendaSeams(t *testing.T) {
@@ -21,8 +22,8 @@ func TestAgendaSeams(t *testing.T) {
 	if b, ok := e.svc.Product(product); !ok || b.Authority != e.auth {
 		t.Fatal("product")
 	}
-	if _, ok := e.svc.Product("other"); ok {
-		t.Fatal("unknown product")
+	if _, ok := e.svc.Product("other"); ok || e.svc.HasAgenda() {
+		t.Fatal("unknown product, or an agenda without a plan source")
 	}
 	for range DefaultRateLimits[OpAgenda].PerUser {
 		if err := e.svc.LimitUser(e.ctx, OpAgenda, "u1"); err != nil {
@@ -35,6 +36,12 @@ func TestAgendaSeams(t *testing.T) {
 		if err := lim.LimitUser(e.ctx, OpAgendaAdjust, "u1"); err != nil {
 			t.Fatal(err)
 		}
+	}
+	withAgenda := e.svc.cf.products[product]
+	withAgenda.Agenda = roomtest.NewAgendaPlan(c.AgendaPlan{})
+	if ag, _ := New(WithClock(e.clk.Now), WithTransport("acct1", "test", e.tr), WithAliasKey(e.svc.cf.aliasKey),
+		WithProduct(withAgenda), WithIntentRecovery(e.rec)); !ag.HasAgenda() {
+		t.Fatal("HasAgenda")
 	}
 	var rl *RateLimitedError
 	if err := lim.LimitUser(e.ctx, OpAgendaAdjust, "u1"); !errors.As(err, &rl) || rl.RetryAfter <= 0 {

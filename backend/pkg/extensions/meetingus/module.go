@@ -8,6 +8,7 @@ import (
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/const4meetingus"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/feed4meetingus"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/room4meetingus"
+	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/roomagenda4meetingus"
 )
 
 func registerAbout(handle extension.HTTPHandleFunc) {
@@ -27,7 +28,9 @@ func Module() extension.Config {
 // ModuleWithRoom is Module plus the reusable group room endpoints
 // (room_enter, room_enter_status, room_state), bound to the given room
 // options, plus the provider webhook receiver room_provider_events when the
-// options include room4meetingus.WithProviderFeed. It is additive: hosts that
+// options include room4meetingus.WithProviderFeed, plus the agenda endpoints
+// room_agenda and room_agenda_adjust when there is a provider feed and some
+// product binding has an Agenda plan source. It is additive: hosts that
 // call Module are unaffected.
 func ModuleWithRoom(opts ...room4meetingus.Option) (extension.Config, error) {
 	svc, err := room4meetingus.New(opts...)
@@ -47,6 +50,12 @@ func ModuleWithRoom(opts ...room4meetingus.Option) (extension.Config, error) {
 		routes = append(routes, extension.RegisterRoutes(func(handle extension.HTTPHandleFunc) {
 			api4meetingus.RegisterProviderEventsRoute(handle, feed)
 		}))
+		if svc.HasAgenda() { // the agenda needs the connection evidence of the feed
+			ag := roomagenda4meetingus.New(svc, feed)
+			routes = append(routes, extension.RegisterRoutes(func(handle extension.HTTPHandleFunc) {
+				api4meetingus.RegisterAgendaRoutes(handle, ag)
+			}))
+		}
 	}
 	return extension.NewExtension(const4meetingus.ExtensionID, routes...), nil
 }
