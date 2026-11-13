@@ -43,6 +43,10 @@ func consentFold(r Reason, e Event) fold {
 // rescheduled call needs a new yes); a call-level refusal or withdrawal
 // persists across reschedules. A "yes" counts only if its disclosure Version,
 // Hash and Kind equal current's.
+//
+// Effective takes the stream's user from its own lowest-Seq event, so it
+// cannot tell whose stream it was given: callers that know the user (every
+// production caller) use EffectiveFor, EffectiveAny or MayRecord.
 func Effective(events []Event, occ Occurrence, current Disclosure, at time.Time) Decision {
 	if len(events) == 0 {
 		return effective(nil, "", occ, current, at)
@@ -56,10 +60,41 @@ func Effective(events []Event, occ Occurrence, current Disclosure, at time.Time)
 	return effective(events, first.User, occ, current, at)
 }
 
+// EffectiveFor is Effective for the stream of user: every event must belong
+// to user (review minor 2: the stream's own first event is not trusted).
+func EffectiveFor(events []Event, user UserID, occ Occurrence, current Disclosure, at time.Time) Decision {
+	if user == "" {
+		events = nil // an empty user reference can never have consented
+	}
+	return effective(events, user, occ, current, at)
+}
+
+// EffectiveAny is EffectiveFor against several current disclosures (one per
+// locale of the same wording and version): the user consents if a "yes"
+// counts under ANY of them, that is if their deciding "yes" was given to the
+// current disclosure in its own locale. With none consenting the decision
+// for currents[0] is returned (stale_disclosure when currents is empty).
+func EffectiveAny(events []Event, user UserID, occ Occurrence, currents []Disclosure, at time.Time) Decision {
+	if len(currents) == 0 {
+		return EffectiveFor(events, user, occ, Disclosure{}, at)
+	}
+	first := EffectiveFor(events, user, occ, currents[0], at)
+	if first.Consented {
+		return first
+	}
+	for _, cur := range currents[1:] {
+		if d := EffectiveFor(events, user, occ, cur, at); d.Consented {
+			return d
+		}
+	}
+	return first
+}
+
 func effective(events []Event, user UserID, occ Occurrence, current Disclosure, at time.Time) Decision {
 	if occ.ID == "" || occ.Start.IsZero() {
 		return Decision{Reason: ReasonInvalidRequest}
 	}
+	occ.Start = Normalize(occ.Start)
 	if len(events) == 0 {
 		return Decision{Reason: ReasonNoAnswer}
 	}
@@ -69,7 +104,11 @@ func effective(events []Event, user UserID, occ Occurrence, current Disclosure, 
 	}
 	cur := fold{reason: ReasonNoAnswer}
 	var blocked *fold // call-level refusal/withdrawal for this occurrence
+	highest := 0      // the highest disclosure version the server issued to this stream
 	for _, e := range sorted {
+		if e.Type == EventAsked || e.Type == EventSuperseded || e.Type == EventAnswered && e.Answer == AnswerYes {
+			highest = max(highest, e.Disclosure.Version)
+		}
 		switch e.Type {
 		case EventAnswered:
 			cur, blocked = answered(cur, blocked, e, occ, at)
@@ -91,7 +130,9 @@ func effective(events []Event, user UserID, occ Occurrence, current Disclosure, 
 	if blocked != nil {
 		return Decision{Reason: blocked.reason, Seq: blocked.seq}
 	}
-	if cur.consented() && (cur.stale || current.Hash == "" || current.Version <= 0 ||
+	// A current Version below one the stream has already seen is a
+	// disclosure that went DOWN: fail closed (review minor 1).
+	if cur.consented() && (cur.stale || current.Hash == "" || current.Version <= 0 || current.Version < highest ||
 		cur.version != current.Version || cur.hash != current.Hash || cur.kind != current.Kind) {
 		return Decision{Reason: ReasonStaleDisclosure, Seq: cur.seq}
 	}
@@ -122,17 +163,13 @@ func answered(cur fold, blocked *fold, e Event, occ Occurrence, at time.Time) (f
 	}
 }
 
-func blockers(population []UserID, perUser map[UserID][]Event, occ Occurrence, current Disclosure, at time.Time) []Blocking {
+func blockers(population []UserID, perUser map[UserID][]Event, occ Occurrence, currents []Disclosure, at time.Time) []Blocking {
 	users := slices.Clone(population)
 	slices.Sort(users)
 	users = slices.Compact(users)
 	var out []Blocking
 	for _, u := range users {
-		evs := perUser[u]
-		if u == "" {
-			evs = nil // an empty user reference can never have consented
-		}
-		if d := effective(evs, u, occ, current, at); !d.Consented {
+		if d := EffectiveAny(perUser[u], u, occ, currents, at); !d.Consented {
 			out = append(out, Blocking{User: u, Reason: d.Reason})
 		}
 	}
@@ -147,18 +184,30 @@ func blockers(population []UserID, perUser map[UserID][]Event, occ Occurrence, c
 // carries no identity. Never show participants anything but "Waiting for
 // everyone to agree".
 func MayRecord(population []UserID, perUser map[UserID][]Event, occ Occurrence, current Disclosure, at time.Time) (ok bool, blocking int) {
+	return MayRecordAny(population, perUser, occ, []Disclosure{current}, at)
+}
+
+// MayRecordAny is MayRecord against several current disclosures (one per
+// locale, see EffectiveAny): each user must consent under one of them.
+func MayRecordAny(population []UserID, perUser map[UserID][]Event, occ Occurrence, currents []Disclosure, at time.Time) (ok bool, blocking int) {
 	if len(population) == 0 {
 		return false, 0
 	}
-	n := len(blockers(population, perUser, occ, current, at))
+	n := len(blockers(population, perUser, occ, currents, at))
 	return n == 0, n
 }
 
 // BlockingDetail lists who blocks recording and why. SERVER ONLY: its output
 // must never reach participants (not who, not refused-vs-unanswered).
 func BlockingDetail(population []UserID, perUser map[UserID][]Event, occ Occurrence, current Disclosure, at time.Time) []Blocking {
+	return BlockingDetailAny(population, perUser, occ, []Disclosure{current}, at)
+}
+
+// BlockingDetailAny is BlockingDetail against several current disclosures.
+// SERVER ONLY.
+func BlockingDetailAny(population []UserID, perUser map[UserID][]Event, occ Occurrence, currents []Disclosure, at time.Time) []Blocking {
 	if len(population) == 0 {
 		return nil
 	}
-	return blockers(population, perUser, occ, current, at)
+	return blockers(population, perUser, occ, currents, at)
 }

@@ -48,15 +48,13 @@ func TestMemory_Append(t *testing.T) {
 func TestMemory_TransactionSemantics(t *testing.T) {
 	ctx := context.Background()
 	m := consenttest.NewMemory()
-	// Read-your-writes; buffered until commit; failing fn discards writes.
+	// Buffered until commit; a failing fn discards writes; no read after a write.
 	err := m.RunTx(ctx, func(ctx context.Context, rw c.ReadWriter) error {
 		if err := rw.Append(ctx, k, 0, []c.Event{{Seq: 1}}); err != nil {
 			return err
 		}
-		h, _ := rw.Head(ctx, k)
-		evs, _ := rw.Load(ctx, k)
-		if h != 1 || len(evs) != 1 || m.Head(k) != 0 {
-			t.Fatal("read-your-writes / buffering broken", h, evs)
+		if _, err := rw.Head(ctx, k); !errors.Is(err, c.ErrReadAfterWrite) || m.Head(k) != 0 {
+			t.Fatal("read after write / buffering broken", err)
 		}
 		return errors.New("abort")
 	})
@@ -107,6 +105,10 @@ func TestMemory_TransactionSemantics(t *testing.T) {
 	}
 }
 
+func TestMemory_Conformance(t *testing.T) {
+	consenttest.Conformance(t, context.Background(), func(*testing.T) c.Store { return consenttest.NewMemory() })
+}
+
 func TestMemory_Cancelled(t *testing.T) {
 	m := consenttest.NewMemory()
 	cancelled, cancel := context.WithCancel(context.Background())
@@ -128,5 +130,22 @@ func TestMemory_Cancelled(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+type fakeTB struct{ failed []string }
+
+func (f *fakeTB) Helper() {}
+func (f *fakeTB) Fatalf(format string, args ...any) {
+	f.failed = append(f.failed, format)
+}
+
+// The suite's own checks fail when they must.
+func TestConformanceChecksFail(t *testing.T) {
+	f := &fakeTB{}
+	consenttest.Must(f, true, "no")
+	consenttest.Must(f, false, "yes")
+	if len(f.failed) != 1 || f.failed[0] != "yes" {
+		t.Fatal(f.failed)
 	}
 }

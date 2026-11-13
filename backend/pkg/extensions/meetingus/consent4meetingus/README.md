@@ -46,6 +46,24 @@ An empty occurrence id or zero start gives `invalid_request`. `at` limits only
 which "yes" events count; every stored refusal, withdrawal and supersede
 counts whatever its timestamp says (Seq is the order of record).
 
+`EffectiveFor(events, user, ...)` checks every event against the user the
+caller names (`Effective` takes it from the stream's first event and is kept
+for compatibility only). `EffectiveAny`, `MayRecordAny` and
+`BlockingDetailAny` take the current disclosure in EVERY supported locale (one
+wording, one version, one hash per locale): a person's yes counts under the
+locale they were shown, so showing the room in another locale never re-asks
+anyone and never makes a yes count that was given to other text.
+
+**Version going down (F24, fail closed).** A current disclosure whose
+`Version` is below the highest version the stream has seen (in an ask, a
+supersede or a yes) is `stale_disclosure`: a product that rolls its
+disclosure back can never revive a consent.
+
+**Precision.** `Normalize` is every instant's precision: UTC, microseconds
+(what Firestore stores). `Apply` normalises the instants of the events it
+builds and `Effective*` the occurrence start it is given; a retry whose
+instants differ only below a microsecond is a replay.
+
 ## Occurrences and rescheduling
 
 `OccurrenceID` is an OPAQUE, stable, immutable id (e.g. the meeting/session
@@ -67,7 +85,10 @@ people who refused may be asked again; their refusal stands until they answer.
 line, then version, kind, sharing, actor, actorref (SHA-256 of the opaque
 ref), routes, viewers, retention, wording, locale; strings length-prefixed,
 booleans 1/0, lists counted and sorted. A golden test pins the encoding;
-changing it needs a new encoding line and a new Version.
+changing it needs a new encoding line and a new Version. The room
+(`roomconsent4meetingus`) hashes its disclosures with its own canonical
+encoding (`meetingus.consent-disclosure.v1`); to this package a hash is
+opaque and only compared for equality.
 
 ## Event model and commands
 
@@ -100,7 +121,19 @@ command**; a concurrent withdrawal then conflicts with it. `StreamKey` has
 `Space` and never a disclosure hash. `Submit` retries blocking commands on
 conflict up to `MaxBlockingAttempts`; if still not persisted it returns an
 error wrapping `ErrBlockingNotPersisted`: the caller MUST treat consent as
-UNKNOWN: stop any recording and forbid starting one.
+UNKNOWN: stop any recording and forbid starting one; retrying with the same
+command id replays if the command was in fact stored.
+
+Every read comes before every write (Firestore's rule): `Head` or `Load` after
+an `Append` in the same transaction fails with `ErrReadAfterWrite`, and so
+does an `Append` to a stream not read yet (it must read the head first). A
+second `Append` to one stream in one transaction is `ErrInvalidAppend`.
+Instants are stored and returned normalised. `consenttest.Conformance` is the
+contract as a test suite (append rules, reads before writes, round trip,
+isolation, the interlock, a Submit oracle against `Apply`, blocking under
+injected failures, racing withdrawals); the in-memory `Memory` and the
+Firestore store (`consentstore4meetingus`, over dalgo2memory's Firestore
+profile) both run it.
 
 ## Product rulings 2026-11-12, pending founder/attorney confirmation
 
@@ -109,6 +142,9 @@ UNKNOWN: stop any recording and forbid starting one.
 2. System withdrawal on membership end (code `membership_ended`) is the only
    non-person withdrawal.
 3. A wording change (or locale change) changes the hash and bumps the Version.
+   F24 reading: "locale change" is a change of a locale's text; offering one
+   more locale of the same wording keeps the version (each locale has its own
+   hash, see `EffectiveAny`).
 4. No expiry of series consent in MVP.
 5. Participants see only "Waiting for everyone to agree": never who, never
    refused versus unanswered (`MayRecord` returns a count only).
@@ -126,8 +162,7 @@ UNKNOWN: stop any recording and forbid starting one.
 ## Not in this package
 
 The safety set, credential gate, stop/ban orchestration, quarantine,
-audience/grants, the Firestore store under
-`spaces/{s}/ext/meetingus/recordingConsents/{digest}`, consent-record
+audience/grants, the Firestore store (`consentstore4meetingus`), consent-record
 retention beyond the 30-day media rule (privacy runbook). The consent wording
 draft v1 still says a settings change "applies to calls that have not started
 yet", which contradicts immediate withdrawal; fix it before attorney review
