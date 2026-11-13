@@ -181,3 +181,31 @@ func TestPinnedPlanEncoding(t *testing.T) {
 		t.Fatal("instants are stored in UTC")
 	}
 }
+
+// PR 79 R3-m3: the plan is read only for a requester tx1 admitted, and
+// pinned in tx2: a non-member, an entry before the opening and an entry
+// refused by the room cause no plan read.
+func TestPlanReadOnlyForAdmittedRequesters(t *testing.T) {
+	e, plan := agendaEnv(t)
+	e.auth.Decide(func(q c.EntryQuery) (c.EntryDecision, error) {
+		if q.UserID == "stranger" {
+			return c.EntryDecision{Reason: c.ReasonNotFound}, nil
+		}
+		return allow(q.UserID, q.At), nil
+	})
+	if res := e.enter("stranger", 1); res.Reason != c.ReasonNotFound || plan.Calls() != 0 {
+		t.Fatalf("%+v calls=%d", res, plan.Calls())
+	}
+	e.clk.t = tStart.Add(-6 * time.Minute)
+	if res := e.enter("u1", 2); res.Reason != c.ReasonOpensLater || plan.Calls() != 0 {
+		t.Fatalf("%+v calls=%d", res, plan.Calls())
+	}
+	e.clk.t = tStart.Add(-5 * time.Minute)
+	e.mustAdmit("u1", 3)
+	if plan.Calls() != 1 {
+		t.Fatal("one plan read per admitted entry", plan.Calls())
+	}
+	if _, pin := pinned(t, e); !pin.PinnedAt.Equal(e.clk.Now()) {
+		t.Fatalf("%+v", pin)
+	}
+}

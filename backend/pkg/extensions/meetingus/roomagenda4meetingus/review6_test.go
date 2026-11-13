@@ -140,23 +140,23 @@ func TestBudgetCounters(t *testing.T) {
 	}
 	add(PersonalVotes, agenda.AdjEndEarlyApprove, "c-u2")
 	add(50, agenda.AdjDone, "c-u2")
-	if r, _ := budget(adjs, agenda.Result{}, "c-u2", agenda.AdjEndEarlyDecline, now); r != ReasonAdjustmentLimit {
+	if r, _ := budget(adjs, agenda.Result{}, "c-u2", agenda.AdjEndEarlyDecline, now, 0); r != ReasonAdjustmentLimit {
 		t.Fatal("vote cap")
 	}
-	if r, _ := budget(adjs, agenda.Result{}, "c-u2", agenda.AdjPause, now); r != "" {
+	if r, _ := budget(adjs, agenda.Result{}, "c-u2", agenda.AdjPause, now, 0); r != "" {
 		t.Fatal("votes and done counted against other actions")
 	}
 	add(PersonalAdjustments, agenda.AdjPause, "c-u2")
-	if r, _ := budget(adjs, agenda.Result{}, "c-u2", agenda.AdjResume, now); r != ReasonAdjustmentLimit {
+	if r, _ := budget(adjs, agenda.Result{}, "c-u2", agenda.AdjResume, now, 0); r != ReasonAdjustmentLimit {
 		t.Fatal("personal cap")
 	}
-	if r, _ := budget(adjs, agenda.Result{}, "c-u2", agenda.AdjDone, now); r != "" {
+	if r, _ := budget(adjs, agenda.Result{}, "c-u2", agenda.AdjDone, now, 0); r != "" {
 		t.Fatal("done is always accepted")
 	}
 	// a lapsed proposal starts the cooldown at its lapse
 	res := agenda.Result{EarlyEnds: []agenda.EarlyEndRecord{{RequestedBy: "c-u1", Outcome: agenda.EarlyEndApproved},
 		{RequestedBy: "c-u1", Outcome: agenda.EarlyEndLapsed, LapsesAt: now.Add(-10 * time.Second)}, {RequestedBy: "c-u3", Outcome: agenda.EarlyEndPending}}}
-	if r, wait := budget(nil, res, "c-u1", agenda.AdjEndEarlyRequest, now); r != ReasonAdjustmentLimit || wait != 50*time.Second {
+	if r, wait := budget(nil, res, "c-u1", agenda.AdjEndEarlyRequest, now, 0); r != ReasonAdjustmentLimit || wait != 50*time.Second {
 		t.Fatal(r, wait)
 	}
 }

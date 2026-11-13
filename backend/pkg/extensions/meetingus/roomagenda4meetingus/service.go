@@ -28,6 +28,12 @@ const (
 	loadBound = 10 * time.Second
 	// Grace is the agenda's evidence-lateness tolerance (the core default).
 	Grace = agenda.DefaultGrace
+	// PlanLogInterval: during a plan-source outage a snapshot is loaded about
+	// once a second per room; its ERROR is logged at most once per room per
+	// interval, with the number of failures not logged since (PR 79 R3 nit).
+	PlanLogInterval = time.Minute
+	// maxLogRooms bounds the outage-log limiter's rooms (stale ones go first).
+	maxLogRooms = 4096
 )
 
 // compute is the agenda core (a test seam).
@@ -40,6 +46,7 @@ type Service struct {
 	room  *room4meetingus.Service
 	feed  *feed4meetingus.Feed
 	cache *cache
+	plog  *logLimiter
 	// afterReads is a test seam: it runs inside the adjustment transaction
 	// after every read and before the write.
 	afterReads func()
@@ -51,7 +58,7 @@ func New(room *room4meetingus.Service, feed *feed4meetingus.Feed) *Service {
 	if room == nil || feed == nil {
 		panic("roomagenda4meetingus.New: nil room or feed")
 	}
-	return &Service{room: room, feed: feed, cache: newCache()}
+	return &Service{room: room, feed: feed, cache: newCache(), plog: &logLimiter{rooms: map[room4meetingus.Location]*logRoom{}}}
 }
 
 // Request asks for the agenda of a room.
@@ -157,7 +164,10 @@ func (s *Service) snapshotPlan(ctx context.Context, tx dal.ReadTransaction, b ro
 	st *state, now time.Time) {
 	live, err := s.livePlan(ctx, tx, b, loc)
 	if err != nil {
-		logus.Errorf(ctx, "roomagenda4meetingus: live agenda plan unavailable: %v", err)
+		if ok, skipped := s.plog.allow(loc, now); ok {
+			logus.Errorf(ctx, "roomagenda4meetingus: live agenda plan unavailable for %s/%s/%s (%d failures not logged since the last report): %v",
+				loc.Product, loc.SpaceID, loc.MeetingID, skipped, err)
+		}
 	}
 	switch {
 	case st.gate != nil && st.gate.AgendaPlan.Frozen(st.gate.StartsAt, now):
@@ -213,9 +223,10 @@ func (st state) compute(loc room4meetingus.Location, now time.Time, extra ...age
 	if st.bad || !validPlan(st.plan, loc, st.gate, Grace) {
 		return computed{}, false
 	}
-	in := buildInput(st.plan, st.conns, append(st.log.adjustments(), extra...), Grace, now)
+	in := buildInput(st.plan, st.conns, append(st.log.adjustments(st.plan.Roster), extra...), Grace, now)
 	res, err := compute(in)
-	return computed{in: in, res: res, pinned: st.pinned, changed: st.changed, unavailable: st.unavailable}, err == nil
+	return computed{in: in, res: res, pinned: st.pinned, changed: st.changed, unavailable: st.unavailable,
+		logBytes: logBytes(loc, st.epoch, st.log)}, err == nil
 }
 
 func (s *Service) binding(loc room4meetingus.Location) (room4meetingus.ProductBinding, bool) {
@@ -304,4 +315,41 @@ func (s *Service) load(ctx context.Context, b room4meetingus.ProductBinding, loc
 		snap.reason = c.ReasonScheduleUnavailable
 	}
 	return snap, nil
+}
+
+// logLimiter lets one ERROR per room through per PlanLogInterval and counts
+// the ones it holds back (per process).
+type logLimiter struct {
+	mu    sync.Mutex
+	rooms map[room4meetingus.Location]*logRoom
+}
+
+type logRoom struct {
+	at      time.Time
+	skipped int
+}
+
+// allow reports whether the room's message may be logged at now, and how
+// many were held back since the last one that was.
+func (l *logLimiter) allow(room room4meetingus.Location, now time.Time) (bool, int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	r, ok := l.rooms[room]
+	if ok && now.Sub(r.at) < PlanLogInterval {
+		r.skipped++
+		return false, 0
+	}
+	if !ok && len(l.rooms) >= maxLogRooms {
+		for k, v := range l.rooms {
+			if now.Sub(v.at) >= PlanLogInterval {
+				delete(l.rooms, k)
+			}
+		}
+	}
+	skipped := 0
+	if ok {
+		skipped = r.skipped
+	}
+	l.rooms[room] = &logRoom{at: now}
+	return true, skipped
 }
