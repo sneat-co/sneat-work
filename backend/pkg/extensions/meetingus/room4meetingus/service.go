@@ -19,10 +19,11 @@ import (
 
 // Service is the room entry core. Build it with New.
 type Service struct {
-	cf       config
-	presence *presenceCache
-	hooks    hooks
-	entropy  io.Reader // room-name randomness; crypto/rand outside tests
+	cf        config
+	presence  *presenceCache
+	readbacks *readbackLimiter
+	hooks     hooks
+	entropy   io.Reader // room-name randomness; crypto/rand outside tests
 }
 
 // hooks are test seams between the transactions of an entry.
@@ -40,14 +41,36 @@ func call(f func()) {
 // and WithIntentRecovery are required.
 func New(opts ...Option) (*Service, error) {
 	cf := config{lifetime: DefaultTokenLifetime, admissionTTL: DefaultAdmissionTTL, presenceTTL: DefaultPresenceTTL,
-		freshness: DefaultPresenceFreshness, claimTTL: DefaultClaimTTL, poll: DefaultPollInterval, sleep: sleepTimer}
+		freshness: DefaultPresenceFreshness, claimTTL: DefaultClaimTTL, poll: DefaultPollInterval, sleep: sleepTimer,
+		readback: DefaultReadbackInterval}
 	for _, o := range opts {
 		o(&cf)
+	}
+	if cf.work == 0 {
+		cf.work = cf.admissionTTL + cf.claimTTL
+	}
+	if cf.limiter == nil && cf.now != nil {
+		cf.limiter = NewMemoryRateLimiter(cf.now, DefaultRateLimits)
 	}
 	if err := cf.validate(); err != nil {
 		return nil, err
 	}
-	return &Service{cf: cf, presence: newPresenceCache(), entropy: rand.Reader}, nil
+	return &Service{cf: cf, presence: newPresenceCache(), readbacks: newReadbackLimiter(), entropy: rand.Reader}, nil
+}
+
+// detach returns the context for the work after the intent: it keeps the
+// request's values (the database) but not its cancellation, bounded by the
+// work timeout.
+func (s *Service) detach(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), s.cf.work)
+}
+
+// limit asks the RateLimiter; it runs before anything is read or written.
+func (s *Service) limit(ctx context.Context, op Op, userID string, loc Location) error {
+	if ok, wait := s.cf.limiter.Allow(ctx, op, userID, loc); !ok {
+		return &RateLimitedError{RetryAfter: wait}
+	}
+	return nil
 }
 
 // Service-side error sentinels. They never carry provider bodies or credentials.
@@ -116,12 +139,19 @@ type verdict struct {
 	dec    c.EntryDecision
 	sched  c.Schedule
 	reason c.Reason
+	// byAuthority: the product authority itself refused with a policy reason
+	// (the person is not admissible: nothing is read beyond it).
+	byAuthority bool
 }
 
 // authorize runs the product authority and then the schedule through the
 // read-only view of tx, and applies the room window. A non-member never
 // causes a schedule read.
-func (s *Service) authorize(ctx context.Context, tx dal.ReadTransaction, b ProductBinding, userID string, loc Location, now time.Time) (verdict, error) {
+//
+// horizon is the minimum validity a fresh allowing decision must have:
+// c.MinDecisionHorizon at tx1 and in State, a positive instant at tx2/tx3
+// (where the token cap and MinTokenRemaining apply instead).
+func (s *Service) authorize(ctx context.Context, tx dal.ReadTransaction, b ProductBinding, userID string, loc Location, now time.Time, horizon time.Duration) (verdict, error) {
 	ro := readOnly{tx: tx}
 	q := c.EntryQuery{UserID: userID, Product: loc.Product, SpaceID: loc.SpaceID, MeetingID: loc.MeetingID, Role: c.RoleParticipant, At: now}
 	dec, err := b.Authority.AuthorizeEntry(ctx, ro, q)
@@ -129,8 +159,8 @@ func (s *Service) authorize(ctx context.Context, tx dal.ReadTransaction, b Produ
 		return verdict{}, fmt.Errorf("%w: %w", errAuthority, err)
 	}
 	subject := c.Subject{Product: loc.Product, SpaceID: loc.SpaceID, MeetingID: loc.MeetingID}
-	if r := checkDecision(dec, loc, now); r != "" {
-		v := verdict{dec: dec, reason: r}
+	if r := checkDecision(dec, loc, now, horizon); r != "" {
+		v := verdict{dec: dec, reason: r, byAuthority: !dec.Allowed && r.Class() == c.ClassPolicy}
 		if r == c.ReasonOpensLater { // a member before the window: the opening instant is shown
 			if sched, err := b.Schedule.Schedule(ctx, ro, subject); err == nil && validSchedule(sched, loc) {
 				v.sched = sched
@@ -160,14 +190,14 @@ func (s *Service) authorize(ctx context.Context, tx dal.ReadTransaction, b Produ
 
 // checkDecision returns "" for an admissible decision, else the refusal
 // reason. A malformed decision is authority_unavailable (it grants nothing).
-func checkDecision(d c.EntryDecision, loc Location, now time.Time) c.Reason {
+func checkDecision(d c.EntryDecision, loc Location, now time.Time, horizon time.Duration) c.Reason {
 	if !d.Allowed {
 		if d.Reason.FromProduct() {
 			return d.Reason
 		}
 		return c.ReasonAuthorityUnavailable
 	}
-	if d.Reason != "" || !decisionIDPattern.MatchString(d.DecisionID) || !d.ValidUntil.After(now) ||
+	if d.Reason != "" || !decisionIDPattern.MatchString(d.DecisionID) || d.ValidUntil.Sub(now) < max(horizon, time.Nanosecond) ||
 		!idPattern.MatchString(d.ContactID) || (d.Kind != c.KindMember && d.Kind != c.KindMentor) ||
 		d.MaxDevices < 1 || d.MaxDevices > p.MaxDeviceSlot {
 		return c.ReasonAuthorityUnavailable
@@ -182,7 +212,19 @@ func validSchedule(s c.Schedule, loc Location) bool {
 	return s.MeetingID == loc.MeetingID && s.OccurrenceRevision != "" && len(s.OccurrenceRevision) <= 128 &&
 		!s.OpensAt.IsZero() && !s.StartsAt.Before(s.OpensAt) && s.EndsAt.After(s.StartsAt) &&
 		s.EndsAt.Sub(s.OpensAt) <= maxScheduleSpan && s.ExtensionMinutes >= 0 && s.ExtensionMinutes <= maxExtensionMinutes &&
-		(s.Kind == c.SessionGroup || s.Kind == c.SessionOneToOne)
+		(s.Kind == c.SessionGroup || s.Kind == c.SessionOneToOne) && validRoster(s.RosterContactIDs)
+}
+
+func validRoster(ids []string) bool {
+	if len(ids) > maxRosterSize {
+		return false
+	}
+	for _, id := range ids {
+		if !idPattern.MatchString(id) {
+			return false
+		}
+	}
+	return true
 }
 
 // closesAt is the provider room expiry: scheduled end plus the extension,
@@ -192,6 +234,17 @@ func closesAt(s c.Schedule) time.Time {
 }
 
 func wholeSecond(t time.Time) time.Time { return time.Unix(t.Unix(), 0).UTC() }
+
+// earliest returns the earliest non-zero instant of ts, and its index.
+func earliest(ts ...time.Time) (time.Time, int) {
+	at, idx := time.Time{}, -1
+	for i, t := range ts {
+		if !t.IsZero() && (idx < 0 || t.Before(at)) {
+			at, idx = t, i
+		}
+	}
+	return at, idx
+}
 
 func earlier(a, b time.Time) time.Time {
 	if b.Before(a) {

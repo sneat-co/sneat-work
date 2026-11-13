@@ -3,6 +3,7 @@ package room4meetingus
 import (
 	"time"
 
+	"github.com/sneat-co/sneat-go-core/coretypes"
 	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
 )
 
@@ -93,14 +94,26 @@ type OpenAdmissionEntry struct {
 // that may exist. It counts (for slots and, later, the recording safety set)
 // until RetiredAt is set (plan R4.1 ruling 1).
 type CredentialEntry struct {
-	AdmissionID   string     `json:"admissionID" firestore:"admissionID"`
-	UserID        string     `json:"userID" firestore:"userID"`
-	Alias         string     `json:"alias" firestore:"alias"`
-	Slot          int        `json:"slot" firestore:"slot"`
-	PlannedAt     time.Time  `json:"plannedAt" firestore:"plannedAt"`
-	PlannedExpiry time.Time  `json:"plannedExpiry" firestore:"plannedExpiry"`
-	RetiredAt     *time.Time `json:"retiredAt,omitempty" firestore:"retiredAt,omitempty"`
-	RetiredBy     string     `json:"retiredBy,omitempty" firestore:"retiredBy,omitempty"` // not_issued | readback
+	AdmissionID   string    `json:"admissionID" firestore:"admissionID"`
+	UserID        string    `json:"userID" firestore:"userID"`
+	Alias         string    `json:"alias" firestore:"alias"`
+	Slot          int       `json:"slot" firestore:"slot"`
+	PlannedAt     time.Time `json:"plannedAt" firestore:"plannedAt"`
+	PlannedExpiry time.Time `json:"plannedExpiry" firestore:"plannedExpiry"`
+	// ActualExpiry is the expiry the provider actually issued (read from the
+	// token at tx3); unset while unknown. Retirement keys on the later of the two.
+	ActualExpiry *time.Time `json:"actualExpiry,omitempty" firestore:"actualExpiry,omitempty"`
+	RetiredAt    *time.Time `json:"retiredAt,omitempty" firestore:"retiredAt,omitempty"`
+	RetiredBy    string     `json:"retiredBy,omitempty" firestore:"retiredBy,omitempty"` // not_issued | readback
+}
+
+// expiry is the instant after which no token of this entry can admit anyone:
+// the later of the planned and the issued expiry.
+func (cr CredentialEntry) expiry() time.Time {
+	if cr.ActualExpiry != nil && cr.ActualExpiry.After(cr.PlannedExpiry) {
+		return *cr.ActualExpiry
+	}
+	return cr.PlannedExpiry
 }
 
 // ConnectionEntry is a provider connection of one device slot. Designed now,
@@ -137,6 +150,12 @@ type GateRecord struct {
 	Connections        []ConnectionEntry    `json:"connections" firestore:"connections"`
 	Seq                int                  `json:"seq" firestore:"seq"`
 	CreatedAt          time.Time            `json:"createdAt" firestore:"createdAt"`
+	// Counters of what every gate write moves out of the gate: retired
+	// credentials (each kept as a credentialLog document) and open admissions
+	// dropped after their deadline (their admission documents stay pending
+	// until reconciliation).
+	RetiredCount     int `json:"retiredCount" firestore:"retiredCount"`
+	ExpiredOpenCount int `json:"expiredOpenCount" firestore:"expiredOpenCount"`
 }
 
 // AdmissionRecord is .../epochs/{e}/admissions/{id}. The id equals the
@@ -163,10 +182,17 @@ type AdmissionRecord struct {
 	UpdatedAt          time.Time         `json:"updatedAt" firestore:"updatedAt"`
 }
 
-// AttemptRecord is .../rooms/{id}/entryAttempts/{attemptID}: the intent
-// written before any authority or provider call (plan R4 b-5).
+// AttemptRecord is ext/meetingus/entryAttempts/{userID~requestID}: the intent
+// written before any authority or provider call (plan R4 b-5). It lives under
+// a neutral path keyed by the user, never under the space the client named,
+// and names the room it is for. Its State only moves from received to one
+// terminal state (admitted, refused_policy, refused_service), enforced inside
+// the transactions that read it.
 type AttemptRecord struct {
 	UserID      string       `json:"userID" firestore:"userID"`
+	Product     string       `json:"product" firestore:"product"`
+	SpaceID     string       `json:"spaceID" firestore:"spaceID"`
+	MeetingID   string       `json:"meetingID" firestore:"meetingID"`
 	Role        c.Role       `json:"role" firestore:"role"`
 	State       AttemptState `json:"state" firestore:"state"`
 	Reason      c.Reason     `json:"reason,omitempty" firestore:"reason,omitempty"`
@@ -174,8 +200,18 @@ type AttemptRecord struct {
 	Epoch       int          `json:"epoch,omitempty" firestore:"epoch,omitempty"`
 	AdmissionID string       `json:"admissionID,omitempty" firestore:"admissionID,omitempty"`
 	OpensAt     *time.Time   `json:"opensAt,omitempty" firestore:"opensAt,omitempty"`
-	ReceivedAt  time.Time    `json:"receivedAt" firestore:"receivedAt"`
-	UpdatedAt   time.Time    `json:"updatedAt" firestore:"updatedAt"`
+	// ReviewExcluded marks the intent of a person the product authority refused
+	// with a policy reason before anything was allocated (a non-member): it is
+	// completed as refused_policy and never counts toward session review.
+	ReviewExcluded bool      `json:"reviewExcluded,omitempty" firestore:"reviewExcluded,omitempty"`
+	ReceivedAt     time.Time `json:"receivedAt" firestore:"receivedAt"`
+	UpdatedAt      time.Time `json:"updatedAt" firestore:"updatedAt"`
+}
+
+func (a AttemptRecord) terminal() bool { return a.State != AttemptReceived }
+
+func (a AttemptRecord) location() Location {
+	return Location{Product: coretypes.ExtID(a.Product), SpaceID: coretypes.SpaceID(a.SpaceID), MeetingID: a.MeetingID}
 }
 
 // LocatorRecord is ext/meetingus/roomLocators/{digest(account, mode, room)}:

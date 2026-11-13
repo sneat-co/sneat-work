@@ -14,15 +14,21 @@ by `meetingus.ModuleWithRoom(...)`; `meetingus.Module()` is unchanged.
 | `spaces/{s}/ext/meetingus/rooms/{product~meetingID}` | `RoomRecord`: current epoch, canonical meeting key |
 | `.../rooms/{id}/epochs/{e}` | `GateRecord`: the serialisation point of an epoch (meeting key, room name, provider state, participants, open admissions, credential ledger, connections) |
 | `.../epochs/{e}/admissions/{attemptID}` | `AdmissionRecord` |
-| `.../rooms/{id}/entryAttempts/{attemptID}` | `AttemptRecord`: the intent, written first |
+| `.../epochs/{e}/credentialLog/{attemptID}` | `CredentialEntry`: a retired credential moved out of the gate (audit tail) |
+| `ext/meetingus/entryAttempts/{userID~requestID}` | `AttemptRecord`: the intent, written first, with the room it names (product, space, meeting) as data |
 | `ext/meetingus/roomLocators/{digest(account,mode,room)}` | `LocatorRecord`: provider room name back to room and epoch |
 
 The canonical `Meeting` (`spaces/{s}/ext/{product}/meetings/{meetingID}`) is
-created through the product's factory when absent and holds identity only.
+created through the product's factory when absent, with the session roster's
+contact ids (`*` plus `{space}_{contactID}` per roster entry).
+
+`ext/meetingus/entryAttempts` is a new root path; it needs a client-deny rule
+in the Firestore rules (the deny-rules task, sneat-firebase).
 
 ## Enter
 
-intent (own transaction) -> tx1 (authority, schedule, room, gate; create the
+validate -> rate limit -> product binding -> role -> intent (own
+transaction, request context) -> [detached work context from here] -> tx1 (authority, schedule, room, gate; create the
 room, epoch 1, gate, locator and canonical meeting when absent; admission
 `pending`) -> provider room (outside transactions, one claimant) -> tx2
 (re-authorise; device slot and credential ledger entry; `minting`) -> mint ->
@@ -37,23 +43,36 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
 
 ## Decisions (fail-closed where the documents are silent or conflict)
 
-1. **Space is a hint.** The intent is stored under the space the client named.
+1. **Space is a hint, and gets no documents until confirmed.** The intent is
+   stored under the neutral path `ext/meetingus/entryAttempts/{user~request}`,
+   never under the space the client named; nothing is written under
+   `spaces/...` before the authority confirms membership and the room is open.
    The authority decides from its own records; a decision naming another space
-   is `not_found`.
-2. **Unbound product** answers `not_found` with no intent written and no
+   is `not_found`. Reusing a request id for another room is `invalid_request`.
+2. **Unbound product** answers `not_found` with nothing written and no
    authority call (there is no binding to recover the intent against).
 3. **Intent before everything.** The attempt is written in its own
    transaction before any authority, schedule or provider call. If that write
    fails: ERROR log with product, space, session and attempt id, the
    `IntentRecovery` hook is called, and Enter returns `ErrServiceUnavailable`
    (HTTP 503). A failing hook is logged as the accepted residual risk.
+   **Detached work (review B1).** Everything after the intent write runs on
+   `context.WithoutCancel(request)` bounded by `WorkTimeout` (default
+   `AdmissionTTL + ClaimTTL` = 90 s, `WithWorkTimeout`, 10 s..10 min), so a
+   client disconnect never strands an intent or an open admission.
 4. **Refusals are recorded.** A refused person's intent ends `refused_policy`
-   or `refused_service`. If recording the refusal (or an abandon) fails, the
-   intent stays `received`, which forces review.
-5. **Role.** Only `participant` enters; any other role (including `watching`)
-   is `role_refused`, after the intent is written.
+   or `refused_service`. A refusal by the authority with a policy reason,
+   before anything is allocated (a non-member), is stored with
+   `reviewExcluded: true`: it is complete and excluded from session review. If
+   recording a refusal (or an abandon) fails, the intent stays `received`. A
+   truly abandoned intent (process crash) also stays `received`; finding and
+   settling those is the later reconciliation task.
+5. **Role.** `role` must be `participant` or `watching` (anything else, of
+   any length, is `invalid_request` and nothing is stored). Only `participant`
+   enters; `watching` is `role_refused` with nothing written.
 6. **Malformed decisions grant nothing.** Allowed with a reason, missing or
-   malformed decision id, `validUntil` not after now, malformed contact id,
+   malformed decision id, `validUntil` less than `MinDecisionHorizon` (60 s)
+   after now at tx1 and in State (only "after now" at tx2/tx3), malformed contact id,
    kind other than member/mentor, `maxDevices` outside 1..`MaxDeviceSlot`, a
    room-only reason or an unknown reason from the product: all
    `authority_unavailable` (service).
@@ -62,12 +81,15 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
    schedule leaves the refusal without an instant).
 8. **Schedule validity.** Other meeting id, empty revision, no opening,
    opening after start, end not after start, opening-to-end span over 23 h,
-   extension outside 0..60 min, or unknown session kind:
+   extension outside 0..60 min, unknown session kind, or a roster over 256
+   ids or with a malformed id:
    `schedule_unavailable`. A cancelled occurrence is `cancelled`.
 9. **Window.** `now >= OpensAt` enters (T-5 exactly allocates); earlier is
-   `opens_later` with zero provider calls and zero room documents. `now >=
-   EndsAt` is `ended`: new entries stop at the scheduled end; reconnection
-   during the extension belongs to the lifecycle task. The provider room
+   `opens_later` with zero provider calls and zero documents under the space
+   (only the neutral intent; tested by scanning every committed write).
+   `now >= EndsAt` is `ended`: new entries stop at the scheduled end.
+   **Known deviation:** the spec allows reconnects during the extension; until
+   the lifecycle task adds them, a reconnect after `EndsAt` is refused too. The provider room
    expiry is `EndsAt + ExtensionMinutes`, truncated to whole seconds.
 10. **Room name and locator.** The name comes from crypto entropy
     (`GroupRoomName`); an entropy failure is `provider_unavailable`. An
@@ -78,56 +100,112 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
     4/5 of the claim), others poll the gate. An expired claim is taken over
     under the same name. Unknown outcome -> `unknown`, re-ensured under the
     same name; definitely not applied -> `none`; a different room under the
-    name (`ErrMismatch`) -> `failed`, and the epoch refuses all entries
-    (epoch rollover is later work). A non-ready result never overwrites a
-    claim another entrant took over.
+    name (`ErrMismatch`) -> `failed`, and the epoch refuses all entries.
+    **Launch-gate item "epoch rollover":** a failed epoch stays blocked until
+    rollover exists. A non-ready result never overwrites a claim another
+    entrant took over. Waiters poll the gate with read-only reads and open a
+    read-write claim transaction only when the gate looks claimable.
 12. **Re-check at tx2 and tx3** (authority and schedule again, in the
     transaction): admission deadline (`AdmissionTTL`, default 60 s, from tx1)
     -> `admission_expired`; earliest `validUntil` of all decisions ->
     `decision_expired`; contact or kind changed -> `not_found`; occurrence
     revision changed -> `moved`; gate not open -> `ended`; provider not ready
-    -> `provider_unavailable`.
+    -> `provider_unavailable`. tx3 also re-checks a lowered `maxDevices`: with
+    more live credentials than min(`maxDevices` at tx1, tx2, tx3) the token is
+    not revealed (`too_many_devices`) and stays counted.
 13. **Device slots.** Limit = min(`maxDevices` at tx1, at tx2). A slot is busy
     while its credential is unretired or a connection for it is recorded
     open. Retirement (plan R4.1 ruling 1) needs BOTH a fresh presence readback
-    taken at or after `PlannedExpiry + F` (F default 15 s) without the slot's
-    provider user id AND no recorded open connection; "used and left" while
-    unexpired is not enough; a failed readback retires nothing. Enter tries
-    retirement inline only when no slot is free and something is due.
-14. **Token.** `NotBefore` = now (whole seconds), `Expires` = `NotBefore +
-    lifetime` (default 60 s). tx3 reveals only with at least 30 s left, else
-    `token_too_short`. The credential is never stored or logged; a replay of
+    taken at or after `expiry + F` (expiry = the later of planned and
+    provider-issued; F default 15 s) without the slot's provider user id AND
+    no recorded open connection; "used and left" while unexpired is not
+    enough; a failed readback retires nothing. **No provider call for a
+    request refusable from stored state (review M2):** with no free slot, tx1
+    refuses `too_many_devices` without an admission unless a credential is due
+    AND the readback limiter is ready; only then is retirement tried inline.
+    Retirement readbacks (inline and `RetireCredentials`) are single-flight
+    and at most one per `ReadbackInterval` (default 5 s, 1..60 s) per room and,
+    inline, per person; a throttled call does nothing. The limiter is per
+    process.
+14. **Token (review M3).** `NotBefore` = now (whole seconds); `Expires` =
+    min(`NotBefore + lifetime` (default 60 s), the earliest decision
+    `validUntil`, the gate close = `EndsAt + extension`), whole seconds. Fewer
+    than 30 s left at tx2 refuses with the binding cap's reason
+    (`decision_expired`, or `ended` when the close binds) before any mint. The
+    ledger and the admission store the expiry the provider ACTUALLY issued
+    (`ActualExpiry`; Daily: the JWT `exp`, PROVISIONAL until a live receipt);
+    no readable issued expiry is an unknown outcome (counted, not revealed); an
+    issued expiry past the cap is not revealed. tx3 reveals only with at least
+    30 s left of the issued expiry, else `token_too_short`. The credential is never stored or logged; a replay of
     an admitted request returns `already_issued` without it (the client
     starts a new request).
 15. **Possibly-minted credentials stay counted.** A mint refused definitely
     retires the ledger entry (`not_issued`); an unknown mint outcome or any
     tx3 refusal leaves it counted until retirement.
-16. **Idempotency.** Request ids are 16..64 URL-safe characters, scoped per
-    user (attempt id = digest(user, request)). A concurrent duplicate returns
-    `in_progress`; a finished refusal is returned again without asking the
-    authority.
-17. **Status** is per user: another user's request id is indistinguishable
-    from a missing one. Read failures are `storage_unavailable`.
+16. **Idempotency and the attempt state machine (review M1).** Request ids
+    are 16..64 URL-safe characters, scoped per user (attempt id =
+    `user~request`; `~` is in neither alphabet). Every attempt transition runs
+    inside a transaction that reads the stored attempt first: `received` ->
+    `admitted` | `refused_policy` | `refused_service`, and a terminal attempt
+    is never written again (a guard refuses it). Only the execution whose tx1
+    bound the admission advances it; a concurrent duplicate reports
+    `in_progress` (or the admission's state), and a replay of `admitted` is
+    `already_issued`, consistently. Property-tested over concurrent replays
+    with a flaky authority.
+17. **Status** is per user: another user's request id, or the same id for
+    another room, is indistinguishable from a missing one. Read failures are
+    `storage_unavailable`.
 18. **State** gives a non-member only `not_found`. Service-class reasons carry
-    no times. Presence is a single-flight readback cached for 15 s (failures
-    cached too); Start when nobody is present, Join when someone is or the
-    readback failed. Both labels invoke the same admission (Fable's
+    no times. Presence is a single-flight readback cached for 15 s (provider
+    failures cached too; a readback cut short by the caller's context is not
+    cached; a panicking transport releases the waiters and caches nothing;
+    settled entries past the TTL are evicted); Start when nobody is present,
+    Join when someone is or the readback failed. The presence count is only as
+    trustworthy as the provider readback (live receipts: G-ADM). Both labels invoke the same admission (Fable's
     interpretation of founder item 88).
 19. **HTTP.** Every room response, including errors, is `Cache-Control:
-    no-store` and `Pragma: no-cache`; error bodies are fixed
-    (`invalid_request` 400, `service_unavailable` 503); the token and room URL
-    appear only in an `admitted` response body.
+    no-store` and `Pragma: no-cache`. Bodies are decoded here (at most 4 KiB,
+    one JSON value), and error bodies are fixed (`invalid_request` 400,
+    `rate_limited` 429 with `Retry-After` in whole seconds, at least 1,
+    `service_unavailable` 503). Authentication failures are written by
+    `apicore` with its own body. The token and room URL appear only in an
+    `admitted` response body.
+20. **Rate limits (review M2).** An injected `RateLimiter` port
+    (`WithRateLimiter`), consulted per user and per room BEFORE anything is
+    read or written. The default is an in-memory token bucket per process:
+    per user enter 10/min, status 60/min, state 30/min; per room enter
+    120/min, status 600/min, state 300/min (the per-room values are this
+    task's choice, **for confirmation**). An op without a limit is refused.
+    Idle buckets are evicted above 4096.
+21. **Bounded gate (review B1).** Every gate write prunes open admissions past
+    their deadline (`expiredOpenCount`) and moves retired credentials to
+    `credentialLog` documents in the same transaction (blind writes of new
+    documents after all reads; `retiredCount` counts them). The gate holds at
+    most `MaxGateEntries` = 800 participants + open admissions + live
+    credentials + connections; an entry that would pass it is `room_busy`
+    (service). At the cap with every field at its maximum length the gate is
+    about 440 KB (tested), well below 1 MiB.
+22. **Alias (for confirmation).** The provider user id is an HMAC (key at
+    least 32 bytes) over the room name and `{epoch}:{userID}`, so a person's
+    alias differs per epoch. This deviates from plan b-1 (alias per room) and
+    needs confirmation.
 
 ## Later work (not in this package yet)
 
 Connections feed and provider inbox (the `Connections` list stays empty),
 recording holds (`held`), revocation and ejection, lifecycle close, extension
-reconnection and epoch rollover, reconciliation of abandoned admissions, and
-binding `IntentRecovery` to a delayed task.
+reconnection and epoch rollover, reconciliation of abandoned admissions and
+of crash-abandoned `received` intents, binding `IntentRecovery` to a delayed
+task, and participant briefs on the canonical Meeting (it gets contact ids
+only: the room core has no Contactus contract).
 
 ## Tests
 
 `dalgo2memory` with the Firestore profile, wrapped in a recorder harness that
 fails any read after a write and any equal or prefix field paths in one
-transaction; the provider is `internal/dailyfake` behind the real
-`daily4meetingus` client. No Firestore emulator is used.
+transaction, and records only committed writes (so tests can scan every
+stored document); a `ctxDB` variant fails transactions on a cancelled context
+as Firestore does. The provider is `internal/dailyfake` behind the real
+`daily4meetingus` client. No Firestore emulator is used. The race detector
+is unavailable on the build VM (no cgo); concurrency tests run with
+`-count=30` instead. `review_test.go` holds the PR 77 review regressions.

@@ -216,7 +216,7 @@ func TestStatus(t *testing.T) {
 	a := e.attempt("u1", 3)
 	e.editAdmission("u1", 3, func(ad *AdmissionRecord) { ad.State, ad.Reason = AdmissionRevoked, c.ReasonRevokedMisconduct })
 	a.State, a.Reason, a.Class = AttemptReceived, "", ""
-	e.put(AttemptKey(loc, AttemptID("u1", rid(3))), &a)
+	e.put(AttemptKey(AttemptID("u1", rid(3))), &a)
 	if s := e.status("u1", 3); s.Admission != AdmissionRevoked || s.Reason != c.ReasonRevokedMisconduct || s.Class != c.ClassPolicy {
 		t.Fatalf("%+v", s)
 	}

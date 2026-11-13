@@ -89,6 +89,9 @@ const (
 	ReasonAdmissionExpired    Reason = "admission_expired"
 	ReasonDecisionExpired     Reason = "decision_expired"
 	ReasonTokenTooShort       Reason = "token_too_short"
+	// ReasonRoomBusy: the room's gate is at its entry cap (a fail-closed
+	// guard far below the storage document limit).
+	ReasonRoomBusy Reason = "room_busy"
 )
 
 var productReasons = map[Reason]Class{
@@ -103,6 +106,7 @@ var roomReasons = map[Reason]Class{
 	ReasonRoleRefused: ClassPolicy, ReasonTooManyDevices: ClassPolicy,
 	ReasonScheduleUnavailable: ClassService, ReasonProviderUnavailable: ClassService, ReasonStorageUnavailable: ClassService,
 	ReasonAdmissionExpired: ClassService, ReasonDecisionExpired: ClassService, ReasonTokenTooShort: ClassService,
+	ReasonRoomBusy: ClassService,
 }
 
 // Class returns the reason's classification, or "" for an unknown reason.
@@ -119,6 +123,10 @@ func (r Reason) FromProduct() bool {
 	return ok
 }
 
+// MinDecisionHorizon is the minimum time between EntryQuery.At and an
+// allowing decision's ValidUntil.
+const MinDecisionHorizon = 60 * time.Second
+
 // EntryQuery asks whether UserID may enter MeetingID of Product in the role.
 // SpaceID is the space the CLIENT named; it is a lookup hint only and the
 // authority must decide from its own records (a decision for another space is
@@ -134,10 +142,14 @@ type EntryQuery struct {
 
 // EntryDecision is the authority's answer for one operation.
 //
-// When Allowed, DecisionID, ValidUntil (after At), SpaceID, ContactID (the
-// person's Contactus contact id in that space), Kind and MaxDevices (devices
-// this person may connect at once, at least 1) are required. When not
-// Allowed, Reason is required and must be one of the product reasons.
+// When Allowed, DecisionID, ValidUntil, SpaceID, ContactID (the person's
+// Contactus contact id in that space), Kind and MaxDevices (devices this
+// person may connect at once, at least 1) are required. When not Allowed,
+// Reason is required and must be one of the product reasons.
+//
+// ValidUntil must be at least MinDecisionHorizon after At; a shorter decision
+// is refused by the room as authority_unavailable. ValidUntil also caps the
+// entry token: no token issued under the decision expires after it.
 type EntryDecision struct {
 	Allowed    bool
 	Reason     Reason

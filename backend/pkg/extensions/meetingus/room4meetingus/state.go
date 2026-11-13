@@ -51,8 +51,11 @@ func notFound() StateResult {
 // present, from a single-flight presence readback cached for PresenceTTL.
 // It never writes and never allocates anything.
 func (s *Service) State(ctx context.Context, req StateRequest) (StateResult, error) {
-	if req.UserID == "" || !req.valid() {
+	if !idPattern.MatchString(req.UserID) || !req.valid() {
 		return StateResult{}, ErrInvalidRequest
+	}
+	if err := s.limit(ctx, OpState, req.UserID, req.Location); err != nil {
+		return StateResult{}, err
 	}
 	b, ok := s.cf.products[req.Product]
 	if !ok {
@@ -64,7 +67,7 @@ func (s *Service) State(ctx context.Context, req StateRequest) (StateResult, err
 	err := s.ro(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
 		var err error
 		gate = nil
-		if v, err = s.authorize(ctx, tx, b, req.UserID, req.Location, now); err != nil || v.reason != "" {
+		if v, err = s.authorize(ctx, tx, b, req.UserID, req.Location, now, c.MinDecisionHorizon); err != nil || v.reason != "" {
 			return err
 		}
 		room := &RoomRecord{}
@@ -119,16 +122,19 @@ type StatusResult struct {
 // Status reports a request's attempt and admission state. Requests are
 // per user: another user's request id is indistinguishable from a missing one.
 func (s *Service) Status(ctx context.Context, req StatusRequest) (StatusResult, error) {
-	if req.UserID == "" || !req.valid() || !requestIDPattern.MatchString(req.RequestID) {
+	if !idPattern.MatchString(req.UserID) || !req.valid() || !requestIDPattern.MatchString(req.RequestID) {
 		return StatusResult{}, ErrInvalidRequest
+	}
+	if err := s.limit(ctx, OpStatus, req.UserID, req.Location); err != nil {
+		return StatusResult{}, err
 	}
 	id := AttemptID(req.UserID, req.RequestID)
 	var res StatusResult
 	err := s.ro(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
 		res = StatusResult{Reason: c.ReasonNotFound, Class: c.ClassPolicy}
 		att, adm := &AttemptRecord{}, &AdmissionRecord{}
-		attRec := record.NewRecordWithData(AttemptKey(req.Location, id), att)
-		if err := tx.GetMulti(ctx, []record.Record{attRec}); err != nil || !attRec.Exists() {
+		attRec := record.NewRecordWithData(AttemptKey(id), att)
+		if err := tx.GetMulti(ctx, []record.Record{attRec}); err != nil || !attRec.Exists() || att.location() != req.Location {
 			return err
 		}
 		res = StatusResult{Attempt: att.State, Reason: att.Reason, Class: att.Class}
@@ -155,7 +161,10 @@ func (s *Service) Status(ctx context.Context, req StatusRequest) (StatusResult, 
 }
 
 // presenceCache is a single-flight, TTL-bounded cache of presence counts for
-// the entry button only. It is never used for retirement or recording.
+// the entry button only. It is never used for retirement or recording. A
+// readback cut short by the leader's context is not cached; a panicking
+// transport still releases the waiters; settled entries older than the TTL
+// are evicted whenever a new readback starts.
 type presenceCache struct {
 	mu      sync.Mutex
 	entries map[string]*presenceEntry
@@ -170,40 +179,66 @@ type presenceEntry struct {
 
 func newPresenceCache() *presenceCache { return &presenceCache{entries: map[string]*presenceEntry{}} }
 
+func settledEntry(en *presenceEntry) bool {
+	select {
+	case <-en.done:
+		return true
+	default:
+		return false
+	}
+}
+
 func (pc *presenceCache) get(ctx context.Context, room string, now func() time.Time, ttl time.Duration, t p.Transport) (int, bool) {
 	pc.mu.Lock()
 	en := pc.entries[room]
-	if en != nil {
+	if en != nil && settledEntry(en) {
+		if now().Sub(en.at) < ttl {
+			pc.mu.Unlock()
+			return en.n, en.known
+		}
+		en = nil
+	}
+	if en != nil { // in flight: wait for it
+		pc.mu.Unlock()
 		select {
 		case <-en.done:
-			if now().Sub(en.at) < ttl {
-				pc.mu.Unlock()
-				return en.n, en.known
-			}
-			en = nil
-		default: // in flight: wait for it below
+			return en.n, en.known
+		case <-ctx.Done():
+			return 0, false
 		}
 	}
-	if en == nil {
-		en = &presenceEntry{done: make(chan struct{})}
-		pc.entries[room] = en
-		pc.mu.Unlock()
-		present, err := t.Presence(ctx, room)
-		aliases := map[string]bool{}
-		for _, pp := range present {
-			aliases[pp.Alias.String()] = true
+	for k, old := range pc.entries { // evict settled, stale entries
+		if settledEntry(old) && now().Sub(old.at) >= ttl {
+			delete(pc.entries, k)
 		}
+	}
+	en = &presenceEntry{done: make(chan struct{})}
+	pc.entries[room] = en
+	pc.mu.Unlock()
+	finished := false
+	defer func() {
+		if finished {
+			return
+		}
+		// the transport panicked: release the waiters, cache nothing, re-panic
 		pc.mu.Lock()
-		en.at, en.n, en.known = now(), len(aliases), err == nil
+		en.known = false
+		delete(pc.entries, room)
 		close(en.done)
 		pc.mu.Unlock()
-		return en.n, en.known
+	}()
+	present, err := t.Presence(ctx, room)
+	aliases := map[string]bool{}
+	for _, pp := range present {
+		aliases[pp.Alias.String()] = true
 	}
+	pc.mu.Lock()
+	en.at, en.n, en.known = now(), len(aliases), err == nil
+	if err != nil && ctx.Err() != nil {
+		delete(pc.entries, room) // the caller went away: not a provider answer
+	}
+	close(en.done)
+	finished = true
 	pc.mu.Unlock()
-	select {
-	case <-en.done:
-		return en.n, en.known
-	case <-ctx.Done():
-		return 0, false
-	}
+	return en.n, en.known
 }

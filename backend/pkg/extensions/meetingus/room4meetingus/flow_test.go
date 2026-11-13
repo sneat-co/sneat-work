@@ -128,7 +128,7 @@ func TestPausesBetweenTransactions(t *testing.T) {
 			calls++
 			d := allow(q.UserID, q.At)
 			if calls == 1 {
-				d.ValidUntil = q.At.Add(30 * time.Second)
+				d.ValidUntil = q.At.Add(c.MinDecisionHorizon + time.Second)
 			}
 			return d, nil
 		})
@@ -139,7 +139,7 @@ func TestPausesBetweenTransactions(t *testing.T) {
 		"cancelled":          {schedMod(func(s *c.Schedule) { s.Cancelled = true }), c.ReasonCancelled},
 		"moved":              {schedMod(func(s *c.Schedule) { s.OccurrenceRevision = "rev2" }), c.ReasonMoved},
 		"deadline passed":    {func(e *env) { e.clk.Add(DefaultAdmissionTTL) }, c.ReasonAdmissionExpired},
-		"valid-until passed": {func(e *env) { e.clk.Add(31 * time.Second) }, c.ReasonDecisionExpired},
+		"valid-until passed": {func(e *env) { e.clk.Add(c.MinDecisionHorizon + 2*time.Second) }, c.ReasonDecisionExpired},
 		"contact changed": {func(e *env) {
 			e.auth.Decide(func(q c.EntryQuery) (c.EntryDecision, error) {
 				d := allow(q.UserID, q.At)
@@ -153,9 +153,12 @@ func TestPausesBetweenTransactions(t *testing.T) {
 	for name, ch := range changes {
 		for _, window := range []string{"tx1-tx2", "tx2-tx3"} {
 			t.Run(window+"/"+name, func(t *testing.T) {
-				e := newEnv(t)
+				e := newEnv(t, WithAdmissionTTL(2*time.Minute))
 				if name == "valid-until passed" {
 					shortDecision(e)
+				}
+				if name == "deadline passed" {
+					e = newEnv(t)
 				}
 				hook := func() { ch.apply(e) }
 				if window == "tx1-tx2" {
@@ -200,7 +203,8 @@ func TestDeviceSlotsAndRetirement(t *testing.T) {
 	e := newEnv(t)
 	a := e.mustAdmit("u1", 1)
 	b := e.mustAdmit("u1", 2)
-	if r := e.enter("u1", 3); r.Reason != c.ReasonTooManyDevices || r.Class != c.ClassPolicy || e.admission("u1", 3).State != AdmissionRefused {
+	// the third device is refused from stored state: no admission, no provider call
+	if r := e.enter("u1", 3); r.Reason != c.ReasonTooManyDevices || r.Class != c.ClassPolicy || e.has(AdmissionKey(loc, 1, AttemptID("u1", rid(3)))) {
 		t.Fatalf("third device: %+v", r)
 	}
 	g := e.gate(1)
@@ -227,9 +231,12 @@ func TestDeviceSlotsAndRetirement(t *testing.T) {
 	e.clk.Set(issued.Add(DefaultTokenLifetime + DefaultPresenceFreshness))
 	c6 := e.mustAdmit("u1", 6)
 	g = e.gate(1)
-	if e.tr.presences.Load() != 1 || g.Credentials[0].RetiredBy != retiredReadback || g.Credentials[1].RetiredAt == nil ||
-		g.Credentials[len(g.Credentials)-1].Slot != 1 {
-		t.Fatal(g.Credentials)
+	// both retired entries left the gate for the credential log
+	l1, ok1 := e.logged("u1", 1)
+	l2, ok2 := e.logged("u1", 2)
+	if e.tr.presences.Load() != 1 || !ok1 || !ok2 || l1.RetiredBy != retiredReadback || l2.RetiredAt == nil ||
+		len(g.Credentials) != 1 || g.Credentials[0].Slot != 1 || g.RetiredCount != 2 {
+		t.Fatal(g.Credentials, l1, l2)
 	}
 	_ = b
 	// a credential whose connection is still present after expiry + F is NOT retired
@@ -362,12 +369,12 @@ func TestProviderFaults(t *testing.T) {
 		if r := e.enter("u1", 1); r.Reason != c.ReasonProviderUnavailable || r.Credential.Reveal() != "" {
 			t.Fatalf("%+v", r)
 		}
-		g := e.gate(1)
-		if g.Credentials[0].RetiredBy != retiredNotIssued || e.admission("u1", 1).State != AdmissionFailed {
-			t.Fatal(g.Credentials)
+		if l, ok := e.logged("u1", 1); !ok || l.RetiredBy != retiredNotIssued || e.admission("u1", 1).State != AdmissionFailed ||
+			len(e.gate(1).Credentials) != 0 {
+			t.Fatal(l, e.gate(1).Credentials)
 		}
 		e.mustAdmit("u1", 2)
-		if g := e.gate(1); g.Credentials[1].Slot != 1 {
+		if g := e.gate(1); g.Credentials[0].Slot != 1 {
 			t.Fatal("slot not reused after a definite refusal")
 		}
 	})
@@ -396,7 +403,10 @@ func TestProviderFaults(t *testing.T) {
 	t.Run("token expiry before not-before is refused locally", func(t *testing.T) {
 		e := newEnv(t)
 		e.svc.hooks.afterTx2 = func() { e.clk.Add(2 * time.Minute) }
-		if r := e.enter("u1", 1); r.Reason != c.ReasonProviderUnavailable || e.gate(1).Credentials[0].RetiredBy != retiredNotIssued {
+		if r := e.enter("u1", 1); r.Reason != c.ReasonProviderUnavailable {
+			t.Fatalf("%+v", r)
+		}
+		if r, ok := e.logged("u1", 1); !ok || r.RetiredBy != retiredNotIssued {
 			t.Fatalf("%+v", r)
 		}
 	})
@@ -535,7 +545,7 @@ func TestInconsistentStorageFailsClosed(t *testing.T) {
 		"alias collision": {func(e *env) {
 			e.svc.hooks.afterProvider = func() {
 				e.editGate(func(g *GateRecord) {
-					a, _ := p.NewAlias(p.NewSecret(aliasKey), g.RoomName, "u1")
+					a, _ := p.NewAlias(p.NewSecret(aliasKey), g.RoomName, "1:u1")
 					g.Participants = append(g.Participants, ParticipantEntry{UserID: "intruder", Alias: a.String()})
 				})
 			}

@@ -129,6 +129,14 @@ func TestRoomEnterEndpoint(t *testing.T) {
 	if rec = call(t, h, enterBody); rec.Code != http.StatusServiceUnavailable || rec.Body.String() != `{"error":"service_unavailable"}` {
 		t.Fatal(rec.Code, rec.Body.String())
 	}
+	// a rate-limited request: 429, a fixed body, Retry-After in whole seconds (at least 1)
+	for wait, want := range map[time.Duration]string{1500 * time.Millisecond: "2", time.Millisecond: "1", 0: "1", 6 * time.Second: "6"} {
+		f.err = fmt.Errorf("wrapped: %w", &room4meetingus.RateLimitedError{RetryAfter: wait})
+		if rec = call(t, h, enterBody); rec.Code != http.StatusTooManyRequests || rec.Body.String() != `{"error":"rate_limited"}` ||
+			rec.Header().Get("Retry-After") != want {
+			t.Fatal(wait, rec.Code, rec.Body.String(), rec.Header())
+		}
+	}
 }
 
 func TestRoomEndpointValidation(t *testing.T) {
@@ -143,12 +151,15 @@ func TestRoomEndpointValidation(t *testing.T) {
 		if rec := call(t, r[path], body); rec.Code != http.StatusBadRequest {
 			t.Error(path, rec.Code)
 		}
-		// an empty body is refused too (DecodeRequestBody skips Validate then)
+		// an empty body is refused too
 		if rec := call(t, r[path], ""); rec.Code != http.StatusBadRequest || rec.Body.String() != `{"error":"invalid_request"}` {
 			t.Error(path, rec.Code, rec.Body.String())
 		}
-		if rec := call(t, r[path], "{"); rec.Code != http.StatusBadRequest {
-			t.Error(path, rec.Code)
+		// malformed, trailing, oversized and unknown-shape bodies all get the same fixed answer
+		for _, bad := range []string{"{", `{"product":1}`, `{} {}`, `{"product":"` + strings.Repeat("x", 5000) + `"}`} {
+			if rec := call(t, r[path], bad); rec.Code != http.StatusBadRequest || rec.Body.String() != `{"error":"invalid_request"}` {
+				t.Error(path, rec.Code, rec.Body.String())
+			}
 		}
 	}
 	for name, err := range map[string]error{

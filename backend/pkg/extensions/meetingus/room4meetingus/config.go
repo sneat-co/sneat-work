@@ -20,8 +20,17 @@ const (
 	DefaultPresenceFreshness = 15 * time.Second // F: presence readback freshness bound (G-ADM/G-REC)
 	DefaultClaimTTL          = 30 * time.Second
 	DefaultPollInterval      = 250 * time.Millisecond
-	maxScheduleSpan          = 23 * time.Hour
-	maxExtensionMinutes      = 60
+	// DefaultReadbackInterval is the minimum time between two retirement
+	// presence readbacks of one room, and of one person in one room.
+	DefaultReadbackInterval = 5 * time.Second
+	// MaxGateEntries caps participants + open admissions + live credentials +
+	// connections of one epoch gate. At the largest field sizes an entry is
+	// under 700 B, so the gate stays far below the 1 MiB document limit; at the
+	// cap an entry that would add one is refused as room_busy.
+	MaxGateEntries      = 800
+	maxScheduleSpan     = 23 * time.Hour
+	maxExtensionMinutes = 60
+	maxRosterSize       = 256
 )
 
 var (
@@ -32,7 +41,18 @@ var (
 	// ErrServiceUnavailable means the entry intent could not be persisted; the
 	// IntentRecovery hook was called and nothing else was attempted.
 	ErrServiceUnavailable = errors.New("room4meetingus: service unavailable")
+	// ErrRateLimited is returned (as *RateLimitedError) before anything is
+	// written when the RateLimiter refuses a request (HTTP 429).
+	ErrRateLimited = errors.New("room4meetingus: rate limited")
 )
+
+// RateLimitedError carries how long the caller should wait.
+type RateLimitedError struct{ RetryAfter time.Duration }
+
+func (e *RateLimitedError) Error() string { return ErrRateLimited.Error() }
+
+// Is makes errors.Is(err, ErrRateLimited) true.
+func (e *RateLimitedError) Is(target error) bool { return target == ErrRateLimited }
 
 // ProductBinding binds one product's ports. Meetings is the product's
 // canonical meeting record factory; its ExtensionID must equal Product.
@@ -74,6 +94,9 @@ type config struct {
 	claimTTL     time.Duration
 	poll         time.Duration
 	sleep        func(context.Context, time.Duration) error
+	work         time.Duration // bound of the work detached from the request after the intent
+	readback     time.Duration
+	limiter      RateLimiter
 	bad          bool
 }
 
@@ -126,6 +149,18 @@ func WithClaimTTL(d time.Duration) Option { return func(cf *config) { cf.claimTT
 // WithPollInterval sets how often a waiting entrant re-reads the gate (1ms..5s).
 func WithPollInterval(d time.Duration) Option { return func(cf *config) { cf.poll = d } }
 
+// WithWorkTimeout bounds the work that runs after the intent is written. That
+// work is detached from the request's cancellation, so a dropped connection
+// never leaves half-finished state (10s..10m; default AdmissionTTL+ClaimTTL).
+func WithWorkTimeout(d time.Duration) Option { return func(cf *config) { cf.work = d } }
+
+// WithReadbackInterval sets the minimum time between retirement presence
+// readbacks per room and per person in a room (1s..60s).
+func WithReadbackInterval(d time.Duration) Option { return func(cf *config) { cf.readback = d } }
+
+// WithRateLimiter replaces the default in-memory limiter (see DefaultRateLimits); nil keeps the default.
+func WithRateLimiter(l RateLimiter) Option { return func(cf *config) { cf.limiter = l } }
+
 // WithSleep replaces the wait used between polls (tests).
 func WithSleep(f func(context.Context, time.Duration) error) Option {
 	return func(cf *config) { cf.sleep = f }
@@ -140,7 +175,8 @@ func (cf *config) validate() error {
 		within(cf.lifetime, MinTokenRemaining+10*time.Second, p.MaxTokenLifetime) && cf.lifetime%time.Second == 0 &&
 		within(cf.admissionTTL, 10*time.Second, 5*time.Minute) && within(cf.presenceTTL, time.Second, time.Minute) &&
 		within(cf.freshness, time.Second, time.Minute) && within(cf.claimTTL, 5*time.Second, 2*time.Minute) &&
-		within(cf.poll, time.Millisecond, 5*time.Second)
+		within(cf.poll, time.Millisecond, 5*time.Second) && within(cf.work, 10*time.Second, 10*time.Minute) &&
+		within(cf.readback, time.Second, time.Minute) && cf.limiter != nil
 	for id, b := range cf.products {
 		ok = ok && productPattern.MatchString(string(id)) && b.Authority != nil && b.Schedule != nil && b.Meetings != nil &&
 			b.Meetings.ExtensionID() == id

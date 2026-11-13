@@ -2,6 +2,7 @@ package room4meetingus
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,8 +57,6 @@ func TestRoomSideRefusals(t *testing.T) {
 		role c.Role
 		want c.Reason
 	}{
-		"viewer role":          {role: c.RoleWatching, want: c.ReasonRoleRefused},
-		"unknown role":         {role: "host", want: c.ReasonRoleRefused},
 		"authority error":      {set: func(e *env) { e.auth.Set(c.EntryDecision{}, errors.New("down")) }, want: c.ReasonAuthorityUnavailable},
 		"unknown reason":       {set: func(e *env) { e.auth.Set(c.EntryDecision{Reason: "whatever"}, nil) }, want: c.ReasonAuthorityUnavailable},
 		"room-only reason":     {set: func(e *env) { e.auth.Set(c.EntryDecision{Reason: c.ReasonTooManyDevices}, nil) }, want: c.ReasonAuthorityUnavailable},
@@ -174,15 +173,23 @@ func TestInvalidRequests(t *testing.T) {
 		"bad meeting":   {UserID: "u1", Location: Location{Product: product, SpaceID: space, MeetingID: ""}, RequestID: rid(1), Role: c.RoleParticipant},
 		"short request": {UserID: "u1", Location: loc, RequestID: "short", Role: c.RoleParticipant},
 		"no role":       {UserID: "u1", Location: loc, RequestID: rid(1)},
+		"unknown role":  {UserID: "u1", Location: loc, RequestID: rid(1), Role: "host"},
+		"long role":     {UserID: "u1", Location: loc, RequestID: rid(1), Role: c.Role(strings.Repeat("x", 6000))},
+		"bad user id":   {UserID: "u/1", Location: loc, RequestID: rid(1), Role: c.RoleParticipant},
 	} {
 		if _, err := e.svc.Enter(e.ctx, r); !errors.Is(err, ErrInvalidRequest) {
 			t.Error(name, err)
 		}
 	}
+	// a non-participant role is refused with nothing written
+	if res, err := e.svc.Enter(e.ctx, EnterRequest{UserID: "u1", Location: loc, RequestID: rid(1), Role: c.RoleWatching}); err != nil ||
+		res.Reason != c.ReasonRoleRefused || res.Class != c.ClassPolicy || e.db.writtenJSON() != "" || len(e.auth.Queries()) != 0 {
+		t.Fatal(res, err)
+	}
 	// an unbound product is not_found, with no intent and no allocation
 	res, err := e.svc.Enter(e.ctx, EnterRequest{UserID: "u1", Location: Location{Product: "other", SpaceID: space, MeetingID: meetingID},
 		RequestID: rid(1), Role: c.RoleParticipant})
-	if err != nil || res.Reason != c.ReasonNotFound || len(e.auth.Queries()) != 0 {
+	if err != nil || res.Reason != c.ReasonNotFound || len(e.auth.Queries()) != 0 || e.db.writtenJSON() != "" {
 		t.Fatal(res, err)
 	}
 	e.assertNothingAllocated()

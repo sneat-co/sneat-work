@@ -36,12 +36,17 @@ func TestStorageFaultsInEveryTransaction(t *testing.T) {
 		reason c.Reason
 	}
 	cases := map[string]tc{
-		"tx1 room read":      {fault: failNth("read", "rooms/commitius~sess1$", 1), reason: c.ReasonStorageUnavailable},
-		"tx1 locator read":   {fault: failNth("read", "roomLocators", 1), reason: c.ReasonStorageUnavailable},
-		"tx1 create write":   {fault: failNth("write", "roomLocators", 1), reason: c.ReasonStorageUnavailable},
-		"claim gate read":    {fault: failNth("read", "epochs/1", 1), reason: c.ReasonStorageUnavailable},
-		"tx1 join write":     {setup: func(e *env) { e.mustAdmit("u1", 1) }, uid: "u2", n: 2, fault: failNth("write", adm("u2", 2), 1), reason: c.ReasonStorageUnavailable},
-		"tx2 refusal write":  {setup: func(e *env) { e.mustAdmit("u1", 1); e.mustAdmit("u1", 2) }, n: 3, fault: failNth("write", adm("u1", 3), 2), reason: c.ReasonStorageUnavailable},
+		"tx1 room read":    {fault: failNth("read", "rooms/commitius~sess1$", 1), reason: c.ReasonStorageUnavailable},
+		"tx1 locator read": {fault: failNth("read", "roomLocators", 1), reason: c.ReasonStorageUnavailable},
+		"tx1 create write": {fault: failNth("write", "roomLocators", 1), reason: c.ReasonStorageUnavailable},
+		"poll gate read":   {fault: failNth("read", "epochs/1", 1), reason: c.ReasonStorageUnavailable},
+		"claim gate read":  {fault: failNth("read", "epochs/1", 2), reason: c.ReasonStorageUnavailable},
+		"tx1 attempt read": {fault: failNth("read", "entryAttempts", 2), reason: c.ReasonStorageUnavailable},
+		"tx2 attempt read": {fault: failNth("read", "entryAttempts", 3), reason: c.ReasonStorageUnavailable},
+		"tx1 join write":   {setup: func(e *env) { e.mustAdmit("u1", 1) }, uid: "u2", n: 2, fault: failNth("write", adm("u2", 2), 1), reason: c.ReasonStorageUnavailable},
+		"tx2 refusal write": {hook: func(e *env) {
+			e.svc.hooks.afterTx1 = func() { e.auth.Set(c.EntryDecision{Reason: c.ReasonNotFound}, nil) }
+		}, fault: failNth("write", adm("u1", 1), 2), reason: c.ReasonStorageUnavailable},
 		"tx3 refusal write":  {hook: func(e *env) { e.svc.hooks.afterMint = func() { e.clk.Add(31 * time.Second) } }, fault: failNth("write", adm("u1", 1), 3), reason: c.ReasonStorageUnavailable},
 		"tx3 reveal write":   {fault: failNth("write", adm("u1", 1), 3), reason: c.ReasonStorageUnavailable},
 		"abandon write":      {hook: func(e *env) { e.fake.Inject("POST", "/v1/rooms", dailyfake.Fault{Status: 429}) }, fault: failNth("write", adm("u1", 1), 2), reason: c.ReasonProviderUnavailable},

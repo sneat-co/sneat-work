@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -163,13 +165,22 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_, _ = w.Write(b)
 }
 
+// maxRoomBody bounds a room request body (every field is short).
+const maxRoomBody = 4 << 10
+
 // writeError writes a fixed, secret-free error body.
 func writeError(w http.ResponseWriter, err error) {
-	if errors.Is(err, room4meetingus.ErrInvalidRequest) {
+	var rl *room4meetingus.RateLimitedError
+	switch {
+	case errors.Is(err, room4meetingus.ErrInvalidRequest):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
-		return
+	case errors.As(err, &rl):
+		secs := int64(math.Ceil(rl.RetryAfter.Seconds()))
+		w.Header().Set("Retry-After", strconv.FormatInt(max(secs, 1), 10))
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate_limited"})
+	default:
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "service_unavailable"})
 	}
-	writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "service_unavailable"})
 }
 
 // roomEndpoint authenticates, decodes and validates req, then calls do with the user id.
@@ -181,10 +192,13 @@ func roomEndpoint[R any, PR interface {
 		noStore(w)
 		ctx, err := apicore.VerifyRequestAndCreateUserContext(w, r, verify.DefaultJsonWithAuthRequired)
 		if err != nil {
-			return
+			return // apicore wrote the authentication failure (its own body, not this package's)
 		}
+		// decoded here, not by apicore, so every malformed body gets the same fixed answer
 		var req R
-		if err = apicore.DecodeRequestBody(w, r, PR(&req)); err != nil {
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRoomBody))
+		if err = dec.Decode(PR(&req)); err != nil || dec.More() {
+			writeError(w, room4meetingus.ErrInvalidRequest)
 			return
 		}
 		if err = PR(&req).Validate(); err != nil {

@@ -18,6 +18,8 @@ const (
 	admissionsCollection = "admissions"
 	attemptsCollection   = "entryAttempts"
 	locatorsCollection   = "roomLocators"
+	// credentialLogCollection holds retired credential entries of an epoch.
+	credentialLogCollection = "credentialLog"
 )
 
 var (
@@ -55,22 +57,30 @@ func AdmissionKey(l Location, epoch int, admissionID string) *record.Key {
 	return record.NewKeyWithParentAndID(EpochKey(l, epoch), admissionsCollection, admissionID)
 }
 
-// AttemptKey is an entry intent of a room.
-func AttemptKey(l Location, attemptID string) *record.Key {
-	return record.NewKeyWithParentAndID(RoomKey(l), attemptsCollection, attemptID)
+// AttemptKey is ext/meetingus/entryAttempts/{attemptID}: a neutral path keyed
+// by the user, independent of the (unconfirmed) space the client named.
+func AttemptKey(attemptID string) *record.Key {
+	return record.NewKeyWithParentAndID(extKey(), attemptsCollection, attemptID)
 }
+
+// CredentialLogKey is .../epochs/{e}/credentialLog/{admissionID}: a retired
+// credential ledger entry moved out of the gate.
+func CredentialLogKey(l Location, epoch int, admissionID string) *record.Key {
+	return record.NewKeyWithParentAndID(EpochKey(l, epoch), credentialLogCollection, admissionID)
+}
+
+func extKey() *record.Key { return record.NewKeyWithID("ext", string(const4meetingus.ExtensionID)) }
 
 // LocatorKey is ext/meetingus/roomLocators/{digest(account, mode, room)}.
 func LocatorKey(account, mode, roomName string) *record.Key {
-	return record.NewKeyWithParentAndID(record.NewKeyWithID("ext", string(const4meetingus.ExtensionID)), locatorsCollection,
+	return record.NewKeyWithParentAndID(extKey(), locatorsCollection,
 		digest("locator", account, mode, roomName))
 }
 
-// AttemptID is the per-user id of a request: two users sending the same
-// request id never share an attempt or an admission.
-func AttemptID(userID, requestID string) string {
-	return digest("attempt", userID, requestID)[:40]
-}
+// AttemptID is the per-user id of a request, "{userID}~{requestID}": two
+// users sending the same request id never share an attempt or an admission.
+// Both parts are validated ([A-Za-z0-9_-]), so "~" is unambiguous.
+func AttemptID(userID, requestID string) string { return userID + "~" + requestID }
 
 // digest is SHA-256 (hex) over length-prefixed parts, so no two part lists collide.
 func digest(parts ...string) string {

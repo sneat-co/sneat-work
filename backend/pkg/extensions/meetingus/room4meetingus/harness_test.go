@@ -151,9 +151,17 @@ func (d *recDB) RunReadwriteTransaction(ctx context.Context, f dal.RWTxWorker, o
 			return err
 		}
 	}
-	return d.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		return f(ctx, &recTx{ReadwriteTransaction: tx, db: d, paths: map[string][]string{}})
+	var last *recTx // the attempt that commits is the last one run
+	err := d.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		last = &recTx{ReadwriteTransaction: tx, db: d, paths: map[string][]string{}}
+		return f(ctx, last)
 	}, o...)
+	if err == nil && last != nil {
+		d.mu.Lock()
+		d.written = append(d.written, last.buf...) // only committed writes are recorded
+		d.mu.Unlock()
+	}
+	return err
 }
 
 func (d *recDB) writtenJSON() string {
@@ -167,6 +175,7 @@ type recTx struct {
 	db    *recDB
 	wrote bool
 	paths map[string][]string
+	buf   []string // writes of this attempt, recorded on commit
 }
 
 func (t *recTx) read(keys ...*record.Key) error {
@@ -206,9 +215,7 @@ func (t *recTx) write(key *record.Key, data any, fields ...string) error {
 	}
 	if data != nil {
 		b, _ := json.Marshal(data)
-		t.db.mu.Lock()
-		t.db.written = append(t.db.written, doc+" "+string(b))
-		t.db.mu.Unlock()
+		t.buf = append(t.buf, doc+" "+string(b))
 	}
 	return nil
 }
@@ -328,6 +335,34 @@ func (t *recTx) UpdateMulti(ctx context.Context, ks []*record.Key, us []update.U
 
 // ---- environment -----------------------------------------------------------
 
+// allowAll is a RateLimiter that never limits (rate limits have their own tests).
+type allowAll struct{}
+
+func (allowAll) Allow(context.Context, Op, string, Location) (bool, time.Duration) { return true, 0 }
+
+// ctxDB models real Firestore: an RPC on a cancelled context fails, so a
+// read-write transaction whose context is cancelled does not commit.
+type ctxDB struct{ *recDB }
+
+func (d ctxDB) RunReadwriteTransaction(ctx context.Context, f dal.RWTxWorker, o ...dal.TransactionOption) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return d.recDB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		if err := f(ctx, tx); err != nil {
+			return err
+		}
+		return ctx.Err()
+	}, o...)
+}
+
+func (d ctxDB) RunReadonlyTransaction(ctx context.Context, f dal.ROTxWorker, o ...dal.TransactionOption) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return d.recDB.RunReadonlyTransaction(ctx, f, o...)
+}
+
 const (
 	product   = coretypes.ExtID("commitius")
 	space     = coretypes.SpaceID("space1")
@@ -379,10 +414,13 @@ type countingTransport struct {
 	ensures, tokens, presences atomic.Int32
 	presenceErr                atomic.Value // error
 	ensureHook, presenceHook   func()
+	ensureCtx                  atomic.Value // context.Context of the last EnsureRoom
+	tokenOverride              func(p.TokenRequest) (p.Credential, error)
 }
 
 func (t *countingTransport) EnsureRoom(ctx context.Context, name string, prof p.RoomProfile) (p.Room, error) {
 	t.ensures.Add(1)
+	t.ensureCtx.Store(ctx)
 	if t.ensureHook != nil {
 		t.ensureHook()
 	}
@@ -390,6 +428,9 @@ func (t *countingTransport) EnsureRoom(ctx context.Context, name string, prof p.
 }
 func (t *countingTransport) IssueEntryToken(ctx context.Context, r p.TokenRequest) (p.Credential, error) {
 	t.tokens.Add(1)
+	if t.tokenOverride != nil {
+		return t.tokenOverride(r)
+	}
 	return t.Transport.IssueEntryToken(ctx, r)
 }
 func (t *countingTransport) Presence(ctx context.Context, room string) ([]p.PresentParticipant, error) {
@@ -462,6 +503,7 @@ func newEnv(t *testing.T, opts ...Option) *env {
 		WithProduct(ProductBinding{Product: product, Authority: e.auth, Schedule: e.sched, Meetings: meetingFactory{ext: product}}),
 		WithIntentRecovery(e.rec), WithPollInterval(time.Millisecond),
 		WithSleep(func(ctx context.Context, d time.Duration) error { time.Sleep(d); return ctx.Err() }),
+		WithRateLimiter(allowAll{}),
 	}, opts...)
 	e.svc, err = New(all...)
 	if err != nil {
@@ -519,7 +561,7 @@ func (e *env) gate(epoch int) GateRecord {
 func (e *env) attempt(uid string, n int) AttemptRecord {
 	e.t.Helper()
 	var a AttemptRecord
-	if !e.get(AttemptKey(loc, AttemptID(uid, rid(n))), &a) {
+	if !e.get(AttemptKey(AttemptID(uid, rid(n))), &a) {
 		e.t.Fatal("no attempt")
 	}
 	return a
@@ -532,6 +574,18 @@ func (e *env) admission(uid string, n int) AdmissionRecord {
 		e.t.Fatal("no admission")
 	}
 	return a
+}
+
+func (e *env) has(key *record.Key) bool {
+	var m map[string]any
+	return e.get(key, &m)
+}
+
+// logged returns the credentialLog entry of a request's credential.
+func (e *env) logged(uid string, n int) (CredentialEntry, bool) {
+	var cr CredentialEntry
+	ok := e.get(CredentialLogKey(loc, 1, AttemptID(uid, rid(n))), &cr)
+	return cr, ok
 }
 
 func (e *env) roomExists() bool {

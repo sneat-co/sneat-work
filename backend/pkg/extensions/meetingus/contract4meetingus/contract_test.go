@@ -15,7 +15,8 @@ func TestReasonClasses(t *testing.T) {
 	}
 	for r, want := range map[Reason]Class{ReasonRoleRefused: ClassPolicy, ReasonTooManyDevices: ClassPolicy,
 		ReasonScheduleUnavailable: ClassService, ReasonProviderUnavailable: ClassService, ReasonStorageUnavailable: ClassService,
-		ReasonAdmissionExpired: ClassService, ReasonDecisionExpired: ClassService, ReasonTokenTooShort: ClassService} {
+		ReasonAdmissionExpired: ClassService, ReasonDecisionExpired: ClassService, ReasonTokenTooShort: ClassService,
+		ReasonRoomBusy: ClassService} {
 		if r.Class() != want || r.FromProduct() {
 			t.Error(r)
 		}

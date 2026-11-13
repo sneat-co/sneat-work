@@ -3,6 +3,7 @@ package room4meetingus
 import (
 	"time"
 
+	"github.com/dal-go/record"
 	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
 )
 
@@ -67,7 +68,16 @@ func (g *GateRecord) freeSlot(userID, alias string, maxDevices int) int {
 // readback could retire it.
 func (g *GateRecord) retirable(userID string, at time.Time, freshness time.Duration) bool {
 	for _, cr := range g.Credentials {
-		if (userID == "" || cr.UserID == userID) && cr.RetiredAt == nil && !cr.PlannedExpiry.Add(freshness).After(at) {
+		if (userID == "" || cr.UserID == userID) && cr.RetiredAt == nil && !cr.expiry().Add(freshness).After(at) {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *GateRecord) hasOpen(admissionID string) bool {
+	for _, oa := range g.OpenAdmissions {
+		if oa.AdmissionID == admissionID {
 			return true
 		}
 	}
@@ -82,6 +92,69 @@ func (g *GateRecord) removeOpen(admissionID string) {
 		}
 	}
 	g.OpenAdmissions = kept
+}
+
+// entries is what the gate holds; MaxGateEntries caps it.
+func (g *GateRecord) entries() int {
+	return len(g.Participants) + len(g.OpenAdmissions) + len(g.Credentials) + len(g.Connections)
+}
+
+// liveCredentials counts the user's unretired credentials.
+func (g *GateRecord) liveCredentials(userID string) int {
+	n := 0
+	for _, cr := range g.Credentials {
+		if cr.UserID == userID && cr.RetiredAt == nil {
+			n++
+		}
+	}
+	return n
+}
+
+// gateWrite is one transaction's write of a gate. tidy runs on every gate
+// write: it drops open admissions past their deadline (their admissions stay
+// pending until reconciliation; tx2 refuses them as admission_expired) and
+// moves retired credentials out of the gate into credentialLog documents
+// written in the same transaction (blind writes of new documents, so all
+// reads still come first).
+type gateWrite struct {
+	gate    *GateRecord
+	rec     record.Record
+	retired []CredentialEntry
+}
+
+func (w *gateWrite) tidy(now time.Time) {
+	g := w.gate
+	open := g.OpenAdmissions[:0]
+	for _, oa := range g.OpenAdmissions {
+		if now.Before(oa.Deadline) {
+			open = append(open, oa)
+		} else {
+			g.ExpiredOpenCount++
+		}
+	}
+	g.OpenAdmissions = open
+	live := g.Credentials[:0]
+	for _, cr := range g.Credentials {
+		if cr.RetiredAt == nil {
+			live = append(live, cr)
+		} else {
+			w.retired = append(w.retired, cr)
+			g.RetiredCount++
+		}
+	}
+	g.Credentials = live
+}
+
+// records tidies once more and returns the gate and its credentialLog records.
+func (w *gateWrite) records(loc Location, now time.Time) []record.Record {
+	w.tidy(now)
+	w.gate.Seq++
+	recs := []record.Record{w.rec}
+	for i := range w.retired {
+		recs = append(recs, record.NewRecordWithData(CredentialLogKey(loc, w.gate.Epoch, w.retired[i].AdmissionID), &w.retired[i]))
+	}
+	w.retired = nil
+	return recs
 }
 
 // credentialOf returns the index of the admission's credential entry, or -1.
@@ -129,9 +202,6 @@ func settle(adm *AdmissionRecord, gate *GateRecord, reason c.Reason, notIssued b
 		at := now
 		gate.Credentials[i].RetiredAt, gate.Credentials[i].RetiredBy = &at, retiredNotIssued
 		changed = true
-	}
-	if changed {
-		gate.Seq++
 	}
 	return changed
 }
