@@ -24,6 +24,11 @@ const (
 	// those; the live ones were. Neither UnknownOutcome nor
 	// DefinitelyNotApplied: the call's outcome is known.
 	KindNotLive Kind = "not_live"
+	// KindTruncated: a presence readback listed more connections than one
+	// page the client accepts; the list returned WITH it is a partial,
+	// de-duplicated one. Callers treat the room as "everyone shown" (the
+	// conservative reading: no slot freed, never empty).
+	KindTruncated Kind = "truncated"
 )
 
 // Error is the only error type the port returns. It deliberately carries no
@@ -47,6 +52,7 @@ var (
 	ErrInvalidRequest = &Error{Kind: KindInvalidRequest}
 	ErrMismatch       = &Error{Kind: KindMismatch}
 	ErrNotLive        = &Error{Kind: KindNotLive}
+	ErrTruncated      = &Error{Kind: KindTruncated}
 )
 
 // Error implements error with fixed, secret-free text.

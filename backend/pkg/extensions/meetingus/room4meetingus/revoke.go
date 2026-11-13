@@ -265,7 +265,7 @@ func (s *Service) applyEjections(g *GateRecord, in lifecycleInput, now time.Time
 }
 
 func (s *Service) applyEjection(g *GateRecord, ej *EjectionEntry, w providerWork, now time.Time, ejected *int) bool {
-	shown := w.snap != nil && len(w.snap.shownSlots(ej.Alias)) > 0
+	shown := w.snap != nil && (len(w.snap.shownSlots(ej.Alias)) > 0 || w.snap.Truncated)
 	if ej.ConfirmedAt != nil {
 		if !shown || w.noRoom || !w.snap.At.After(*ej.ConfirmedAt) {
 			return false

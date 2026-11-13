@@ -283,6 +283,8 @@ type GateRecord struct {
 	// PendingRevision: the occurrence moved while this epoch was open. The
 	// epoch keeps its own times until it closes normally; the new revision
 	// then opens a new epoch (review M4, pending owner confirmation).
+	// Informational only (State, audit): no decision reads it; the rollover
+	// reads the schedule's current revision.
 	PendingRevision string               `json:"pendingRevision,omitempty" firestore:"pendingRevision,omitempty"`
 	Account         string               `json:"account" firestore:"account"`
 	Mode            string               `json:"mode" firestore:"mode"`

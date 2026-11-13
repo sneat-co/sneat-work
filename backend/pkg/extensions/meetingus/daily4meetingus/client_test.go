@@ -882,8 +882,7 @@ func TestPresenceMismatches(t *testing.T) {
 	}
 	for name, body := range map[string]string{
 		"no total":         `{"data":[]}`,
-		"total differs":    page("2", entry(func(map[string]any) {})),
-		"too many":         page(strconv.Itoa(maxPresence+1), many...),
+		"total below data": page("0", entry(func(map[string]any) {})),
 		"other room":       page("1", entry(func(m map[string]any) { m["room"] = "other" })),
 		"empty id":         page("1", entry(func(m map[string]any) { m["id"] = "" })),
 		"bad id":           page("1", entry(func(m map[string]any) { m["id"] = "a b" })),
@@ -896,6 +895,31 @@ func TestPresenceMismatches(t *testing.T) {
 		_, err := serve(body).Presence(context.Background(), room)
 		if p.KindOf(err) != p.KindMismatch {
 			t.Fatalf("%s: %v", name, err)
+		}
+	}
+}
+
+// Review 2 minor 3: more listings than one page (our bound, or the
+// provider's total above the page) is not a failure: the de-duplicated
+// partial list with KindTruncated.
+func TestPresenceTruncated(t *testing.T) {
+	serve := func(body string) *Client {
+		return mk(t, cfg(rt(func(*http.Request) (*http.Response, error) { return resp(200, body), nil })))
+	}
+	entry := func(i int) string {
+		return `{"id":"s` + strconv.Itoa(i) + `","userId":"` + aliasA + `-1","room":"` + room + `","joinTime":"2027-01-15T08:00:` + fmt.Sprintf("%02d", i%60) + `Z"}`
+	}
+	many := make([]string, maxPresence+1)
+	for i := range many {
+		many[i] = entry(i)
+	}
+	for name, body := range map[string]string{
+		"over our bound":     `{"total_count":` + strconv.Itoa(len(many)) + `,"data":[` + strings.Join(many, ",") + `]}`,
+		"provider paginated": `{"total_count":500,"data":[` + entry(1) + `]}`,
+	} {
+		got, err := serve(body).Presence(context.Background(), room)
+		if !errors.Is(err, p.ErrTruncated) || len(got) != 1 {
+			t.Fatalf("%s: %v %d", name, err, len(got))
 		}
 	}
 }

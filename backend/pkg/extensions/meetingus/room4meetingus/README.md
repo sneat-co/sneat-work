@@ -510,9 +510,14 @@ reason and the instant).
   participant of the epoch (someone who entered it) may enter, and only while
   a presence snapshot shows another alias in the room (a revoked person never
   counts). Presence lags departures by up to `PresenceDepartureLag` (below),
-  so "someone else is here" can stay true for about 30 s after the last
-  other person left: accepted (that window admits a reconnect, never a new
-  person). A throttled snapshot is
+  so a listed person may have left: one whose leave event has arrived (the
+  session's `SessionFact.LeaveAt` in their connections document) does not
+  count (review 2 minor 1); an open connection marker counts at once.
+  **Ruling (pending owner confirmation):** without connection facts (no
+  webhooks) the listing is trusted, so a reconnect can be admitted up to
+  ~45 s after the last other person left; that window admits a reconnect,
+  never a new person, and the room then closes by the emptiness rule. A
+  listing over one page (`KindTruncated`) reads as everyone shown. A throttled snapshot is
   `checking_devices` (retry later), a failed one `presence_unavailable`; a
   never-entered person or an empty room is `ended`. **Ruling:** the spec says
   "reconnect while another participant remains"; "participant" is read as
@@ -587,7 +592,14 @@ reason and the instant).
     writes nothing: the product should refuse the move ("the session is in
     progress until ClosesAt") in its own transaction;
   - or, after its commit, `ScheduleChanged(ctx, subject)` (sweeps at once;
-    a live epoch records the pending revision).
+    a live epoch records the pending revision, informational only).
+
+  **Open owner question (review 2 minor 6):** a move is refused whenever the
+  epoch is open, from the first Join press (about T-5) until `ClosesAt`,
+  even with nobody connected, so a late mentor cannot push an empty session
+  by 10 minutes. A possible rule: allow the move when a fresh readback shows
+  nobody and no credential is usable, and close that epoch as `moved`. Not
+  implemented: refusing is the fail-closed choice until the owner rules.
 
   Without either, the change is found by the next sweep (at most
   `SweepInterval` later) or by the next entry.
@@ -598,7 +610,11 @@ reason and the instant).
   worst measured case; the fake lists departures for 34 s, just over it, so
   tests run at the edge) is that bound. So a readback that leaves a person
   out proves they are gone; one that shows them proves nothing for 45 s. No
-  rule reads presence as a live count.
+  rule reads presence as a live count. A listing over one page (a member
+  churning one token lists every displaced connection; the client accepts
+  96 entries) is not a failure: the partial list comes with `KindTruncated`
+  and the room reads it as everyone shown (no slot freed or confirmed,
+  never empty, nothing retired, another participant remains; logged).
 - **Credentials and the close (Daily, measured 2026-11-13).** A token's
   `exp` is checked only at join: a production token (no
   `eject_at_token_exp`) stays in the call past its `exp` (seen at +90 s);

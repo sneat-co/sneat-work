@@ -994,3 +994,56 @@ func TestLifecycleOf(t *testing.T) {
 		}
 	}
 }
+
+// Review 2 minor 1: B leaves at 19:24:00 and its leave event has arrived;
+// A reconnects at 19:24:20 while presence still lists B: B is not "another
+// participant", so the reconnect is ended. Without the leave fact the
+// listing is trusted (README ruling); an open connection marker counts.
+func TestExtensionReconnectAfterTheOtherLeft(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		facts func(e *env, alias, sid string)
+		want  c.Reason
+	}{
+		{"leave delivered", func(e *env, alias, sid string) {
+			at, left := tStart.Add(time.Minute), tStart.Add(24*time.Minute)
+			e.put(ConnectionsKey(loc, 1, alias), &ConnectionsRecord{Epoch: 1, Alias: alias,
+				Sessions: []SessionFact{{SessionID: sid, Slot: 1, JoinAt: &at, LeaveAt: &left, Joins: 1, Leaves: 1}}})
+		}, c.ReasonEnded},
+		{"no facts", func(*env, string, string) {}, ""},
+		{"open marker", func(e *env, alias, sid string) {
+			e.editGate(func(g *GateRecord) {
+				g.Connections = []ConnectionEntry{{SessionID: sid, Alias: alias, Slot: 1, JoinedAt: tStart}}
+			})
+		}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, sess, _ := twoConnected(t)
+			e.clk.Set(tStart.Add(23 * time.Minute))
+			e.leave(sess[0])
+			e.clk.Set(tStart.Add(24 * time.Minute))
+			e.leave(sess[1])
+			var alias string
+			for _, pe := range e.gate(1).Participants {
+				if pe.UserID == "u2" {
+					alias = pe.Alias
+				}
+			}
+			tc.facts(e, alias, sess[1])
+			e.clk.Set(tStart.Add(24*time.Minute + 20*time.Second))
+			r := e.enter("u1", 3)
+			if r.Reason != tc.want {
+				t.Fatalf("%+v", r)
+			}
+		})
+	}
+	// a storage failure reading the facts: a service refusal, nothing admitted
+	e, sess, _ := twoConnected(t)
+	e.clk.Set(tStart.Add(23 * time.Minute))
+	e.leave(sess[0])
+	e.db.fault = failNth("read", "/connections/", 1)
+	if r := e.enter("u1", 3); r.Outcome != OutcomeRefused || r.Class != c.ClassService {
+		t.Fatalf("%+v", r)
+	}
+	e.db.fault = nil
+}

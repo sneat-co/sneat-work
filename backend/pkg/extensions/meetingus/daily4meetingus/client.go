@@ -548,12 +548,20 @@ func (c *Client) Presence(ctx context.Context, room string) ([]p.PresentParticip
 	if err != nil {
 		return nil, err
 	}
-	if resp.Total == nil || *resp.Total != len(resp.Data) || len(resp.Data) > maxPresence {
+	if resp.Total == nil || *resp.Total < len(resp.Data) {
 		return nil, mismatch(op)
 	}
-	out := make([]p.PresentParticipant, 0, len(resp.Data))
+	// more listed than one page (the provider's total, or our bound): a
+	// churning member can list far more than the room holds (review 2
+	// minor 3). Not a failure: the partial list with KindTruncated, which
+	// callers read as "everyone shown".
+	data, truncated := resp.Data, *resp.Total > len(resp.Data) || len(resp.Data) > maxPresence
+	if len(data) > maxPresence {
+		data = data[:maxPresence]
+	}
+	out := make([]p.PresentParticipant, 0, len(data))
 	at := map[string]int{} // user id -> index in out
-	for _, x := range resp.Data {
+	for _, x := range data {
 		alias, slot, ok := p.SplitUserID(x.UserID)
 		if x.Room != room || !p.ValidOpaqueID(x.ID) || !ok || x.JoinTime.Unix() <= 0 || x.JoinTime.Year() >= 2100 {
 			return nil, mismatch(op)
@@ -567,6 +575,9 @@ func (c *Client) Presence(ctx context.Context, room string) ([]p.PresentParticip
 		}
 		at[x.UserID] = len(out)
 		out = append(out, pp)
+	}
+	if truncated {
+		return out, p.NewError(p.KindTruncated, op, 0)
 	}
 	return out, nil
 }

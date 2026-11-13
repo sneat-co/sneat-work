@@ -314,7 +314,9 @@ type Transport interface {
 	// Presence lists the room's connections. It is CONSERVATIVE (Daily,
 	// measured 2026-11-13): a join shows within a second, but a departure
 	// stays listed for about 30 s, so it is never a live count. One entry per
-	// provider user id (the latest join).
+	// provider user id (the latest join). More listings than the client
+	// accepts in one page return the partial list WITH a KindTruncated
+	// error: read it as "everyone shown".
 	Presence(ctx context.Context, room string) ([]PresentParticipant, error)
 	// Eject disconnects the given provider sessions. It does not stop a
 	// rejoin. Sessions that are not live (presence lists departed ones for

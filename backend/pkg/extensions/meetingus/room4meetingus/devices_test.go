@@ -138,3 +138,38 @@ func mustAlias(t *testing.T, seed string) p.Alias {
 	}
 	return a
 }
+
+// Review 2 minor 3: a member churning one token (each rejoin displaces the
+// last connection, which presence keeps listing for the lag) overflows the
+// presence page. The room reads it as "everyone shown": a further device
+// waits (checking_devices, never too_many_devices on a partial list),
+// another participant remains for a reconnect, and the room is not empty.
+func TestTruncatedPresenceReadsAsEveryoneShown(t *testing.T) {
+	e := newEnv(t)
+	e.clk.Set(tStart)
+	e.join(e.mustAdmit("u1", 1))
+	e.join(e.mustAdmit("u1", 2))
+	churn := e.mustAdmit("u2", 3)
+	room := e.gate(1).RoomName
+	for range 100 {
+		if _, err := e.fake.Join(room, churn.Credential.Reveal()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.clk.Add(time.Second)
+	if r := e.enter("u1", 5); r.Reason != c.ReasonCheckingDevices || r.RetryAfter != PresenceDepartureLag {
+		t.Fatalf("%+v", r)
+	}
+	sn, err := e.svc.snapshot(e.ctx, loc, 1, room)
+	if err != nil || !sn.Truncated {
+		t.Fatal(sn.Truncated, err)
+	}
+	g := e.gate(1)
+	if ok, err := e.svc.othersRemain(e.ctx, loc, 1, &g, sn, "nobody"); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	g.EndsAt = sn.At.Add(-time.Minute)
+	if e.svc.applyEmptiness(&g, presenceSnapshot{At: sn.At, Truncated: true}); g.EmptySince != nil {
+		t.Fatal("a truncated listing emptied the room")
+	}
+}

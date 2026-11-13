@@ -550,7 +550,7 @@ func (s *Service) applyEmptiness(g *GateRecord, sn presenceSnapshot) bool {
 	if sn.At.Before(g.EndsAt) {
 		return false
 	}
-	if len(sn.Present) > 0 || g.entering(sn.At, s.cf.freshness) {
+	if len(sn.Present) > 0 || sn.Truncated || g.entering(sn.At, s.cf.freshness) {
 		if g.EmptySince == nil {
 			return false
 		}

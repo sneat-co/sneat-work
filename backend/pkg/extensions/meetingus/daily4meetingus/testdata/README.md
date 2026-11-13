@@ -155,7 +155,8 @@ they are reconstructed from the report, not raw captures.
 - 16: presence shape holds; a join shows within 0.4-0.8 s, but a departure
   (exit, tab closed, offline) stays listed for 28.8-33.6 s, and one user id
   can be listed up to 3 times. The client de-duplicates by user id (latest
-  join) and bounds a page at 96 entries; the fake lists an ended connection
+  join) and accepts 96 entries per page (more, or a total above the page,
+  is the partial list with `KindTruncated`); the fake lists an ended connection
   for `DefaultPresenceLag` (34 s, just over the worst case).
 - 17: eject answers `{"ejectedIds":[...]}` with only the sessions it ejected:
   a stale id gives 200 `{"ejectedIds":[]}` (`eject_not_live.json`). The
