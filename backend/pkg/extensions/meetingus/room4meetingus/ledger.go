@@ -43,10 +43,11 @@ func (g *GateRecord) slotBusy(userID, alias string, slot int) bool {
 	return g.connectionOpen(alias, slot)
 }
 
-// connectionOpen reports a recorded, not-yet-left connection of the slot id.
+// connectionOpen reports a recorded, not-yet-left connection of the slot id,
+// or an unresolved marker of the alias (every slot counts as connected).
 func (g *GateRecord) connectionOpen(alias string, slot int) bool {
 	for _, cn := range g.Connections {
-		if cn.Alias == alias && cn.Slot == slot && cn.LeftAt == nil {
+		if cn.Alias == alias && (cn.Slot == slot || cn.Unresolved) && cn.LeftAt == nil {
 			return true
 		}
 	}

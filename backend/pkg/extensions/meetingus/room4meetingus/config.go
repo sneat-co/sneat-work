@@ -110,7 +110,37 @@ type config struct {
 	settle       time.Duration // bound of a final settle transaction, on a fresh context
 	readback     time.Duration
 	limiter      RateLimiter
+	feed         *ProviderFeed
 	bad          bool
+}
+
+// ProviderFeed is the provider-event (webhook) verification and parsing of
+// the room's provider-event endpoint (feed4meetingus). Without it the room
+// mounts no provider-event endpoint.
+type ProviderFeed struct {
+	Verifier p.WebhookVerifier
+	Parser   p.EventParser
+}
+
+// FeedSettings is what the provider-event endpoint is built from: the room's
+// clock and mode plus the configured ProviderFeed.
+type FeedSettings struct {
+	Now  func() time.Time
+	Mode p.Mode
+	ProviderFeed
+}
+
+// WithProviderFeed configures the provider-event endpoint (mounted by
+// meetingus.ModuleWithRoom only when set; validated when the feed is built).
+func WithProviderFeed(f ProviderFeed) Option { return func(cf *config) { cf.feed = &f } }
+
+// ProviderFeed returns the provider-event settings, or false when the room
+// was built without WithProviderFeed.
+func (s *Service) ProviderFeed() (FeedSettings, bool) {
+	if s.cf.feed == nil {
+		return FeedSettings{}, false
+	}
+	return FeedSettings{Now: s.cf.now, Mode: s.cf.mode, ProviderFeed: *s.cf.feed}, true
 }
 
 // Option configures a Service.

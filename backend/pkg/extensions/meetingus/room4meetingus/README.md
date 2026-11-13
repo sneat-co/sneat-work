@@ -15,6 +15,7 @@ by `meetingus.ModuleWithRoom(...)`; `meetingus.Module()` is unchanged.
 | `.../rooms/{id}/epochs/{e}` | `GateRecord`: the serialisation point of an epoch (meeting key, room name, provider state, participants, open admissions, credential ledger, connections) |
 | `.../epochs/{e}/admissions/{attemptID}` | `AdmissionRecord` |
 | `.../epochs/{e}/credentialLog/{attemptID}` | `CredentialEntry`: a retired credential moved out of the gate (audit tail) |
+| `.../epochs/{e}/connections/{alias}` | `ConnectionsRecord`: the alias's provider connection history, one `SessionFact` per provider session (written by `ApplyConnection`, see `feed4meetingus`) |
 | `ext/meetingus/entryAttempts/{userID~requestID}` | `AttemptRecord`: the intent, written first, with the room it names (product, space, meeting) as data |
 | `ext/meetingus/roomLocators/{digest(account,mode,room)}` | `LocatorRecord`: provider room name back to room and epoch |
 
@@ -229,9 +230,22 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
     alias differs per epoch. This deviates from plan b-1 (alias per room) and
     needs confirmation.
 
+## Connection facts
+
+`ApplyConnection` (used by `feed4meetingus`) records one verified provider
+join or leave: it reads the locator, the gate, the alias's connections
+document and (for an attributable join) the credential's admission, and
+returns the documents to write. The gate keeps only open-connection markers
+(`Connections`, at most `MaxOpenPerSlot` per slot and `MaxGateMarkers` in all;
+beyond that one `Unresolved` marker per alias, which keeps every slot of the
+alias busy and is never cleared by a leave). A minted admission becomes
+`joined` (with the earliest join instant) on its first join.
+`RetireCredentials` does not retire a slot with an open marker. The bounds and
+the decisions behind them are in `../feed4meetingus/README.md`.
+
 ## Later work (not in this package yet)
 
-Connections feed and provider inbox (the `Connections` list stays empty),
+Clearing unresolved markers (a reconcile against a presence readback),
 recording holds (`held`), revocation and ejection, lifecycle close, extension
 reconnection and epoch rollover, reconciliation of abandoned admissions and
 of crash-abandoned `received` intents, binding `IntentRecovery` to a delayed

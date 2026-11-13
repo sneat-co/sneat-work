@@ -20,6 +20,8 @@ const (
 	locatorsCollection   = "roomLocators"
 	// credentialLogCollection holds retired credential entries of an epoch.
 	credentialLogCollection = "credentialLog"
+	// connectionsCollection holds one connection-history document per alias of an epoch.
+	connectionsCollection = "connections"
 )
 
 var (
@@ -68,6 +70,15 @@ func AttemptKey(attemptID string) *record.Key {
 func CredentialLogKey(l Location, epoch int, admissionID string) *record.Key {
 	return record.NewKeyWithParentAndID(EpochKey(l, epoch), credentialLogCollection, admissionID)
 }
+
+// ConnectionsKey is .../epochs/{e}/connections/{alias}: the connection
+// history of one alias (one person) in the epoch.
+func ConnectionsKey(l Location, epoch int, alias string) *record.Key {
+	return record.NewKeyWithParentAndID(EpochKey(l, epoch), connectionsCollection, alias)
+}
+
+// ExtKey is ext/meetingus: the parent of the module's neutral (space-less) collections.
+func ExtKey() *record.Key { return extKey() }
 
 func extKey() *record.Key { return record.NewKeyWithID("ext", string(const4meetingus.ExtensionID)) }
 

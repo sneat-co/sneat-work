@@ -15,7 +15,7 @@ const (
 	AdmissionMinting AdmissionState = "minting" // tx2 reserved a device slot and a credential entry; token being minted
 	AdmissionHeld    AdmissionState = "held"    // reserved for the recording stop-before-admit hold (later task)
 	AdmissionMinted  AdmissionState = "minted"  // tx3 revealed the credential
-	AdmissionJoined  AdmissionState = "joined"  // reserved: a provider connection was observed (later task)
+	AdmissionJoined  AdmissionState = "joined"  // the provider feed observed a connection with this credential
 	AdmissionExpired AdmissionState = "expired" // a deadline passed before the credential could be revealed
 	AdmissionRevoked AdmissionState = "revoked" // authority or schedule changed before the reveal
 	AdmissionRefused AdmissionState = "refused" // a room policy (device limit) refused it
@@ -120,14 +120,61 @@ func (cr CredentialEntry) expiry() time.Time {
 	return cr.PlannedExpiry
 }
 
-// ConnectionEntry is a provider connection of one device slot. Designed now,
-// written by the provider-feed task: until then the list stays empty.
+// ConnectionEntry is the gate's open-connection marker of one device slot,
+// written by the provider feed (ApplyConnection): an entry exists only while
+// the provider session is open (a leave removes it), so the gate holds what
+// entry and credential retirement need and never the history (that is in the
+// epoch's connections documents). LeftAt is never set on a marker.
+//
+// An Unresolved marker has Slot 0 and no session id: the feed lost track of
+// the alias's sessions (too many open markers), so EVERY slot of the alias is
+// treated as connected until a later reconciliation clears it. No leave
+// event removes it (fail closed).
 type ConnectionEntry struct {
-	SessionID string     `json:"sessionID" firestore:"sessionID"`
-	Alias     string     `json:"alias" firestore:"alias"`
-	Slot      int        `json:"slot" firestore:"slot"`
-	JoinedAt  time.Time  `json:"joinedAt" firestore:"joinedAt"`
-	LeftAt    *time.Time `json:"leftAt,omitempty" firestore:"leftAt,omitempty"`
+	SessionID  string     `json:"sessionID" firestore:"sessionID"`
+	Alias      string     `json:"alias" firestore:"alias"`
+	Slot       int        `json:"slot" firestore:"slot"`
+	JoinedAt   time.Time  `json:"joinedAt" firestore:"joinedAt"`
+	LeftAt     *time.Time `json:"leftAt,omitempty" firestore:"leftAt,omitempty"`
+	Unresolved bool       `json:"unresolved,omitempty" firestore:"unresolved,omitempty"`
+}
+
+// SessionFact is everything the signed provider events say about one
+// provider session (one device connection) of an alias. Times are provider
+// times; the *ReceivedAt fields are when the evidence first reached us.
+// Merging is order independent: the earliest join, the latest leave, the
+// earliest receipt of each; disagreeing evidence sets Conflict.
+type SessionFact struct {
+	SessionID       string     `json:"sessionID" firestore:"sessionID"`
+	Slot            int        `json:"slot" firestore:"slot"`
+	JoinAt          *time.Time `json:"joinAt,omitempty" firestore:"joinAt,omitempty"`
+	JoinReceivedAt  *time.Time `json:"joinReceivedAt,omitempty" firestore:"joinReceivedAt,omitempty"`
+	LeaveAt         *time.Time `json:"leaveAt,omitempty" firestore:"leaveAt,omitempty"`
+	LeaveReceivedAt *time.Time `json:"leaveReceivedAt,omitempty" firestore:"leaveReceivedAt,omitempty"`
+	// DurationUnknown: a leave without a reported duration (its end is the
+	// event time, which needs reconciliation before it decides anything).
+	DurationUnknown bool `json:"durationUnknown,omitempty" firestore:"durationUnknown,omitempty"`
+	Conflict        bool `json:"conflict,omitempty" firestore:"conflict,omitempty"`
+	Joins           int  `json:"joins" firestore:"joins"`
+	Leaves          int  `json:"leaves" firestore:"leaves"`
+}
+
+// Open reports a session with a known join and no leave.
+func (s SessionFact) Open() bool { return s.JoinAt != nil && s.LeaveAt == nil }
+
+// ConnectionsRecord is .../epochs/{e}/connections/{alias}: the connection
+// history of one alias in one epoch, one SessionFact per provider session,
+// sorted by session id. It holds at most MaxSessionsPerAlias sessions; events
+// of further sessions are counted in OverflowEvents and make the facts
+// incomplete (see feed4meetingus README).
+type ConnectionsRecord struct {
+	Epoch          int           `json:"epoch" firestore:"epoch"`
+	Alias          string        `json:"alias" firestore:"alias"`
+	Sessions       []SessionFact `json:"sessions" firestore:"sessions"`
+	OverflowEvents int           `json:"overflowEvents,omitempty" firestore:"overflowEvents,omitempty"`
+	// Anomalies is the sorted set of anomaly codes (AnomalyJoinAfterClose,
+	// AnomalyJoinUnrevealed); any anomaly makes the facts incomplete.
+	Anomalies []string `json:"anomalies,omitempty" firestore:"anomalies,omitempty"`
 }
 
 // GateRecord is .../rooms/{id}/epochs/{e}: the serialisation point of an
@@ -182,8 +229,11 @@ type AdmissionRecord struct {
 	NotBefore          time.Time         `json:"notBefore" firestore:"notBefore"`
 	PlannedExpiry      time.Time         `json:"plannedExpiry" firestore:"plannedExpiry"`
 	ActualExpiry       *time.Time        `json:"actualExpiry,omitempty" firestore:"actualExpiry,omitempty"`
-	CreatedAt          time.Time         `json:"createdAt" firestore:"createdAt"`
-	UpdatedAt          time.Time         `json:"updatedAt" firestore:"updatedAt"`
+	// JoinedAt is the earliest provider join instant observed for this
+	// admission's credential (set with state joined by the provider feed).
+	JoinedAt  *time.Time `json:"joinedAt,omitempty" firestore:"joinedAt,omitempty"`
+	CreatedAt time.Time  `json:"createdAt" firestore:"createdAt"`
+	UpdatedAt time.Time  `json:"updatedAt" firestore:"updatedAt"`
 }
 
 // AttemptRecord is ext/meetingus/entryAttempts/{userID~requestID}: the intent
