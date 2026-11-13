@@ -313,3 +313,21 @@ func TestConcurrentRollover(t *testing.T) {
 }
 
 var subj = c.Subject{Product: loc.Product, SpaceID: loc.SpaceID, MeetingID: loc.MeetingID}
+
+// A new occurrence revision after the room ended is a new occurrence: it
+// opens a new epoch at its new time; the ended room is never re-entered.
+func TestNewRevisionAfterTheEnd(t *testing.T) {
+	e, _, _ := twoConnected(t)
+	e.clk.Set(tStart.Add(30 * time.Minute))
+	e.tick()
+	e.assertClosed(1, CloseEnded)
+	e.sched.Move("rev2", 24*time.Hour)
+	if res := e.enter("u1", 3); res.Reason != c.ReasonOpensLater {
+		t.Fatalf("%+v", res)
+	}
+	e.clk.Set(tStart.Add(24 * time.Hour))
+	e.mustAdmit("u1", 4)
+	if e.room().CurrentEpoch != 2 || e.gate(1).State != GateClosed || e.gate(1).CloseReason != CloseEnded {
+		t.Fatal(e.room(), e.gate(1).CloseReason)
+	}
+}

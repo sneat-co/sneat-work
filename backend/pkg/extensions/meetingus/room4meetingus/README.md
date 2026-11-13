@@ -521,7 +521,10 @@ reason and the instant).
   occurrence's extension (`ended`: nobody entered the new epoch), and at most
   `MaxEpochs` (8) epochs per room (beyond that `provider_unavailable`). A
   cancelled epoch is never re-opened, even if the occurrence is
-  un-cancelled.
+  un-cancelled under the same revision. **Ruling:** a new occurrence
+  revision always means a new occurrence: it opens a new epoch at its new
+  time even after the old epoch ended or was cancelled (the old room is
+  never re-entered).
   **Product port** (`contract4meetingus.RoomLifecycle`, implemented by
   `*Service`): the product calls `ScheduleChangedInTx(ctx, tx, subject)` in
   the transaction that moves or cancels the occurrence (BEFORE its own
