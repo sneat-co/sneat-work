@@ -1,0 +1,738 @@
+package room4meetingus
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"time"
+
+	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
+	"github.com/sneat-co/sneat-go-core/coretypes"
+	"github.com/sneat-co/sneat-go-core/models/dbmodels"
+	"github.com/strongo/logus"
+
+	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
+	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/dbo4meetingus"
+	p "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/provider4meetingus"
+)
+
+// EnterRequest asks to enter a room. UserID is the authenticated user (never
+// client-supplied); RequestID is the client's idempotency key for this press
+// of Start/Join (16..64 URL-safe characters).
+type EnterRequest struct {
+	UserID string
+	Location
+	RequestID string
+	Role      c.Role
+}
+
+// Outcome is the overall result of Enter.
+type Outcome string
+
+const (
+	OutcomeAdmitted   Outcome = "admitted"    // the credential is in this result
+	OutcomeRefused    Outcome = "refused"     // see Reason and Class
+	OutcomeInProgress Outcome = "in_progress" // the same request is being processed: poll Status
+	// OutcomeAlreadyIssued: this request was admitted before. The credential is
+	// never stored, so it is not returned again; the client starts a new request.
+	OutcomeAlreadyIssued Outcome = "already_issued"
+)
+
+// EnterResult is the result of Enter. Credential is set only for
+// OutcomeAdmitted and redacts itself in every formatting and encoding path.
+type EnterResult struct {
+	Outcome             Outcome
+	Attempt             AttemptState
+	Admission           AdmissionState
+	Reason              c.Reason
+	Class               c.Class
+	Credential          p.Credential
+	RoomURL             string
+	CredentialExpiresAt time.Time
+	OpensAt             time.Time
+	StartsAt            time.Time
+	ClosesAt            time.Time
+}
+
+func refused(r c.Reason, opensAt time.Time) EnterResult {
+	return EnterResult{Outcome: OutcomeRefused, Attempt: attemptStateFor(r), Reason: r, Class: r.Class(), OpensAt: opensAt}
+}
+
+// progress reports an admission that this call will not advance.
+func progress(adm AdmissionRecord) EnterResult {
+	switch adm.State {
+	case AdmissionPending, AdmissionMinting, AdmissionHeld:
+		return EnterResult{Outcome: OutcomeInProgress, Attempt: AttemptReceived, Admission: adm.State}
+	case AdmissionMinted, AdmissionJoined:
+		return EnterResult{Outcome: OutcomeAlreadyIssued, Attempt: AttemptAdmitted, Admission: adm.State}
+	}
+	r := refused(adm.Reason, time.Time{})
+	r.Admission = adm.State
+	return r
+}
+
+type entry struct {
+	s   *Service
+	b   ProductBinding
+	req EnterRequest
+	loc Location
+	id  string
+	// owner: this execution created the admission in tx1. Only the owner
+	// advances or settles it; any other execution of the same request reports.
+	owner bool
+}
+
+// step is what one transaction decided. done means Enter returns res now.
+type step struct {
+	done       bool
+	res        EnterResult
+	epoch      int
+	adm        AdmissionRecord
+	gate       GateRecord
+	needRetire bool // every slot is busy, but a readback may free one
+}
+
+// valid checks every client-supplied field before anything is stored.
+func (r EnterRequest) valid() bool {
+	return idPattern.MatchString(r.UserID) && r.Location.valid() && requestIDPattern.MatchString(r.RequestID) &&
+		(r.Role == c.RoleParticipant || r.Role == c.RoleWatching)
+}
+
+// Enter admits the authenticated user to the room of loc, or refuses.
+//
+// Order (plan R3 (b), R4 b-1/b-5, R4.1 rulings 1-2): validation, per-user
+// rate limit, product binding and role (nothing written for any of them) ->
+// from here on a context detached from the request's cancellation and
+// bounded by the work timeout: intent (own transaction) -> tx1 (authority,
+// schedule; per-room rate limit for an allowed requester only; canonical
+// meeting, room, gate; create-if-absent
+// room/epoch/gate/locator; admission pending) -> provider room (outside any
+// transaction, one claimant) -> tx2 (re-authorise; device slot + credential
+// ledger entry; admission minting) -> mint -> tx3 (re-authorise; reveal only
+// if nothing changed and at least MinTokenRemaining is left). Final settle
+// transactions (a refusal, an abandon) run on a fresh short context.
+//
+// The error is non-nil only for ErrInvalidRequest, ErrRateLimited and
+// ErrServiceUnavailable (the intent could not be written). Every other
+// failure is a refused result with a service Class, recorded on the intent.
+func (s *Service) Enter(ctx context.Context, req EnterRequest) (EnterResult, error) {
+	if !req.valid() {
+		return EnterResult{}, ErrInvalidRequest
+	}
+	if err := s.limit(ctx, OpEnter, req.UserID); err != nil {
+		return EnterResult{}, err
+	}
+	b, ok := s.cf.products[req.Product]
+	if !ok {
+		return refused(c.ReasonNotFound, time.Time{}), nil
+	}
+	if req.Role != c.RoleParticipant {
+		return refused(c.ReasonRoleRefused, time.Time{}), nil
+	}
+	e := &entry{s: s, b: b, req: req, loc: req.Location, id: AttemptID(req.UserID, req.RequestID)}
+	wctx, cancel := s.detach(ctx)
+	defer cancel()
+	st, err := e.writeIntent(wctx)
+	switch {
+	case errors.Is(err, errRequestReused):
+		return EnterResult{}, ErrInvalidRequest
+	case err != nil:
+		s.intentFailed(wctx, e.loc, e.id)
+		return EnterResult{}, ErrServiceUnavailable
+	case st.done:
+		return st.res, nil
+	}
+	return e.run(wctx), nil
+}
+
+// errRequestReused: the user sent a request id already used for another room.
+var errRequestReused = errors.New("room4meetingus: request id reused for another room")
+
+func (s *Service) intentFailed(ctx context.Context, loc Location, attemptID string) {
+	logus.Errorf(ctx, "meetingus room: entry intent not persisted: product=%s space=%s session=%s attempt=%s",
+		loc.Product, loc.SpaceID, loc.MeetingID, attemptID)
+	// the authority was not asked yet: the requester is unverified
+	f := IntentFailure{Product: loc.Product, SpaceID: loc.SpaceID, MeetingID: loc.MeetingID, AttemptID: attemptID, At: s.now(),
+		RequesterVerified: false}
+	if err := s.cf.recovery.RecoverIntent(ctx, f); err != nil {
+		logus.Errorf(ctx, "meetingus room: intent recovery not enqueued (accepted residual risk): session=%s attempt=%s",
+			loc.MeetingID, attemptID)
+	}
+}
+
+// readAttempt reads the stored attempt of this request inside tx.
+func (e *entry) readAttempt(ctx context.Context, tx dal.ReadSession) (*AttemptRecord, record.Record, error) {
+	att := &AttemptRecord{}
+	rec := record.NewRecordWithData(AttemptKey(e.id), att)
+	if err := tx.GetMulti(ctx, []record.Record{rec}); err != nil {
+		return nil, nil, err
+	}
+	if !rec.Exists() {
+		return att, rec, errStorage
+	}
+	return att, rec, nil
+}
+
+// settled reports what a stored attempt already decided, reading its
+// admission when it is bound to one. It returns done=false only when this
+// execution may still work on the attempt: it is received and either unbound
+// (no admission yet, and this execution is not the owner) or bound to the
+// admission this execution owns.
+func (e *entry) settled(ctx context.Context, tx dal.ReadSession, att *AttemptRecord) (step, error) {
+	switch {
+	case att.State == AttemptAdmitted:
+		return step{done: true, res: EnterResult{Outcome: OutcomeAlreadyIssued, Attempt: AttemptAdmitted, Admission: AdmissionMinted}}, nil
+	case att.terminal():
+		var opensAt time.Time
+		if att.OpensAt != nil {
+			opensAt = *att.OpensAt
+		}
+		return step{done: true, res: refused(att.Reason, opensAt)}, nil
+	case att.Epoch > 0 && !e.owner:
+		adm := &AdmissionRecord{}
+		admRec := record.NewRecordWithData(AdmissionKey(e.loc, att.Epoch, e.id), adm)
+		if err := tx.GetMulti(ctx, []record.Record{admRec}); err != nil {
+			return step{}, err
+		}
+		if !admRec.Exists() {
+			return step{done: true, res: EnterResult{Outcome: OutcomeInProgress, Attempt: AttemptReceived}}, nil
+		}
+		return step{done: true, res: progress(*adm), adm: *adm}, nil
+	}
+	return step{}, nil
+}
+
+// putAttempt moves the attempt (already read in tx and checked by settled)
+// to st. A terminal attempt is never written again.
+func putAttempt(ctx context.Context, tx dal.ReadwriteTransaction, att *AttemptRecord, rec record.Record, st AttemptState, r c.Reason, now time.Time) error {
+	if att.terminal() {
+		return errStorage // unreachable: settled() stops every execution first
+	}
+	att.State, att.Reason, att.Class, att.UpdatedAt = st, r, r.Class(), now
+	return tx.Set(ctx, rec)
+}
+
+// writeIntent persists the intent `received` before anything else (on the
+// detached work context), or reports what the stored attempt of this request
+// already decided. A request id reused for another room is invalid.
+func (e *entry) writeIntent(ctx context.Context) (st step, err error) {
+	err = e.s.rw(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		now := e.s.now()
+		att, rec, err := e.readAttempt(ctx, tx)
+		if err != nil && !errors.Is(err, errStorage) {
+			return err
+		}
+		if err == nil {
+			if att.location() != e.loc {
+				st = step{done: true}
+				return errRequestReused
+			}
+			st, err = e.settled(ctx, tx, att)
+			return err
+		}
+		st = step{}
+		*att = AttemptRecord{UserID: e.req.UserID, Product: string(e.loc.Product), SpaceID: string(e.loc.SpaceID),
+			MeetingID: e.loc.MeetingID, Role: e.req.Role, State: AttemptReceived, ReceivedAt: now, UpdatedAt: now}
+		return tx.Set(ctx, rec)
+	})
+	return st, err
+}
+
+// conclude records a refusal on the attempt in its own transaction, on a
+// fresh short context, unless the attempt was settled or bound meanwhile
+// (then it reports that). If the write fails the intent stays `received`.
+func (e *entry) conclude(ctx context.Context, r c.Reason) EnterResult {
+	ctx, cancel := e.s.fresh(ctx)
+	defer cancel()
+	res := refused(r, time.Time{})
+	if err := e.s.rw(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		res = refused(r, time.Time{})
+		att, rec, err := e.readAttempt(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if st, err := e.settled(ctx, tx, att); err != nil || st.done {
+			if st.done {
+				res = st.res
+			}
+			return err
+		}
+		return putAttempt(ctx, tx, att, rec, attemptStateFor(r), r, e.s.now())
+	}); err != nil {
+		logus.Errorf(ctx, "meetingus room: refusal not recorded, intent stays received: session=%s attempt=%s reason=%s",
+			e.loc.MeetingID, e.id, r)
+	}
+	return res
+}
+
+func (e *entry) run(ctx context.Context) EnterResult {
+	s1, err := e.tx1(ctx)
+	if err != nil {
+		return e.conclude(ctx, serviceReason(err))
+	}
+	call(e.s.hooks.afterTx1)
+	if s1.done {
+		return s1.res
+	}
+	e.owner = true
+	if _, err := e.ensureProvider(ctx, s1.epoch); err != nil {
+		return e.abandon(ctx, s1.epoch, serviceReason(err), false)
+	}
+	call(e.s.hooks.afterProvider)
+	if s1.needRetire {
+		// best effort and rate limited: a skipped or failed readback leaves
+		// every slot busy, and tx2 then refuses (fail closed)
+		_, _ = e.s.retire(ctx, e.loc, s1.epoch, e.req.UserID)
+	}
+	s2, err := e.tx2(ctx, s1.epoch)
+	if err != nil {
+		return e.abandon(ctx, s1.epoch, serviceReason(err), false)
+	}
+	call(e.s.hooks.afterTx2)
+	if s2.done {
+		return s2.res
+	}
+	alias, _ := p.ParseAlias(s2.adm.Alias) // a malformed stored alias is refused by the transport as invalid
+	cred, err := e.s.cf.transport.IssueEntryToken(ctx, p.TokenRequest{Room: s2.gate.RoomName, Alias: alias, Slot: s2.adm.Slot,
+		NotBefore: wholeSecond(e.s.now()), Expires: s2.adm.PlannedExpiry})
+	if err != nil {
+		// Only a definite refusal proves no token exists; otherwise the
+		// credential stays in the ledger until a readback retires it.
+		return e.abandon(ctx, s1.epoch, c.ReasonProviderUnavailable, p.DefinitelyNotApplied(err))
+	}
+	call(e.s.hooks.afterMint)
+	s3, err := e.tx3(ctx, s1.epoch, cred.ExpiresAt())
+	if err != nil {
+		return e.abandon(ctx, s1.epoch, serviceReason(err), false)
+	}
+	if !s3.done {
+		s3.res.Credential = cred
+	}
+	return s3.res
+}
+
+func (e *entry) newAdmission(v verdict, epoch int, now time.Time) AdmissionRecord {
+	return AdmissionRecord{ID: e.id, UserID: e.req.UserID, Epoch: epoch, State: AdmissionPending, DecisionID: v.dec.DecisionID,
+		DecisionValidUntil: v.dec.ValidUntil, ContactID: v.dec.ContactID, Kind: v.dec.Kind, MaxDevices: v.dec.MaxDevices,
+		OccurrenceRevision: v.sched.OccurrenceRevision, Deadline: now.Add(e.s.cf.admissionTTL), CreatedAt: now, UpdatedAt: now}
+}
+
+// tx1: reads (attempt, authority, schedule, room, canonical meeting, then
+// gate + admission or locator) before any write.
+func (e *entry) tx1(ctx context.Context) (st step, err error) {
+	err = e.s.rw(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		st = step{}
+		now := e.s.now()
+		att, attRec, err := e.readAttempt(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if st, err = e.settled(ctx, tx, att); err != nil || st.done {
+			return err
+		}
+		v, err := e.s.authorize(ctx, tx, e.b, e.req.UserID, e.loc, now, c.MinDecisionHorizon)
+		if err != nil {
+			return err
+		}
+		if v.reason == "" && !e.s.roomAllows(ctx, OpEnter, e.loc) {
+			v.reason = c.ReasonRoomBusy // the room's provider budget, spent by allowed requesters only
+		}
+		if v.reason != "" {
+			st.done, st.res = true, refused(v.reason, time.Time{})
+			att.OpensAt = nil
+			if v.reason == c.ReasonOpensLater && !v.sched.OpensAt.IsZero() {
+				at := v.sched.OpensAt
+				st.res.OpensAt, att.OpensAt = at, &at
+			}
+			att.ReviewExcluded = v.byAuthority
+			return putAttempt(ctx, tx, att, attRec, attemptStateFor(v.reason), v.reason, now)
+		}
+		room := &RoomRecord{}
+		roomRec := record.NewRecordWithData(RoomKey(e.loc), room)
+		meetingKey := dbo4meetingus.NewMeetingKey(e.loc.SpaceID, e.b.Meetings.ExtensionID(), e.loc.MeetingID)
+		meetingRec := record.NewRecordWithData(meetingKey, e.b.Meetings.NewRecordData())
+		if err := tx.GetMulti(ctx, []record.Record{roomRec, meetingRec}); err != nil {
+			return err
+		}
+		if !roomRec.Exists() {
+			return e.createEpoch(ctx, tx, &st, v, meetingRec, att, attRec, now)
+		}
+		return e.joinEpoch(ctx, tx, &st, v, room.CurrentEpoch, att, attRec, now)
+	})
+	return st, err
+}
+
+// canonicalMeeting fills a new canonical Meeting with the session roster
+// (Contactus contact ids from the schedule, C2), identity only.
+func canonicalMeeting(rec record.Record, space string, roster []string) {
+	inst, ok := rec.Data().(dbo4meetingus.MeetingInstance)
+	if !ok || len(roster) == 0 {
+		return
+	}
+	m := inst.BaseMeeting()
+	if len(m.ContactIDs) == 0 {
+		m.ContactIDs = []string{"*"}
+	}
+	for _, id := range roster {
+		m.AddSpaceContactID(dbmodels.NewSpaceItemID(coretypes.SpaceID(space), id))
+	}
+}
+
+func (e *entry) createEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st *step, v verdict, meetingRec record.Record,
+	att *AttemptRecord, attRec record.Record, now time.Time) error {
+	cf := &e.s.cf
+	name, err := p.GroupRoomName(cf.mode, e.s.entropy)
+	if err != nil {
+		return errProvider
+	}
+	loc := &LocatorRecord{}
+	locRec := record.NewRecordWithData(LocatorKey(cf.account, string(cf.mode), name), loc)
+	if err := tx.GetMulti(ctx, []record.Record{locRec}); err != nil {
+		return err
+	}
+	if locRec.Exists() {
+		return errStorage // a locator collision is an operational error, never a priority rule
+	}
+	const epoch = 1
+	adm := e.newAdmission(v, epoch, now)
+	meetingKey := meetingRec.Key().String()
+	gate := &GateRecord{Epoch: epoch, MeetingKey: meetingKey, Product: string(e.loc.Product), SpaceID: string(e.loc.SpaceID),
+		MeetingID: e.loc.MeetingID, OccurrenceRevision: v.sched.OccurrenceRevision, Account: cf.account, Mode: string(cf.mode),
+		RoomName: name, State: GateOpen, OpensAt: v.sched.OpensAt, StartsAt: v.sched.StartsAt, EndsAt: v.sched.EndsAt,
+		ClosesAt: closesAt(v.sched), Provider: ProviderRecord{State: ProviderNone, UpdatedAt: now},
+		Participants: []ParticipantEntry{}, Credentials: []CredentialEntry{}, Connections: []ConnectionEntry{},
+		OpenAdmissions: []OpenAdmissionEntry{{AdmissionID: adm.ID, UserID: adm.UserID, Deadline: adm.Deadline}}, Seq: 1, CreatedAt: now}
+	*loc = LocatorRecord{Account: cf.account, Mode: string(cf.mode), RoomName: name, Product: string(e.loc.Product),
+		SpaceID: string(e.loc.SpaceID), MeetingID: e.loc.MeetingID, Epoch: epoch, CreatedAt: now}
+	room := &RoomRecord{Product: string(e.loc.Product), SpaceID: string(e.loc.SpaceID), MeetingID: e.loc.MeetingID,
+		MeetingKey: meetingKey, CurrentEpoch: epoch, CreatedAt: now}
+	writes := []record.Record{
+		record.NewRecordWithData(RoomKey(e.loc), room),
+		record.NewRecordWithData(EpochKey(e.loc, epoch), gate),
+		locRec,
+		record.NewRecordWithData(AdmissionKey(e.loc, epoch, adm.ID), &adm),
+	}
+	if !meetingRec.Exists() {
+		canonicalMeeting(meetingRec, string(e.loc.SpaceID), v.sched.RosterContactIDs)
+		writes = append(writes, meetingRec) // the canonical meeting: identity and roster only, never sensitive state
+	}
+	if err := tx.SetMulti(ctx, writes); err != nil {
+		return err
+	}
+	att.Epoch, att.AdmissionID = epoch, adm.ID
+	st.epoch, st.adm, st.gate = epoch, adm, *gate
+	return putAttempt(ctx, tx, att, attRec, AttemptReceived, "", now)
+}
+
+func (e *entry) joinEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st *step, v verdict, epoch int,
+	att *AttemptRecord, attRec record.Record, now time.Time) error {
+	gate, adm := &GateRecord{}, &AdmissionRecord{}
+	gateRec := record.NewRecordWithData(EpochKey(e.loc, epoch), gate)
+	admRec := record.NewRecordWithData(AdmissionKey(e.loc, epoch, e.id), adm)
+	if err := tx.GetMulti(ctx, []record.Record{gateRec, admRec}); err != nil {
+		return err
+	}
+	if !gateRec.Exists() {
+		return errStorage
+	}
+	st.epoch, st.gate = epoch, *gate
+	if admRec.Exists() { // the same request again: report, never a second admission
+		st.done, st.res, st.adm = true, progress(*adm), *adm
+		return nil
+	}
+	w := &gateWrite{gate: gate, rec: gateRec}
+	w.tidy(now)
+	var r c.Reason
+	pe, _ := gate.participant(e.req.UserID)
+	switch {
+	case gate.OccurrenceRevision != v.sched.OccurrenceRevision:
+		r = c.ReasonMoved // a moved occurrence never enters the old epoch; epoch rollover is the lifecycle task's
+	case gate.State != GateOpen:
+		r = c.ReasonEnded
+	case gate.Provider.State == ProviderFailed:
+		r = c.ReasonProviderUnavailable
+	case gate.openOf(e.req.UserID) >= v.dec.MaxDevices+openAdmissionsSlack:
+		r = c.ReasonTooManyDevices // one person cannot fill the gate with open admissions
+	case gate.freeSlot(e.req.UserID, pe.Alias, v.dec.MaxDevices) == 0:
+		// refused from stored state, with no provider call, unless a readback
+		// could free a slot and is allowed now
+		if !gate.retirable(e.req.UserID, now, e.s.cf.freshness) || !e.s.readbacks.ready(now, e.s.cf.readback,
+			roomReadbackKey(e.loc, epoch), personReadbackKey(e.loc, epoch, e.req.UserID)) {
+			r = c.ReasonTooManyDevices
+		}
+		st.needRetire = r == ""
+	}
+	if r == "" && gate.entries()+1 > MaxGateEntries {
+		r = c.ReasonRoomBusy
+	}
+	if r != "" {
+		st.done, st.res, st.needRetire = true, refused(r, time.Time{}), false
+		return putAttempt(ctx, tx, att, attRec, attemptStateFor(r), r, now)
+	}
+	*adm = e.newAdmission(v, epoch, now)
+	gate.OpenAdmissions = append(gate.OpenAdmissions, OpenAdmissionEntry{AdmissionID: adm.ID, UserID: adm.UserID, Deadline: adm.Deadline})
+	if err := tx.SetMulti(ctx, append(w.records(e.loc, now), admRec)); err != nil {
+		return err
+	}
+	att.Epoch, att.AdmissionID = epoch, adm.ID
+	st.adm, st.gate = *adm, *gate
+	return putAttempt(ctx, tx, att, attRec, AttemptReceived, "", now)
+}
+
+// recheck is the common fence of tx2 and tx3 against what tx1 bound.
+func recheck(v verdict, adm *AdmissionRecord, gate *GateRecord, now time.Time) c.Reason {
+	switch {
+	case !now.Before(adm.Deadline):
+		return c.ReasonAdmissionExpired
+	case !now.Before(earlier(adm.DecisionValidUntil, v.dec.ValidUntil)):
+		return c.ReasonDecisionExpired
+	case v.dec.ContactID != adm.ContactID || v.dec.Kind != adm.Kind:
+		return c.ReasonNotFound
+	case v.sched.OccurrenceRevision != adm.OccurrenceRevision || adm.OccurrenceRevision != gate.OccurrenceRevision:
+		return c.ReasonMoved
+	case gate.State != GateOpen:
+		return c.ReasonEnded
+	case gate.Provider.State != ProviderReady:
+		return c.ReasonProviderUnavailable
+	}
+	return ""
+}
+
+// tokenCap is the latest instant a token may expire at: the earliest decision
+// validity and the room's close. The reason names what binds.
+func tokenCap(adm *AdmissionRecord, v verdict, gate *GateRecord) (time.Time, c.Reason) {
+	at, i := earliest(adm.DecisionValidUntil, v.dec.ValidUntil, gate.ClosesAt)
+	if i == 2 {
+		return at, c.ReasonEnded
+	}
+	return at, c.ReasonDecisionExpired
+}
+
+// readAdmission reads the admission and the gate of epoch inside tx.
+func (e *entry) readAdmission(ctx context.Context, tx dal.ReadwriteTransaction, epoch int) (*AdmissionRecord, *GateRecord, []record.Record, error) {
+	adm, gate := &AdmissionRecord{}, &GateRecord{}
+	recs := []record.Record{record.NewRecordWithData(AdmissionKey(e.loc, epoch, e.id), adm), record.NewRecordWithData(EpochKey(e.loc, epoch), gate)}
+	if err := tx.GetMulti(ctx, recs); err != nil {
+		return nil, nil, nil, err
+	}
+	if !recs[0].Exists() || !recs[1].Exists() {
+		return nil, nil, nil, errStorage
+	}
+	return adm, gate, recs, nil
+}
+
+// aliasFor is the user's alias in this epoch: stored on first admission, else
+// HMAC(alias key, room name, epoch:user) (see README decision 20).
+func (e *entry) aliasFor(gate *GateRecord) (string, error) {
+	if pe, ok := gate.participant(e.req.UserID); ok {
+		return pe.Alias, nil
+	}
+	a, err := p.NewAlias(e.s.cf.aliasKey, gate.RoomName, strconv.Itoa(gate.Epoch)+":"+e.req.UserID)
+	if err != nil || gate.aliasTaken(a.String(), e.req.UserID) {
+		return "", errStorage
+	}
+	return a.String(), nil
+}
+
+// ownedTx reads the attempt, re-authorises and reads the admission and gate:
+// the common start of tx2, tx3 and abandon. done means report and stop.
+func (e *entry) ownedTx(ctx context.Context, tx dal.ReadwriteTransaction, epoch int, authorize bool, now time.Time) (
+	o owned, st step, err error) {
+	if o.att, o.attRec, err = e.readAttempt(ctx, tx); err != nil {
+		return o, st, err
+	}
+	if st, err = e.settled(ctx, tx, o.att); err != nil || st.done {
+		return o, st, err
+	}
+	if authorize {
+		if o.v, err = e.s.authorize(ctx, tx, e.b, e.req.UserID, e.loc, now, 0); err != nil {
+			return o, st, err
+		}
+	}
+	var recs []record.Record
+	if o.adm, o.gate, recs, err = e.readAdmission(ctx, tx, epoch); err != nil {
+		return o, st, err
+	}
+	o.admRec, o.w = recs[0], &gateWrite{gate: o.gate, rec: recs[1]}
+	return o, st, nil
+}
+
+type owned struct {
+	att    *AttemptRecord
+	attRec record.Record
+	v      verdict
+	adm    *AdmissionRecord
+	admRec record.Record
+	gate   *GateRecord
+	w      *gateWrite
+}
+
+// tx2: re-authorise in the same transaction, then allocate the device slot
+// and the credential ledger entry on the gate.
+func (e *entry) tx2(ctx context.Context, epoch int) (st step, err error) {
+	err = e.s.rw(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		now := e.s.now()
+		o, s, err := e.ownedTx(ctx, tx, epoch, true, now)
+		st = s
+		st.epoch = epoch
+		if err != nil || st.done {
+			return err
+		}
+		adm, gate, v := o.adm, o.gate, o.v
+		if adm.State != AdmissionPending {
+			st.done, st.res = true, progress(*adm)
+			return nil
+		}
+		o.w.tidy(now)
+		r := v.reason
+		if r == "" {
+			r = recheck(v, adm, gate, now)
+		}
+		var alias string
+		var slot int
+		if r == "" {
+			if alias, err = e.aliasFor(gate); err != nil {
+				return err
+			}
+			if slot = gate.freeSlot(e.req.UserID, alias, min(adm.MaxDevices, v.dec.MaxDevices)); slot == 0 {
+				r = c.ReasonTooManyDevices
+			}
+		}
+		nb := wholeSecond(now)
+		planned := nb.Add(e.s.cf.lifetime)
+		if r == "" {
+			if limit, why := tokenCap(adm, v, gate); limit.Before(planned) {
+				planned = wholeSecond(limit) // never after the cap (truncated down)
+				if planned.Sub(now) < MinTokenRemaining {
+					r = why
+				}
+			}
+		}
+		if _, known := gate.participant(e.req.UserID); r == "" && gate.entries()+1+btoi(!known)-btoi(gate.hasOpen(adm.ID)) > MaxGateEntries {
+			r = c.ReasonRoomBusy
+		}
+		if r != "" {
+			settle(adm, gate, r, false, now)
+			st.done, st.res = true, refused(r, time.Time{})
+			if err := tx.SetMulti(ctx, append(o.w.records(e.loc, now), o.admRec)); err != nil {
+				return err
+			}
+			return putAttempt(ctx, tx, o.att, o.attRec, attemptStateFor(r), r, now)
+		}
+		adm.State, adm.Alias, adm.Slot, adm.NotBefore, adm.PlannedExpiry = AdmissionMinting, alias, slot, nb, planned
+		adm.DecisionID, adm.DecisionValidUntil, adm.UpdatedAt = v.dec.DecisionID, earlier(adm.DecisionValidUntil, v.dec.ValidUntil), now
+		adm.MaxDevices = min(adm.MaxDevices, v.dec.MaxDevices)
+		gate.removeOpen(adm.ID)
+		if _, ok := gate.participant(e.req.UserID); !ok {
+			gate.Participants = append(gate.Participants, ParticipantEntry{UserID: e.req.UserID, Alias: alias, ContactID: adm.ContactID,
+				Kind: string(adm.Kind), FirstAdmissionID: adm.ID})
+		}
+		gate.Credentials = append(gate.Credentials, CredentialEntry{AdmissionID: adm.ID, UserID: e.req.UserID, Alias: alias, Slot: slot,
+			PlannedAt: now, PlannedExpiry: adm.PlannedExpiry})
+		recs := o.w.records(e.loc, now)
+		st.adm, st.gate = *adm, *gate
+		return tx.SetMulti(ctx, append(recs, o.admRec))
+	})
+	return st, err
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// tx3: re-authorise in the same transaction and reveal only if nothing that
+// tx1/tx2 bound has changed. It records the provider-issued expiry on the
+// credential ledger entry whatever it decides: a credential that is not
+// revealed stays counted until it is retired.
+func (e *entry) tx3(ctx context.Context, epoch int, issued time.Time) (st step, err error) {
+	err = e.s.rw(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		now := e.s.now()
+		o, s, err := e.ownedTx(ctx, tx, epoch, true, now)
+		st = s
+		st.epoch = epoch
+		if err != nil || st.done {
+			return err
+		}
+		adm, gate, v := o.adm, o.gate, o.v
+		if adm.State != AdmissionMinting {
+			st.done, st.res = true, progress(*adm)
+			return nil
+		}
+		r := v.reason
+		if r == "" {
+			r = recheck(v, adm, gate, now)
+		}
+		i := gate.credentialOf(adm.ID)
+		if r == "" && (i < 0 || gate.Credentials[i].RetiredAt != nil) {
+			r = c.ReasonStorageUnavailable
+		}
+		if i >= 0 && !issued.IsZero() {
+			at := issued
+			gate.Credentials[i].ActualExpiry = &at
+		}
+		if limit, why := tokenCap(adm, v, gate); r == "" && issued.After(limit) {
+			r = why // the provider issued past the decision validity or the room close
+		}
+		switch {
+		case r != "":
+		case issued.IsZero():
+			r = c.ReasonProviderUnavailable // the issued expiry is unknown: never revealed
+		case issued.Sub(now) < MinTokenRemaining:
+			r = c.ReasonTokenTooShort
+		case gate.liveCredentials(e.req.UserID) > min(adm.MaxDevices, v.dec.MaxDevices):
+			r = c.ReasonTooManyDevices // the device limit was lowered after tx2
+		}
+		writes := o.w.records(e.loc, now)
+		if r != "" {
+			adm.State, adm.Reason, adm.UpdatedAt = admissionStateFor(r), r, now
+			st.done, st.res = true, refused(r, time.Time{})
+			if err := tx.SetMulti(ctx, append(writes, o.admRec)); err != nil {
+				return err
+			}
+			return putAttempt(ctx, tx, o.att, o.attRec, attemptStateFor(r), r, now)
+		}
+		adm.State, adm.ActualExpiry, adm.UpdatedAt = AdmissionMinted, &issued, now
+		st.res = EnterResult{Outcome: OutcomeAdmitted, Attempt: AttemptAdmitted, Admission: AdmissionMinted, RoomURL: gate.Provider.URL,
+			CredentialExpiresAt: issued, OpensAt: gate.OpensAt, StartsAt: gate.StartsAt, ClosesAt: gate.ClosesAt}
+		if err := tx.SetMulti(ctx, append(writes, o.admRec)); err != nil {
+			return err
+		}
+		return putAttempt(ctx, tx, o.att, o.attRec, AttemptAdmitted, "", now)
+	})
+	return st, err
+}
+
+// abandon settles an unfinished admission after a failed step, in its own
+// transaction, and records the refusal on the attempt (unless it is settled).
+func (e *entry) abandon(ctx context.Context, epoch int, r c.Reason, notIssued bool) EnterResult {
+	ctx, cancel := e.s.fresh(ctx)
+	defer cancel()
+	res := refused(r, time.Time{})
+	if err := e.s.rw(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		now := e.s.now()
+		res = refused(r, time.Time{})
+		o, st, err := e.ownedTx(ctx, tx, epoch, false, now)
+		if err != nil || st.done {
+			if st.done {
+				res = st.res
+			}
+			return err
+		}
+		writes := []record.Record{}
+		if o.adm.State == AdmissionPending || o.adm.State == AdmissionMinting {
+			settle(o.adm, o.gate, r, notIssued, now)
+			writes = append(o.w.records(e.loc, now), o.admRec)
+		}
+		if err := tx.SetMulti(ctx, writes); err != nil {
+			return err
+		}
+		return putAttempt(ctx, tx, o.att, o.attRec, attemptStateFor(r), r, now)
+	}); err != nil {
+		logus.Errorf(ctx, "meetingus room: abandoned admission not recorded: session=%s attempt=%s reason=%s", e.loc.MeetingID, e.id, r)
+	}
+	return res
+}

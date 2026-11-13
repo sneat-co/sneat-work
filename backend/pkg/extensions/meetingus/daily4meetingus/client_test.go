@@ -3,6 +3,7 @@ package daily4meetingus
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -221,7 +222,7 @@ func TestContractTokenAndPresence(t *testing.T) {
 	fx := loadFixture(t, "meeting_token")
 	c := mk(t, cfg(serving(t, fx)))
 	cred, err := c.IssueEntryToken(context.Background(), p.TokenRequest{Room: room, Alias: al(t, aliasA), Slot: 1, NotBefore: t0, Expires: t0.Add(time.Minute)})
-	if err != nil || cred.Reveal() != "fake-token-1" {
+	if err != nil || cred.Reveal() != "fake.eyJyIjoiZ3JwdC1hYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ejAxMjM0NTY3ODlBQkNEIiwidSI6ImFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6MDEyMzQ1LTEiLCJuYmYiOjE4MDAwMDAwMDAsImV4cCI6MTgwMDAwMDA2MCwianRpIjoxfQ.sig-1" || !cred.ExpiresAt().Equal(t0.Add(time.Minute)) {
 		t.Fatal(cred, err)
 	}
 	fx = loadFixture(t, "presence")
@@ -768,7 +769,7 @@ func TestTokenRequestBodyAndDefaults(t *testing.T) {
 	c := mk(t, cfg(rt(func(r *http.Request) (*http.Response, error) {
 		b, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(b, &sent)
-		return resp(200, `{"token":"tok-1"}`), nil
+		return resp(200, `{"token":"`+dailyfake.FakeToken(room, aliasA+"-2", t0.Unix(), t0.Unix()+60, 1)+`"}`), nil
 	})))
 	// zero NotBefore/Expires: now, and the 60 s default lifetime
 	if _, err := c.IssueEntryToken(context.Background(), p.TokenRequest{Room: room, Alias: al(t, aliasA), Slot: 2}); err != nil {
@@ -1313,13 +1314,14 @@ func TestEnsureRoomReadbackOutcomes(t *testing.T) {
 		create, readback int
 		want             p.Kind
 	}{
-		"409 then readback 503":   {409, 503, p.KindUnknownOutcome},
-		"400 then readback 503":   {400, 503, p.KindUnknownOutcome},
-		"409 then readback 429":   {409, 429, p.KindUnknownOutcome},
-		"409 then readback 401":   {409, 401, p.KindUnknownOutcome},
-		"503 then readback 503":   {503, 503, p.KindUnknownOutcome},
-		"409 then readback 404x2": {409, 404, p.KindConflict}, // vanished twice: the create error
-		"400 then readback 404x2": {400, 404, p.KindInvalidRequest},
+		"409 then readback 503": {409, 503, p.KindUnknownOutcome},
+		"400 then readback 503": {400, 503, p.KindUnknownOutcome},
+		"409 then readback 429": {409, 429, p.KindUnknownOutcome},
+		"409 then readback 401": {409, 401, p.KindUnknownOutcome},
+		"503 then readback 503": {503, 503, p.KindUnknownOutcome},
+		// an "exists" answer followed by a lagging 404 readback may still have applied (review m2)
+		"409 then readback 404x2": {409, 404, p.KindUnknownOutcome},
+		"400 then readback 404x2": {400, 404, p.KindUnknownOutcome},
 		"503 then readback 404x2": {503, 404, p.KindUnknownOutcome},
 	} {
 		creates := 0
@@ -1355,6 +1357,34 @@ func TestEnsureRoomReadbackOutcomes(t *testing.T) {
 	})))
 	if got, err := c.EnsureRoom(context.Background(), room, p.GroupProfile(roomEnd)); err != nil || got.Name != room || n != 3 {
 		t.Fatal(got, err, n)
+	}
+}
+
+// TestEnsureRoomNeverReportsNotAppliedAfterMaybeApplied: once any attempt may
+// have applied, no later definite answer can turn the result into "not applied"
+// (transport review m2).
+func TestEnsureRoomNeverReportsNotAppliedAfterMaybeApplied(t *testing.T) {
+	for name, seq := range map[string][]int{
+		"503 404 400 404": {503, 404, 400, 404},
+		"503 404 429":     {503, 404, 429},
+		"409 404 401":     {409, 404, 401},
+		"400 404 422":     {400, 404, 422},
+	} {
+		n := 0
+		c := mk(t, cfg(rt(func(r *http.Request) (*http.Response, error) {
+			st := seq[n]
+			n++
+			return resp(st, ""), nil
+		})))
+		_, err := c.EnsureRoom(context.Background(), room, p.GroupProfile(roomEnd))
+		if !p.UnknownOutcome(err) || p.DefinitelyNotApplied(err) || n != len(seq) {
+			t.Fatalf("%s: %v (requests %d)", name, err, n)
+		}
+	}
+	// a definite refusal of the FIRST create is still definite
+	c := mk(t, cfg(rt(func(*http.Request) (*http.Response, error) { return resp(429, ""), nil })))
+	if _, err := c.EnsureRoom(context.Background(), room, p.GroupProfile(roomEnd)); !p.DefinitelyNotApplied(err) {
+		t.Fatal(err)
 	}
 }
 
@@ -1504,5 +1534,65 @@ func TestBanRejectsNonRoundTrippingUserIDs(t *testing.T) {
 	}
 	if requests != 0 {
 		t.Fatal("request sent")
+	}
+}
+
+func TestIssuedExpiryIsReadFromTheToken(t *testing.T) {
+	f := dailyfake.New(func() time.Time { return t0 })
+	c := mk(t, Config{Mode: p.ModeTest, BaseURL: baseURL, RoomHost: "fake.daily.test", APIKey: p.NewSecret(f.APIKey()), HTTPClient: f.Client(), Now: func() time.Time { return t0 }, Retries: -1})
+	ctx := context.Background()
+	if _, err := c.EnsureRoom(ctx, room, p.GroupProfile(roomEnd)); err != nil {
+		t.Fatal(err)
+	}
+	treq := p.TokenRequest{Room: room, Alias: al(t, aliasA), Slot: 1, NotBefore: t0, Expires: t0.Add(time.Minute)}
+	// the provider issuing a different exp than asked is reported as issued
+	other := dailyfake.FakeToken(room, aliasA+"-1", t0.Unix(), t0.Add(90*time.Second).Unix(), 99)
+	f.Inject("POST", "/v1/meeting-tokens", dailyfake.Fault{Body: `{"token":"` + other + `"}`})
+	cred, err := c.IssueEntryToken(ctx, treq)
+	if err != nil || !cred.ExpiresAt().Equal(t0.Add(90*time.Second)) {
+		t.Fatal(cred.ExpiresAt(), err)
+	}
+	b64 := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
+	for name, tok := range map[string]string{
+		"opaque":     "opaque-token",
+		"two parts":  "a." + b64(`{"exp":1}`),
+		"bad base64": "a.!!!.c",
+		"not json":   "a." + b64("nope") + ".c",
+		"no exp":     "a." + b64(`{"r":"x"}`) + ".c",
+		"zero exp":   "a." + b64(`{"exp":0}`) + ".c",
+		"string exp": "a." + b64(`{"exp":"1"}`) + ".c",
+		"padded b64": "a." + base64.URLEncoding.EncodeToString([]byte(`{"exp":18}`)) + ".c",
+		"negative":   "a." + b64(`{"exp":-5}`) + ".c",
+	} {
+		f.Inject("POST", "/v1/meeting-tokens", dailyfake.Fault{Body: `{"token":"` + tok + `"}`})
+		if _, err := c.IssueEntryToken(ctx, treq); p.KindOf(err) != p.KindUnknownOutcome {
+			t.Error(name, err)
+		}
+	}
+}
+
+// PR 77 r2 JWT probe: odd tokens never panic; only an integer exp > 0 is read
+// (an implausible one is then refused by the room core's token cap, never revealed).
+func TestIssuedExpiryEdgeCases(t *testing.T) {
+	b := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
+	valid := time.Unix(1800000060, 0).UTC()
+	for tok, want := range map[string]time.Time{
+		"":                                      {},
+		"a.b":                                   {},
+		"a.b.c.d":                               {},
+		"h." + b(`{"exp":1e30}`) + ".s":         {},
+		"h." + b(`{"exp":"1800000000"}`) + ".s": {},
+		"h." + b(`{"exp":-5}`) + ".s":           {},
+		"h." + b(`{"exp":1800000060.5}`) + ".s": {},
+		"h." + b(`[`) + ".s":                    {},
+		"h." + base64.URLEncoding.EncodeToString([]byte(`{"exp":1800000061 }`)) + ".s": {},
+		"h." + b(`{"exp":9223372036854775807}`) + ".s":                                 time.Unix(9223372036854775807, 0).UTC(),
+		"h." + b(`{"exp":1800000060,"exp":1}`) + ".s":                                  time.Unix(1, 0).UTC(),
+		"h." + b(`{"exp":1800000060}`) + ".s":                                          valid,
+	} {
+		exp, ok := issuedExpiry(tok)
+		if ok != !want.IsZero() || !exp.Equal(want) {
+			t.Errorf("%q -> %v %v, want %v", tok, exp, ok, want)
+		}
 	}
 }

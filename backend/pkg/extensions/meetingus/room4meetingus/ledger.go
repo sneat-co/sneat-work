@@ -1,0 +1,218 @@
+package room4meetingus
+
+import (
+	"time"
+
+	"github.com/dal-go/record"
+	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
+)
+
+const (
+	retiredNotIssued = "not_issued" // the mint was definitely not applied: no token can exist
+	retiredReadback  = "readback"   // ruling 1: readback after expiry+F showed no connection, none recorded
+)
+
+// participant returns the user's alias entry in this epoch.
+func (g *GateRecord) participant(userID string) (ParticipantEntry, bool) {
+	for _, pe := range g.Participants {
+		if pe.UserID == userID {
+			return pe, true
+		}
+	}
+	return ParticipantEntry{}, false
+}
+
+// aliasTaken reports whether another user already holds alias.
+func (g *GateRecord) aliasTaken(alias, userID string) bool {
+	for _, pe := range g.Participants {
+		if pe.Alias == alias && pe.UserID != userID {
+			return true
+		}
+	}
+	return false
+}
+
+// slotBusy: a slot is busy while ANY of its credentials is unretired or a
+// connection with its slot id is recorded open (plan R4 b-1, R4.1 ruling 1).
+func (g *GateRecord) slotBusy(userID, alias string, slot int) bool {
+	for _, cr := range g.Credentials {
+		if cr.UserID == userID && cr.Slot == slot && cr.RetiredAt == nil {
+			return true
+		}
+	}
+	return g.connectionOpen(alias, slot)
+}
+
+// connectionOpen reports a recorded, not-yet-left connection of the slot id.
+func (g *GateRecord) connectionOpen(alias string, slot int) bool {
+	for _, cn := range g.Connections {
+		if cn.Alias == alias && cn.Slot == slot && cn.LeftAt == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// freeSlot is the lowest free slot in 1..maxDevices, or 0.
+func (g *GateRecord) freeSlot(userID, alias string, maxDevices int) int {
+	for slot := 1; slot <= maxDevices; slot++ {
+		if !g.slotBusy(userID, alias, slot) {
+			return slot
+		}
+	}
+	return 0
+}
+
+// retirable reports whether the user (any user for "") has an unretired
+// credential whose expiry plus the freshness bound has passed at `at`, so a
+// readback could retire it.
+func (g *GateRecord) retirable(userID string, at time.Time, freshness time.Duration) bool {
+	for _, cr := range g.Credentials {
+		if (userID == "" || cr.UserID == userID) && cr.RetiredAt == nil && !cr.expiry().Add(freshness).After(at) {
+			return true
+		}
+	}
+	return false
+}
+
+// openOf counts the user's open admissions.
+func (g *GateRecord) openOf(userID string) int {
+	n := 0
+	for _, oa := range g.OpenAdmissions {
+		if oa.UserID == userID {
+			n++
+		}
+	}
+	return n
+}
+
+func (g *GateRecord) hasOpen(admissionID string) bool {
+	for _, oa := range g.OpenAdmissions {
+		if oa.AdmissionID == admissionID {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *GateRecord) removeOpen(admissionID string) {
+	kept := g.OpenAdmissions[:0]
+	for _, oa := range g.OpenAdmissions {
+		if oa.AdmissionID != admissionID {
+			kept = append(kept, oa)
+		}
+	}
+	g.OpenAdmissions = kept
+}
+
+// entries is what the gate holds; MaxGateEntries caps it.
+func (g *GateRecord) entries() int {
+	return len(g.Participants) + len(g.OpenAdmissions) + len(g.Credentials) + len(g.Connections)
+}
+
+// liveCredentials counts the user's unretired credentials.
+func (g *GateRecord) liveCredentials(userID string) int {
+	n := 0
+	for _, cr := range g.Credentials {
+		if cr.UserID == userID && cr.RetiredAt == nil {
+			n++
+		}
+	}
+	return n
+}
+
+// gateWrite is one transaction's write of a gate. tidy runs on every gate
+// write: it drops open admissions past their deadline (their admissions stay
+// pending until reconciliation; tx2 refuses them as admission_expired) and
+// moves retired credentials out of the gate into credentialLog documents
+// written in the same transaction (blind writes of new documents, so all
+// reads still come first).
+type gateWrite struct {
+	gate    *GateRecord
+	rec     record.Record
+	retired []CredentialEntry
+}
+
+func (w *gateWrite) tidy(now time.Time) {
+	g := w.gate
+	open := g.OpenAdmissions[:0]
+	for _, oa := range g.OpenAdmissions {
+		if now.Before(oa.Deadline) {
+			open = append(open, oa)
+		} else {
+			g.ExpiredOpenCount++
+		}
+	}
+	g.OpenAdmissions = open
+	live := g.Credentials[:0]
+	for _, cr := range g.Credentials {
+		if cr.RetiredAt == nil {
+			live = append(live, cr)
+		} else {
+			w.retired = append(w.retired, cr)
+			g.RetiredCount++
+		}
+	}
+	g.Credentials = live
+}
+
+// records tidies once more and returns the gate and its credentialLog records.
+func (w *gateWrite) records(loc Location, now time.Time) []record.Record {
+	w.tidy(now)
+	w.gate.Seq++
+	recs := []record.Record{w.rec}
+	for i := range w.retired {
+		recs = append(recs, record.NewRecordWithData(CredentialLogKey(loc, w.gate.Epoch, w.retired[i].AdmissionID), &w.retired[i]))
+	}
+	w.retired = nil
+	return recs
+}
+
+// credentialOf returns the index of the admission's credential entry, or -1.
+func (g *GateRecord) credentialOf(admissionID string) int {
+	for i, cr := range g.Credentials {
+		if cr.AdmissionID == admissionID {
+			return i
+		}
+	}
+	return -1
+}
+
+// admissionStateFor maps a refusal reason at tx2/tx3 to the admission state.
+func admissionStateFor(r c.Reason) AdmissionState {
+	switch r {
+	case c.ReasonAdmissionExpired, c.ReasonDecisionExpired, c.ReasonTokenTooShort:
+		return AdmissionExpired
+	case c.ReasonTooManyDevices:
+		return AdmissionRefused
+	}
+	if r.Class() == c.ClassPolicy {
+		return AdmissionRevoked
+	}
+	return AdmissionFailed
+}
+
+func attemptStateFor(r c.Reason) AttemptState {
+	if r.Class() == c.ClassPolicy {
+		return AttemptRefusedPolicy
+	}
+	return AttemptRefusedService
+}
+
+// settle ends an unfinished admission: the admission gets its terminal state,
+// a pending admission leaves the open list, and with notIssued the
+// admission's credential is retired (only when no token can exist). The
+// credential of a possibly-minted token is NEVER retired here: it stays
+// counted until a readback retires it. It reports whether the gate changed.
+func settle(adm *AdmissionRecord, gate *GateRecord, reason c.Reason, notIssued bool, now time.Time) bool {
+	adm.State, adm.Reason, adm.UpdatedAt = admissionStateFor(reason), reason, now
+	before := len(gate.OpenAdmissions)
+	gate.removeOpen(adm.ID)
+	changed := len(gate.OpenAdmissions) != before
+	if i := gate.credentialOf(adm.ID); notIssued && i >= 0 && gate.Credentials[i].RetiredAt == nil {
+		at := now
+		gate.Credentials[i].RetiredAt, gate.Credentials[i].RetiredBy = &at, retiredNotIssued
+		changed = true
+	}
+	return changed
+}

@@ -1,0 +1,254 @@
+package api4meetingus
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"math"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/sneat-co/sneat-go-core/apicore"
+	"github.com/sneat-co/sneat-go-core/apicore/verify"
+	"github.com/sneat-co/sneat-go-core/coretypes"
+	"github.com/sneat-co/sneat-go-core/extension"
+	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
+	p "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/provider4meetingus"
+	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/room4meetingus"
+	"github.com/strongo/validation"
+)
+
+// Room endpoint paths. They are mounted only by meetingus.ModuleWithRoom.
+const (
+	RoomEnterPath       = "/v0/meetingus/room_enter"
+	RoomEnterStatusPath = "/v0/meetingus/room_enter_status"
+	RoomStatePath       = "/v0/meetingus/room_state"
+)
+
+// RoomService is the room core used by the endpoints (*room4meetingus.Service).
+type RoomService interface {
+	Enter(ctx context.Context, req room4meetingus.EnterRequest) (room4meetingus.EnterResult, error)
+	Status(ctx context.Context, req room4meetingus.StatusRequest) (room4meetingus.StatusResult, error)
+	State(ctx context.Context, req room4meetingus.StateRequest) (room4meetingus.StateResult, error)
+}
+
+// RegisterRoomRoutes mounts the three room endpoints.
+func RegisterRoomRoutes(handle extension.HTTPHandleFunc, svc RoomService) {
+	handle(http.MethodPost, RoomEnterPath, roomEnter(svc))
+	handle(http.MethodPost, RoomEnterStatusPath, roomEnterStatus(svc))
+	handle(http.MethodPost, RoomStatePath, roomState(svc))
+}
+
+// RoomRequest names a room. The space is the client's lookup hint only: the
+// product authority decides from its own records.
+type RoomRequest struct {
+	Product   string `json:"product"`
+	SpaceID   string `json:"spaceID"`
+	MeetingID string `json:"meetingID"`
+}
+
+// Validate checks required fields (the room core validates their shape).
+func (r RoomRequest) Validate() error {
+	for name, v := range map[string]string{"product": r.Product, "spaceID": r.SpaceID, "meetingID": r.MeetingID} {
+		if strings.TrimSpace(v) == "" {
+			return validation.NewErrRecordIsMissingRequiredField(name)
+		}
+	}
+	return nil
+}
+
+func (r RoomRequest) location() room4meetingus.Location {
+	return room4meetingus.Location{Product: coretypes.ExtID(r.Product), SpaceID: coretypes.SpaceID(r.SpaceID), MeetingID: r.MeetingID}
+}
+
+// RoomEnterRequest is the room_enter body.
+type RoomEnterRequest struct {
+	RoomRequest
+	RequestID string `json:"requestID"`
+	Role      string `json:"role"`
+}
+
+// Validate checks required fields.
+func (r RoomEnterRequest) Validate() error {
+	if r.RequestID == "" {
+		return validation.NewErrRecordIsMissingRequiredField("requestID")
+	}
+	if r.Role == "" {
+		return validation.NewErrRecordIsMissingRequiredField("role")
+	}
+	return r.RoomRequest.Validate()
+}
+
+// RoomEnterStatusRequest is the room_enter_status body.
+type RoomEnterStatusRequest struct {
+	RoomRequest
+	RequestID string `json:"requestID"`
+}
+
+// Validate checks required fields.
+func (r RoomEnterStatusRequest) Validate() error {
+	if r.RequestID == "" {
+		return validation.NewErrRecordIsMissingRequiredField("requestID")
+	}
+	return r.RoomRequest.Validate()
+}
+
+func instant(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
+}
+
+// RoomEnterResponse is the room_enter body. Token is revealed ONLY by
+// MarshalJSON into this no-store response; fmt and logs see it redacted.
+type RoomEnterResponse struct {
+	Outcome        string       `json:"outcome"`
+	Attempt        string       `json:"attempt,omitempty"`
+	Admission      string       `json:"admission,omitempty"`
+	Reason         string       `json:"reason,omitempty"`
+	Class          string       `json:"class,omitempty"`
+	Token          p.Credential `json:"-"`
+	RoomURL        string       `json:"roomURL,omitempty"`
+	TokenExpiresAt *time.Time   `json:"tokenExpiresAt,omitempty"`
+	OpensAt        *time.Time   `json:"opensAt,omitempty"`
+	StartsAt       *time.Time   `json:"startsAt,omitempty"`
+	ClosesAt       *time.Time   `json:"closesAt,omitempty"`
+}
+
+// MarshalJSON reveals the token into the response body and nowhere else.
+func (r RoomEnterResponse) MarshalJSON() ([]byte, error) {
+	type wire RoomEnterResponse
+	return json.Marshal(struct {
+		wire
+		Token string `json:"token,omitempty"`
+	}{wire(r), r.Token.Reveal()})
+}
+
+// RoomEnterStatusResponse is the room_enter_status body.
+type RoomEnterStatusResponse struct {
+	Attempt   string     `json:"attempt,omitempty"`
+	Admission string     `json:"admission,omitempty"`
+	Reason    string     `json:"reason,omitempty"`
+	Class     string     `json:"class,omitempty"`
+	OpensAt   *time.Time `json:"opensAt,omitempty"`
+}
+
+// RoomStateResponse is the room_state body.
+type RoomStateResponse struct {
+	Reason        string     `json:"reason,omitempty"`
+	Class         string     `json:"class,omitempty"`
+	OpensAt       *time.Time `json:"opensAt,omitempty"`
+	StartsAt      *time.Time `json:"startsAt,omitempty"`
+	ClosesAt      *time.Time `json:"closesAt,omitempty"`
+	Open          bool       `json:"open"`
+	Present       int        `json:"present"`
+	PresenceKnown bool       `json:"presenceKnown"`
+	Label         string     `json:"label"`
+}
+
+// noStore marks every room response (including errors) uncacheable; it must
+// run before anything writes the status line.
+func noStore(w http.ResponseWriter) {
+	h := w.Header()
+	h.Set("Cache-Control", "no-store, max-age=0")
+	h.Set("Pragma", "no-cache")
+	h.Set("X-Content-Type-Options", "nosniff")
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	b, _ := json.Marshal(v) // only fixed, always-encodable response types
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(b)
+}
+
+// maxRoomBody bounds a room request body (every field is short).
+const maxRoomBody = 4 << 10
+
+// writeError writes a fixed, secret-free error body.
+func writeError(w http.ResponseWriter, err error) {
+	var rl *room4meetingus.RateLimitedError
+	switch {
+	case errors.Is(err, room4meetingus.ErrInvalidRequest):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+	case errors.As(err, &rl):
+		secs := int64(math.Ceil(rl.RetryAfter.Seconds()))
+		w.Header().Set("Retry-After", strconv.FormatInt(max(secs, 1), 10))
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate_limited"})
+	default:
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "service_unavailable"})
+	}
+}
+
+// roomEndpoint authenticates, decodes and validates req, then calls do with the user id.
+func roomEndpoint[R any, PR interface {
+	*R
+	Validate() error
+}](do func(ctx context.Context, userID string, req R) (any, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		noStore(w)
+		ctx, err := apicore.VerifyRequestAndCreateUserContext(w, r, verify.DefaultJsonWithAuthRequired)
+		if err != nil {
+			return // apicore wrote the authentication failure (its own body, not this package's)
+		}
+		// decoded here, not by apicore, so every malformed body gets the same fixed answer
+		var req R
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRoomBody))
+		if err = dec.Decode(PR(&req)); err != nil || dec.More() {
+			writeError(w, room4meetingus.ErrInvalidRequest)
+			return
+		}
+		if err = PR(&req).Validate(); err != nil {
+			writeError(w, room4meetingus.ErrInvalidRequest)
+			return
+		}
+		res, err := do(ctx, ctx.User().GetUserID(), req)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	}
+}
+
+func roomEnter(svc RoomService) http.HandlerFunc {
+	return roomEndpoint(func(ctx context.Context, userID string, req RoomEnterRequest) (any, error) {
+		res, err := svc.Enter(ctx, room4meetingus.EnterRequest{UserID: userID, Location: req.location(), RequestID: req.RequestID, Role: c.Role(req.Role)})
+		if err != nil {
+			return nil, err
+		}
+		out := RoomEnterResponse{Outcome: string(res.Outcome), Attempt: string(res.Attempt), Admission: string(res.Admission),
+			Reason: string(res.Reason), Class: string(res.Class), OpensAt: instant(res.OpensAt)}
+		if res.Outcome == room4meetingus.OutcomeAdmitted {
+			out.Token, out.RoomURL, out.TokenExpiresAt = res.Credential, res.RoomURL, instant(res.CredentialExpiresAt)
+			out.StartsAt, out.ClosesAt = instant(res.StartsAt), instant(res.ClosesAt)
+		}
+		return out, nil
+	})
+}
+
+func roomEnterStatus(svc RoomService) http.HandlerFunc {
+	return roomEndpoint(func(ctx context.Context, userID string, req RoomEnterStatusRequest) (any, error) {
+		res, err := svc.Status(ctx, room4meetingus.StatusRequest{UserID: userID, Location: req.location(), RequestID: req.RequestID})
+		if err != nil {
+			return nil, err
+		}
+		return RoomEnterStatusResponse{Attempt: string(res.Attempt), Admission: string(res.Admission), Reason: string(res.Reason),
+			Class: string(res.Class), OpensAt: instant(res.OpensAt)}, nil
+	})
+}
+
+func roomState(svc RoomService) http.HandlerFunc {
+	return roomEndpoint(func(ctx context.Context, userID string, req RoomRequest) (any, error) {
+		res, err := svc.State(ctx, room4meetingus.StateRequest{UserID: userID, Location: req.location()})
+		if err != nil {
+			return nil, err
+		}
+		return RoomStateResponse{Reason: string(res.Reason), Class: string(res.Class), OpensAt: instant(res.OpensAt),
+			StartsAt: instant(res.StartsAt), ClosesAt: instant(res.ClosesAt), Open: res.Open, Present: res.Present,
+			PresenceKnown: res.PresenceKnown, Label: string(res.Label)}, nil
+	})
+}

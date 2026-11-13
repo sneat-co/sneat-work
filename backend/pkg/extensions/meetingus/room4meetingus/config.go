@@ -1,0 +1,217 @@
+package room4meetingus
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/sneat-co/sneat-go-core/coretypes"
+	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
+	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/facade4meetingus"
+	p "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/provider4meetingus"
+)
+
+// Defaults and bounds.
+const (
+	DefaultTokenLifetime     = p.DefaultTokenLifetime
+	MinTokenRemaining        = 30 * time.Second // tx3 reveals only a token with at least this much life left
+	DefaultAdmissionTTL      = 60 * time.Second
+	DefaultPresenceTTL       = 15 * time.Second
+	DefaultPresenceFreshness = 15 * time.Second // F: presence readback freshness bound (G-ADM/G-REC)
+	DefaultClaimTTL          = 30 * time.Second
+	DefaultPollInterval      = 250 * time.Millisecond
+	// DefaultReadbackInterval is the minimum time between two retirement
+	// presence readbacks of one room, and of one person in one room.
+	DefaultReadbackInterval = 5 * time.Second
+	// MaxGateEntries caps participants + open admissions + live credentials +
+	// connections of one epoch gate. At the largest field sizes an entry is
+	// under 700 B, so the gate stays far below the 1 MiB document limit; at the
+	// cap an entry that would add one is refused as room_busy.
+	MaxGateEntries = 800
+	// DefaultSettleTimeout bounds a final settle transaction (WithSettleTimeout).
+	DefaultSettleTimeout = 10 * time.Second
+	// openAdmissionsSlack: one person may hold maxDevices+2 open admissions.
+	openAdmissionsSlack = 2
+	maxScheduleSpan     = 23 * time.Hour
+	maxExtensionMinutes = 60
+	maxRosterSize       = 256
+)
+
+var (
+	// ErrInvalidConfig is returned by New for a missing or out-of-range option.
+	ErrInvalidConfig = errors.New("room4meetingus: invalid configuration")
+	// ErrInvalidRequest is a malformed request (HTTP 400).
+	ErrInvalidRequest = errors.New("room4meetingus: invalid request")
+	// ErrServiceUnavailable means the entry intent could not be persisted; the
+	// IntentRecovery hook was called and nothing else was attempted.
+	ErrServiceUnavailable = errors.New("room4meetingus: service unavailable")
+	// ErrRateLimited is returned (as *RateLimitedError) before anything is
+	// written when the RateLimiter refuses a request (HTTP 429).
+	ErrRateLimited = errors.New("room4meetingus: rate limited")
+)
+
+// RateLimitedError carries how long the caller should wait.
+type RateLimitedError struct{ RetryAfter time.Duration }
+
+func (e *RateLimitedError) Error() string { return ErrRateLimited.Error() }
+
+// Is makes errors.Is(err, ErrRateLimited) true.
+func (e *RateLimitedError) Is(target error) bool { return target == ErrRateLimited }
+
+// ProductBinding binds one product's ports. Meetings is the product's
+// canonical meeting record factory; its ExtensionID must equal Product.
+type ProductBinding struct {
+	Product   coretypes.ExtID
+	Authority c.EntryAuthority
+	Schedule  c.ScheduleSource
+	Meetings  facade4meetingus.RecordFactory
+}
+
+// IntentFailure describes an entry whose intent could not be written.
+type IntentFailure struct {
+	Product   coretypes.ExtID
+	SpaceID   coretypes.SpaceID
+	MeetingID string
+	AttemptID string
+	At        time.Time
+	// RequesterVerified is false whenever the authority has not confirmed the
+	// requester. The intent write is the first step of an entry, so this core
+	// always reports false; recovery for an unverified requester must never
+	// force session review (it may only record after asking the authority).
+	RequesterVerified bool
+}
+
+// IntentRecovery is called when the entry intent cannot be written (a
+// storage failure: client cancellation cannot fail it, the write runs
+// detached). A later task binds it to a delayed task that, once storage
+// recovers, persists refused_service for the session (plan R4.1 ruling 2) —
+// and, per the review ruling, only for a requester the authority allowed at
+// least once: an unverified requester never forces review.
+type IntentRecovery interface {
+	RecoverIntent(ctx context.Context, f IntentFailure) error
+}
+
+type config struct {
+	now          func() time.Time
+	account      string
+	mode         p.Mode
+	transport    p.Transport
+	aliasKey     p.Secret
+	products     map[coretypes.ExtID]ProductBinding
+	recovery     IntentRecovery
+	lifetime     time.Duration
+	admissionTTL time.Duration
+	presenceTTL  time.Duration
+	freshness    time.Duration
+	claimTTL     time.Duration
+	poll         time.Duration
+	sleep        func(context.Context, time.Duration) error
+	work         time.Duration // bound of the work detached from the request, from the intent on
+	settle       time.Duration // bound of a final settle transaction, on a fresh context
+	readback     time.Duration
+	limiter      RateLimiter
+	bad          bool
+}
+
+// Option configures a Service.
+type Option func(*config)
+
+// WithClock sets the clock (required). Production passes time.Now from the host.
+func WithClock(now func() time.Time) Option { return func(cf *config) { cf.now = now } }
+
+// WithTransport sets the provider account name, the room mode and the transport (required).
+func WithTransport(account string, mode p.Mode, t p.Transport) Option {
+	return func(cf *config) { cf.account, cf.mode, cf.transport = account, mode, t }
+}
+
+// WithAliasKey sets the alias HMAC key (required, at least p.MinAliasKeyLen bytes).
+func WithAliasKey(k p.Secret) Option { return func(cf *config) { cf.aliasKey = k } }
+
+// WithProduct binds a product (at least one is required; ids must be unique).
+func WithProduct(b ProductBinding) Option {
+	return func(cf *config) {
+		if cf.products == nil {
+			cf.products = map[coretypes.ExtID]ProductBinding{}
+		}
+		if _, dup := cf.products[b.Product]; dup {
+			cf.bad = true
+		}
+		cf.products[b.Product] = b
+	}
+}
+
+// WithIntentRecovery sets the intent-write failure hook (required).
+func WithIntentRecovery(r IntentRecovery) Option { return func(cf *config) { cf.recovery = r } }
+
+// WithTokenLifetime sets the entry token lifetime: whole seconds, at least
+// MinTokenRemaining+10s, at most p.MaxTokenLifetime.
+func WithTokenLifetime(d time.Duration) Option { return func(cf *config) { cf.lifetime = d } }
+
+// WithAdmissionTTL sets how long an admission may take from tx1 to tx3 (10s..5m).
+func WithAdmissionTTL(d time.Duration) Option { return func(cf *config) { cf.admissionTTL = d } }
+
+// WithPresenceTTL sets the entry-button presence cache TTL (1s..60s).
+func WithPresenceTTL(d time.Duration) Option { return func(cf *config) { cf.presenceTTL = d } }
+
+// WithPresenceFreshness sets F, the provider presence freshness bound (1s..60s).
+func WithPresenceFreshness(d time.Duration) Option { return func(cf *config) { cf.freshness = d } }
+
+// WithClaimTTL sets how long one entrant owns the provider room creation (5s..2m).
+func WithClaimTTL(d time.Duration) Option { return func(cf *config) { cf.claimTTL = d } }
+
+// WithPollInterval sets how often a waiting entrant re-reads the gate (1ms..5s).
+func WithPollInterval(d time.Duration) Option { return func(cf *config) { cf.poll = d } }
+
+// WithWorkTimeout bounds the work that runs after the intent is written. That
+// work is detached from the request's cancellation, so a dropped connection
+// never leaves half-finished state (10s..10m; default AdmissionTTL+ClaimTTL).
+func WithWorkTimeout(d time.Duration) Option { return func(cf *config) { cf.work = d } }
+
+// WithReadbackInterval sets the minimum time between retirement presence
+// readbacks per room and per person in a room (1s..60s).
+func WithReadbackInterval(d time.Duration) Option { return func(cf *config) { cf.readback = d } }
+
+// WithSettleTimeout bounds the final settle transaction of an entry (1s..60s,
+// default 10 s). It runs on a fresh context even after the work timeout, so a
+// minted token never leaves the intent received.
+func WithSettleTimeout(d time.Duration) Option { return func(cf *config) { cf.settle = d } }
+
+// WithRateLimiter replaces the default in-memory limiter (see DefaultRateLimits); nil keeps the default.
+func WithRateLimiter(l RateLimiter) Option { return func(cf *config) { cf.limiter = l } }
+
+// WithSleep replaces the wait used between polls (tests).
+func WithSleep(f func(context.Context, time.Duration) error) Option {
+	return func(cf *config) { cf.sleep = f }
+}
+
+func within(d, lo, hi time.Duration) bool { return d >= lo && d <= hi }
+
+func (cf *config) validate() error {
+	ok := !cf.bad && cf.now != nil && cf.transport != nil && accountPattern.MatchString(cf.account) &&
+		(cf.mode == p.ModeLive || cf.mode == p.ModeTest) && len(cf.aliasKey.Reveal()) >= p.MinAliasKeyLen &&
+		cf.recovery != nil && len(cf.products) > 0 && cf.sleep != nil &&
+		within(cf.lifetime, MinTokenRemaining+10*time.Second, p.MaxTokenLifetime) && cf.lifetime%time.Second == 0 &&
+		within(cf.admissionTTL, 10*time.Second, 5*time.Minute) && within(cf.presenceTTL, time.Second, time.Minute) &&
+		within(cf.freshness, time.Second, time.Minute) && within(cf.claimTTL, 5*time.Second, 2*time.Minute) &&
+		within(cf.poll, time.Millisecond, 5*time.Second) && within(cf.work, 10*time.Second, 10*time.Minute) &&
+		within(cf.readback, time.Second, time.Minute) && within(cf.settle, time.Second, time.Minute) && cf.limiter != nil
+	for id, b := range cf.products {
+		ok = ok && productPattern.MatchString(string(id)) && b.Authority != nil && b.Schedule != nil && b.Meetings != nil &&
+			b.Meetings.ExtensionID() == id
+	}
+	if !ok {
+		return ErrInvalidConfig
+	}
+	return nil
+}
+
+func sleepTimer(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}

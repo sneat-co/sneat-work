@@ -4,7 +4,7 @@ No Daily account existed when these were written. Every fixture is marked
 `"provisional": true`: it was built from the frozen `daily4commitius` seed code
 and its tests plus Daily's public documentation as remembered, NOT captured
 from the live API. Secrets are stripped (the key is never in a fixture; the token
-is the fake's `fake-token-1`). Real captures from the live verification task
+is the fake's JWT-shaped `fake.{payload}.sig-1`). Real captures from the live verification task
 replace these files; until then they pin only what the client sends and the
 fake serves.
 
@@ -97,3 +97,8 @@ Hard-wired choices to confirm (not questions of shape)
     has no recording method yet.
 23. `BanAlias` bans slots 1..99 in three requests of 33 `user_ids` each: is that
     batch size accepted, and is a ban idempotent?
+24. Is the meeting token a JWT whose payload (unpadded base64url JSON) carries the
+    standard `exp` claim in Unix seconds, equal to the `exp` we sent? The client
+    reads the ISSUED expiry from that claim (the room's credential ledger keys
+    retirement on it) and treats a token without a decodable `exp` as an
+    unknown outcome: it is never revealed and stays counted.

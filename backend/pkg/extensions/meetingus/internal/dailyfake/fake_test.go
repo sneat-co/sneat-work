@@ -89,7 +89,7 @@ func TestFixturesServedByFake(t *testing.T) {
 	replay("create_room")
 	replay("get_room")
 	replay("meeting_token")
-	if _, err := f.Join(roomName, "fake-token-1"); err != nil {
+	if _, err := f.Join(roomName, FakeToken(roomName, "abcdefghijklmnopqrstuvwxyz012345-1", 1800000000, 1800000060, 1)); err != nil {
 		t.Fatal(err)
 	}
 	replay("presence")

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"time"
 )
 
 const redacted = "[redacted]"
@@ -39,7 +40,20 @@ func (Secret) LogValue() slog.Value { return slog.StringValue(redacted) }
 // Credential is a short-lived room entry token. Reveal it only into an
 // authenticated no-store response for the client SDK; never into a URL, log,
 // error or storage.
-type Credential struct{ Secret }
+type Credential struct {
+	Secret
+	expiresAt time.Time
+}
 
-// NewCredential wraps a provider-issued entry token.
+// NewCredential wraps a provider-issued entry token whose expiry is unknown.
 func NewCredential(token string) Credential { return Credential{Secret: NewSecret(token)} }
+
+// NewIssuedCredential wraps a provider-issued entry token together with the
+// expiry the provider actually issued (read from the token, not assumed).
+func NewIssuedCredential(token string, expiresAt time.Time) Credential {
+	return Credential{Secret: NewSecret(token), expiresAt: expiresAt.UTC()}
+}
+
+// ExpiresAt is the provider-issued expiry, or the zero time when unknown.
+// It is not secret.
+func (c Credential) ExpiresAt() time.Time { return c.expiresAt }

@@ -3,6 +3,7 @@ package daily4meetingus
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -335,6 +336,17 @@ func (c *Client) EnsureRoom(ctx context.Context, name string, profile p.RoomProf
 		Unique: profile.EnforceUniqueUserIDs, Recording: profile.RecordingEnabled, Permissions: participantPermissions(),
 	}}
 	var lastErr error
+	// mayHaveApplied: some earlier attempt answered "unknown" or "exists" (409,
+	// or 400 as Daily's PROVISIONAL duplicate answer). From then on no error
+	// may be reported as definitely-not-applied, even if a lagging readback
+	// says 404 and a later create is refused (transport review m2).
+	mayHaveApplied := false
+	fail := func(err error) (p.Room, error) {
+		if mayHaveApplied {
+			return p.Room{}, p.NewError(p.KindUnknownOutcome, op, p.StatusOf(err))
+		}
+		return p.Room{}, err
+	}
 	for attempt := 0; attempt < 2; attempt++ {
 		r, err := doJSON[roomJSON](c, ctx, op, http.MethodPost, "/rooms", body, false)
 		if err == nil {
@@ -346,8 +358,9 @@ func (c *Client) EnsureRoom(ctx context.Context, name string, profile p.RoomProf
 		}
 		// Daily may answer a duplicate name with 400 (PROVISIONAL), so 400 also reads back.
 		if k := p.KindOf(err); k != p.KindConflict && k != p.KindUnknownOutcome && p.StatusOf(err) != http.StatusBadRequest {
-			return p.Room{}, err
+			return fail(err)
 		}
+		mayHaveApplied = true
 		room, gerr := c.getRoom(ctx, op+".readback", name)
 		switch {
 		case gerr == nil:
@@ -355,14 +368,14 @@ func (c *Client) EnsureRoom(ctx context.Context, name string, profile p.RoomProf
 		case errors.Is(gerr, p.ErrMismatch):
 			return p.Room{}, gerr // a room exists and is unsafe or different: not retryable
 		case errors.Is(gerr, p.ErrNotFound):
-			lastErr = err // nothing is there: create once more, then report the create error
+			lastErr = err // nothing is visible: create once more
 		default:
 			// A conflict or duplicate answer says the room exists or may exist and the
 			// readback failed: never report "not applied".
 			return p.Room{}, p.NewError(p.KindUnknownOutcome, op+".readback", 0)
 		}
 	}
-	return p.Room{}, lastErr
+	return fail(lastErr)
 }
 
 func verifyProfile(room p.Room, want p.RoomProfile, op string) (p.Room, error) {
@@ -473,7 +486,33 @@ func (c *Client) IssueEntryToken(ctx context.Context, req p.TokenRequest) (p.Cre
 	if resp.Token == "" || strings.ContainsAny(resp.Token, "\r\n \t") {
 		return p.Credential{}, p.NewError(p.KindUnknownOutcome, op, 0)
 	}
-	return p.NewCredential(resp.Token), nil
+	exp, ok := issuedExpiry(resp.Token)
+	if !ok {
+		// a token was minted but its issued expiry is unknown: never revealed (fail closed)
+		return p.Credential{}, p.NewError(p.KindUnknownOutcome, op, 0)
+	}
+	return p.NewIssuedCredential(resp.Token, exp), nil
+}
+
+// issuedExpiry reads the `exp` claim (Unix seconds) from a JWT-shaped token
+// without verifying it: the provider signed it, we only need the instant it
+// actually issued (PROVISIONAL, testdata README item 24).
+func issuedExpiry(token string) (time.Time, bool) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return time.Time{}, false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return time.Time{}, false
+	}
+	var claims struct {
+		Exp int64 `json:"exp"`
+	}
+	if json.Unmarshal(payload, &claims) != nil || claims.Exp <= 0 {
+		return time.Time{}, false
+	}
+	return time.Unix(claims.Exp, 0).UTC(), true
 }
 
 type presenceJSON struct {
