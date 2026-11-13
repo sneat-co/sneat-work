@@ -219,6 +219,10 @@ func (s *Service) answerInTx(ctx context.Context, tx dal.ReadwriteTransaction, b
 		}
 		return decision{}, ErrInvalidSeries // held: consent is unavailable for the series anyway
 	}
+	resolved := false
+	if st.hold.unresolved(req.MeetingID) {
+		st.hold, resolved = s.resolveUnknown(ctx, tx, b, req.Location, st.hold)
+	}
 	user := consent.UserID(req.UserID)
 	run := func(w *writer) (decision, heldOutcome, error) {
 		h, err := w.held(st, false, now)
@@ -253,7 +257,8 @@ func (s *Service) answerInTx(ctx context.Context, tx dal.ReadwriteTransaction, b
 		a := &h.audits[i]
 		writes = append(writes, record.NewRecordWithData(HoldAuditKey(req.Location, req.UserID, a.Entry.CommandID), a))
 	}
-	if h.stored > 0 && len(h.remaining) > 0 {
+	rewrite := h.stored > 0 || resolved
+	if rewrite && len(h.remaining) > 0 {
 		writes = append(writes, record.NewRecordWithData(HoldKey(req.Location, req.UserID),
 			&HoldRecord{Product: st.hold.Product, UserID: st.hold.UserID, Entries: h.remaining}))
 	}
@@ -262,7 +267,7 @@ func (s *Service) answerInTx(ctx context.Context, tx dal.ReadwriteTransaction, b
 			return decision{}, err
 		}
 	}
-	if h.stored > 0 && len(h.remaining) == 0 {
+	if rewrite && len(h.remaining) == 0 {
 		return d, tx.Delete(ctx, HoldKey(req.Location, req.UserID))
 	}
 	return d, nil

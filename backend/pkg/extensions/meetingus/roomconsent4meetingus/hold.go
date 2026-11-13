@@ -16,6 +16,7 @@ import (
 	consent "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/consent4meetingus"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/consentstore4meetingus"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/const4meetingus"
+	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/room4meetingus"
 )
 
@@ -60,6 +61,12 @@ const (
 	// MaxCallHoldEntries bounds the call entries of a hold (the oldest is
 	// evicted; series entries and entries of unknown scope never are).
 	MaxCallHoldEntries = 16
+	// MaxAppliedSeries bounds the series an unresolved entry of unknown
+	// scope is stored in (past it, it keeps blocking: fail closed).
+	MaxAppliedSeries = 32
+	// maxResolve bounds the schedules one request reads to resolve entries
+	// of unknown scope (the rest wait for the next request).
+	maxResolve = 4
 )
 
 // HoldKey is the hold of user in loc's space and product:
@@ -99,6 +106,11 @@ type HoldEntry struct {
 	At         time.Time `json:"at" firestore:"at"`
 	BasedOnGen int       `json:"basedOnGen" firestore:"basedOnGen"`
 	BasedOnSeq int       `json:"basedOnSeq" firestore:"basedOnSeq"`
+	// AppliedIn (an entry of unknown scope whose meeting the room cannot
+	// resolve): the series it was stored in as a series withdrawal, by an
+	// answer of the person there; it no longer blocks those series (their
+	// streams do), and blocks every other one (at most MaxAppliedSeries).
+	AppliedIn []string `json:"appliedIn,omitempty" firestore:"appliedIn,omitempty"`
 }
 
 func (e HoldEntry) seriesLevel() bool { return e.Choice == NoSeries || e.Choice == WithdrawSeries }
@@ -117,14 +129,27 @@ func (e HoldEntry) key() string {
 	return "unknown-call:" + e.MeetingID
 }
 
-// relevant: the entry blocks meetingID of series.
+// relevant: the entry blocks meetingID of series (one of unknown scope
+// blocks every meeting of the space, except in the series it was stored in
+// already: AppliedIn).
 func (e HoldEntry) relevant(series, meetingID string) bool {
-	return e.Scope == HoldUnknown || e.Scope == HoldSeries && e.Series == series || e.Scope == HoldCall && e.MeetingID == meetingID
+	return e.Scope == HoldUnknown && (e.MeetingID == meetingID || !slices.Contains(e.AppliedIn, series)) ||
+		e.Scope == HoldSeries && e.Series == series || e.Scope == HoldCall && e.MeetingID == meetingID
 }
 
-// storable: an answer transaction in meetingID of series stores the entry.
+// elsewhere: an entry of unknown scope of another meeting than meetingID
+// (its series could not be resolved; it is stored here as a series
+// withdrawal).
+func (e HoldEntry) elsewhere(meetingID string) bool {
+	return e.Scope == HoldUnknown && e.MeetingID != meetingID
+}
+
+// storable: an answer transaction in meetingID of series stores the entry
+// (one of unknown scope of another meeting: as a series withdrawal of
+// series, while AppliedIn has room).
 func (e HoldEntry) storable(series, meetingID string) bool {
-	return e.Scope == HoldSeries && e.Series == series || e.Scope != HoldSeries && e.MeetingID == meetingID
+	return e.Scope == HoldSeries && e.Series == series || e.Scope != HoldSeries && e.MeetingID == meetingID ||
+		e.elsewhere(meetingID) && !slices.Contains(e.AppliedIn, series) && len(e.AppliedIn) < MaxAppliedSeries
 }
 
 // HoldRecord is a person's held reductions in a space and product.
@@ -314,6 +339,105 @@ func (s *Service) hold(ctx context.Context, req AnswerRequest, id string, at att
 		h = h.with(e)
 		return tx.SetMulti(ctx, []record.Record{record.NewRecordWithData(rec.Key(), &h)})
 	})
+}
+
+// unresolved: the hold has an entry of unknown scope of another meeting
+// than meetingID (resolveUnknown may re-scope it).
+func (h *HoldRecord) unresolved(meetingID string) bool {
+	for _, e := range h.Entries {
+		if e.elsewhere(meetingID) {
+			return true
+		}
+	}
+	return false
+}
+
+// held: an entry of unknown scope of another meeting blocks meetingID of
+// series: the person's choice there could not be resolved to its series
+// (the view's mineHeld: the UI asks the person to confirm their choice;
+// their next answer here stores it as a series withdrawal first).
+func (h *HoldRecord) held(series, meetingID string) bool {
+	for _, e := range h.Entries {
+		if e.elsewhere(meetingID) && e.relevant(series, meetingID) {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveUnknown is the repair path of entries of unknown scope (follow-up
+// A3, 2026-11-13): for at most maxResolve entries of unknown scope of other
+// meetings than loc's it reads that meeting's schedule through tx (reads
+// only). A schedule that names the meeting re-scopes the entry to the series
+// (or call) it now determines; a cancelled meeting's entry becomes the
+// widest reduction it could have meant, a series withdrawal (a series
+// refusal stays one). Either is then stored by the person's next answer in
+// that series (or call), BasedOnSeq -1: always applied. An entry whose
+// schedule fails or names another meeting stays unknown: it keeps blocking,
+// the view says mineHeld, and an answer in a meeting stores it there as a
+// series withdrawal (AppliedIn). Nothing is ever dropped, except an older
+// entry a newer one of the same scope supersedes (the hold's newest-wins
+// rule). changed: the hold differs.
+func (s *Service) resolveUnknown(ctx context.Context, tx dal.ReadTransaction, b room4meetingus.ProductBinding, loc room4meetingus.Location,
+	h HoldRecord) (HoldRecord, bool) {
+	out := HoldRecord{Product: h.Product, UserID: h.UserID, Entries: []HoldEntry{}}
+	var resolved []HoldEntry
+	tries := 0
+	for _, e := range h.Entries {
+		if !e.elsewhere(loc.MeetingID) || tries >= maxResolve {
+			out.Entries = append(out.Entries, e)
+			continue
+		}
+		tries++
+		if r, ok := s.resolve(ctx, tx, b, loc, e); ok {
+			resolved = append(resolved, r)
+			continue
+		}
+		out.Entries = append(out.Entries, e)
+	}
+	for _, r := range resolved {
+		out = out.newest(r)
+	}
+	return out, len(resolved) > 0
+}
+
+// resolve re-scopes one entry of unknown scope from its meeting's schedule
+// (ok false: it stays unknown).
+func (s *Service) resolve(ctx context.Context, tx dal.ReadTransaction, b room4meetingus.ProductBinding, loc room4meetingus.Location,
+	e HoldEntry) (HoldEntry, bool) {
+	if !room4meetingus.ValidID(e.MeetingID) {
+		return e, false
+	}
+	sched, err := b.Schedule.Schedule(ctx, room4meetingus.ReadOnly(tx), c.Subject{Product: loc.Product, SpaceID: loc.SpaceID, MeetingID: e.MeetingID})
+	if err != nil || sched.MeetingID != e.MeetingID || sched.StartsAt.IsZero() {
+		return e, false // gone, or unreadable now: it stays unknown (blocking)
+	}
+	series := seriesOf(sched, e.MeetingID)
+	if !consentstore4meetingus.ValidKey(streamKey(loc, series, "u")) {
+		return e, false
+	}
+	r := e
+	r.Series, r.AppliedIn, r.BasedOnGen, r.BasedOnSeq = series, nil, 0, -1
+	switch {
+	case sched.Cancelled && !e.seriesLevel():
+		r.Scope, r.Choice = HoldSeries, WithdrawSeries // the widest reduction it could have meant
+	case e.seriesLevel():
+		r.Scope = HoldSeries
+	default:
+		r.Scope = HoldCall
+	}
+	return r, true
+}
+
+// newest is the hold with e added unless an entry of its key was made after
+// it (the newest wins within a key; see with).
+func (h HoldRecord) newest(e HoldEntry) HoldRecord {
+	for _, x := range h.Entries {
+		if x.key() == e.key() && x.At.After(e.At) {
+			return h
+		}
+	}
+	return h.with(e)
 }
 
 // errNotHoldable: the room is unknown or its gate does not know the person.

@@ -9,6 +9,9 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
+	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/strongo/logus"
 
 	consent "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/consent4meetingus"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/consentstore4meetingus"
@@ -133,6 +136,13 @@ type View struct {
 	Occurrence *OccurrenceDTO `json:"occurrence"`
 	Request    *RequestDTO    `json:"request"`
 	Mine       Mine           `json:"mine"`
+	// MineHeld: a refusal or withdrawal the viewer made in another meeting
+	// could not be stored, and its series cannot be determined (the meeting
+	// is gone or unreadable); it blocks this meeting (Mine shows it). The UI
+	// asks the viewer to confirm their choice here: their next answer here
+	// stores it as a series withdrawal first (follow-up A3). Omitted when
+	// false, so earlier views keep their bytes.
+	MineHeld bool `json:"mineHeld,omitempty"`
 	// BasedOnSeq is the viewer's consent state this view was computed from
 	// (their stream head plus the reductions the room holds for them); a
 	// yes must echo it (a withdrawal it did not see always wins).
@@ -265,7 +275,7 @@ func (s *Service) view(ctx context.Context, tx dal.ReadTransaction, loc room4mee
 	occ := st.occurrence()
 	ask := st.reqs.open(occ, now)
 	v := View{Locales: cur.locales, Occurrence: &OccurrenceDTO{ID: occ.ID, Revision: occ.Revision, Start: occ.startString()}, Mine: mine(st, cur, ask != nil, now),
-		BasedOnSeq: basedOn(st), Recording: RecordingOff, CanRequest: st.rights.CanRequest, CanControlRecording: st.rights.CanControl}
+		MineHeld: st.hold.held(st.series, loc.MeetingID), BasedOnSeq: basedOn(st), Recording: RecordingOff, CanRequest: st.rights.CanRequest, CanControlRecording: st.rights.CanControl}
 	if supported {
 		v.Disclosure = cur.dto(locale, false)
 	} else {
@@ -329,14 +339,22 @@ func (s *Service) fresh(ctx context.Context, loc room4meetingus.Location, userID
 	}
 	now := s.room.Now()
 	var v View
-	err := ro(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
-		st, err := s.read(ctx, tx, consentstore4meetingus.OnRead(tx), b, loc, userID, now)
-		if err != nil {
+	var unresolved bool
+	read := func() error {
+		return ro(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+			st, err := s.read(ctx, tx, consentstore4meetingus.OnRead(tx), b, loc, userID, now)
+			if err != nil {
+				return err
+			}
+			unresolved = st.hold.unresolved(loc.MeetingID)
+			v, err = s.view(ctx, tx, loc, st, locale, now)
 			return err
-		}
-		v, err = s.view(ctx, tx, loc, st, locale, now)
-		return err
-	})
+		})
+	}
+	err := read()
+	if err == nil && unresolved && s.repair(ctx, b, loc, userID) {
+		err = read() // the view of the repaired hold
+	}
 	switch {
 	case errors.Is(err, errNotMember):
 		return reasonView(string(c.ReasonNotFound)), nil
@@ -344,4 +362,34 @@ func (s *Service) fresh(ctx context.Context, loc room4meetingus.Location, userID
 		return View{}, unavailable(err)
 	}
 	return v, nil
+}
+
+// repair resolves the viewer's entries of unknown scope of other meetings
+// (resolveUnknown) in a read-write transaction of its own, the one write a
+// read can make, only when the view found such an entry (follow-up A3: the
+// person's next read in any meeting of the space repairs them). It reports
+// whether the hold changed; a failure changes nothing (the entries keep
+// blocking) and is logged without the person.
+func (s *Service) repair(ctx context.Context, b room4meetingus.ProductBinding, loc room4meetingus.Location, userID string) bool {
+	changed := false
+	err := facade.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		var h HoldRecord
+		rec := record.NewRecordWithData(HoldKey(loc, userID), &h)
+		if err := tx.GetMulti(ctx, []record.Record{rec}); err != nil {
+			return err
+		}
+		if !rec.Exists() || !h.of(loc, userID) {
+			return nil
+		}
+		h, changed = s.resolveUnknown(ctx, tx, b, loc, h)
+		if !changed {
+			return nil
+		}
+		return tx.SetMulti(ctx, []record.Record{record.NewRecordWithData(rec.Key(), &h)})
+	})
+	if err != nil {
+		logus.Errorf(ctx, "roomconsent4meetingus: hold repair failed: %s", redact(err, userID))
+		return false
+	}
+	return changed
 }

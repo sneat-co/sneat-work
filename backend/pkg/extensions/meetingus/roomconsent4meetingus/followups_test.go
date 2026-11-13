@@ -5,6 +5,7 @@ package roomconsent4meetingus
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -129,4 +130,213 @@ func TestViewRecordingLineCancelled(t *testing.T) {
 	if v := e.view("u2"); v.Recording != RecordingWaiting {
 		t.Fatal(v.Recording)
 	}
+}
+
+// repairEnv: twoMeetings (sess1, sess2 of series1, everyone agreed) plus
+// schedules of other meetings the person's held entries may name: sess3 of
+// series1, sessX of series2, sessC of series2 (cancelled) and sessBad of a
+// series the store cannot key. Any other meeting's schedule fails.
+func repairEnv(t *testing.T) (*env, *multiSched) {
+	e, ms := twoMeetings(t)
+	add := func(id, ser string, cancelled bool) {
+		s := baseSchedule()
+		s.MeetingID, s.SeriesID, s.OccurrenceRevision, s.Cancelled = id, ser, "rev-"+id, cancelled
+		ms.mu.Lock()
+		ms.by[id] = s
+		ms.mu.Unlock()
+	}
+	add("sess3", series, false)
+	add("sessX", "series2", false)
+	add("sessC", "series2", true)
+	add("sessBad", "bad/series", false)
+	return e, ms
+}
+
+func (e *env) holdOf(uid string) HoldRecord {
+	e.t.Helper()
+	var h HoldRecord
+	e.get(HoldKey(loc, uid), &h)
+	return h
+}
+
+func unknownEntry(meeting, cmd string, ch Choice, at time.Time) HoldEntry {
+	return HoldEntry{Scope: HoldUnknown, MeetingID: meeting, CommandID: cmd, Choice: ch, At: at, BasedOnSeq: -1}
+}
+
+// A3: a read in another meeting re-scopes an entry of unknown scope from
+// its meeting's schedule: a series refusal to its series, a call one to its
+// call, a cancelled meeting's call refusal to a series withdrawal (the
+// widest it could have meant). The person is then unblocked where the
+// entry does not apply, and an answer in its series stores it.
+func TestRepairResolvesUnknownScope(t *testing.T) {
+	e, _ := repairEnv(t)
+	now := e.clk.Now()
+	e.put(HoldKey(loc, "u2"), &HoldRecord{Product: string(product), UserID: "u2", Entries: []HoldEntry{
+		unknownEntry("sess3", "h:call3", NoCall, now),
+		unknownEntry("sessX", "h:seriesX", NoSeries, now),
+		unknownEntry("sessC", "h:callC", WithdrawCall, now),
+	}})
+	if ok, _, _ := e.mayRecordAt(locB); ok {
+		t.Fatal("precondition: unknown scope blocks every meeting")
+	}
+	v := e.view("u2") // a read in sess1 repairs the hold
+	if v.Mine != MineYesSeries || v.MineHeld {
+		t.Fatalf("nothing applies to sess1 any more: %s %v", v.Mine, v.MineHeld)
+	}
+	h := e.holdOf("u2")
+	want := map[string]HoldEntry{
+		"h:call3":   {Scope: HoldCall, Series: series, Choice: NoCall},
+		"h:seriesX": {Scope: HoldSeries, Series: "series2", Choice: NoSeries},
+		"h:callC":   {Scope: HoldSeries, Series: "series2", Choice: WithdrawSeries},
+	}
+	for _, x := range h.Entries {
+		w, ok := want[x.CommandID]
+		if !ok || x.Scope != w.Scope || x.Series != w.Series || x.Choice != w.Choice || x.BasedOnSeq != -1 {
+			t.Errorf("%+v", x)
+		}
+		delete(want, x.CommandID)
+	}
+	// the two series2 entries share a key: the newest wins (equal At: the later one)
+	if len(want) != 1 {
+		t.Fatalf("left %v of %+v", want, h.Entries)
+	}
+	for _, l := range []room4meetingus.Location{loc, locB} {
+		if ok, _, err := e.mayRecordAt(l); !ok || err != nil {
+			t.Fatal(l.MeetingID, "series1's meetings are recordable again", ok, err)
+		}
+	}
+	if !h.blocks("series2", "any") || !h.blocks(series, "sess3") {
+		t.Fatal("the resolved entries block their series and call")
+	}
+}
+
+// A3: an entry of unknown scope whose meeting cannot be resolved (its
+// schedule fails, names another meeting, or a series the store cannot key)
+// keeps blocking, is surfaced as mineHeld, and an answer in a meeting
+// stores it there as a series withdrawal: from then on it blocks every
+// other series, not that one; it is never dropped.
+func TestRepairUnresolvableKeepsBlocking(t *testing.T) {
+	for _, meeting := range []string{"gone1", "sessBad", "bad id"} {
+		e, _ := repairEnv(t)
+		e.put(HoldKey(loc, "u2"), &HoldRecord{Product: string(product), UserID: "u2", Entries: []HoldEntry{
+			unknownEntry(meeting, "h:gone", NoCall, e.clk.Now())}})
+		v := e.view("u2")
+		if v.Mine != MineWithdrawn || !v.MineHeld {
+			t.Fatalf("%s: %s %v", meeting, v.Mine, v.MineHeld)
+		}
+		if ok, _, _ := e.mayRecordAt(loc); ok {
+			t.Fatal(meeting, "it blocks")
+		}
+		// the person confirms: their yes here stores the withdrawal first
+		e.clk.Add(time.Minute)
+		if res := e.answer(e.reqAt(loc, "u2", YesSeries)); res.Outcome != OutcomeRecorded || res.View.MineHeld || res.View.Mine != MineYesSeries {
+			t.Fatal(meeting, res)
+		}
+		st := e.stream("u2")
+		if ev := st[len(st)-3].Event; ev.CommandID != "h:gone" || ev.Type != consent.EventWithdrawn || ev.Scope.Kind != consent.ScopeSeries {
+			t.Fatalf("%s: %+v", meeting, ev)
+		}
+		if ok, _, _ := e.mayRecordAt(locB); !ok {
+			t.Fatal(meeting, "series1 is decided by its stream now")
+		}
+		if h := e.holdOf("u2"); len(h.Entries) != 1 || !h.blocks("series2", "sessX") || h.blocks(series, "sess2") {
+			t.Fatalf("%s: kept for every other series: %+v", meeting, h.Entries)
+		}
+	}
+}
+
+// A3 bounds: at most maxResolve schedules per request; past
+// MaxAppliedSeries an unresolved entry is not stored any more and keeps
+// blocking; a resolved entry older than one of its key is superseded.
+func TestRepairBounds(t *testing.T) {
+	e, ms := repairEnv(t)
+	now := e.clk.Now()
+	var entries []HoldEntry
+	for i := range maxResolve + 1 {
+		id := fmt.Sprintf("sessY%d", i)
+		s := baseSchedule()
+		s.MeetingID, s.SeriesID, s.OccurrenceRevision = id, fmt.Sprintf("seriesY%d", i), "r"
+		ms.by[id] = s
+		entries = append(entries, unknownEntry(id, "h:"+id, NoSeries, now))
+	}
+	e.put(HoldKey(loc, "u2"), &HoldRecord{Product: string(product), UserID: "u2", Entries: entries})
+	unknown := func() int {
+		n := 0
+		for _, x := range e.holdOf("u2").Entries {
+			if x.Scope == HoldUnknown {
+				n++
+			}
+		}
+		return n
+	}
+	if e.view("u2"); unknown() != 1 {
+		t.Fatal("one read repairs maxResolve entries", unknown())
+	}
+	if e.view("u2"); unknown() != 0 {
+		t.Fatal("the next read repairs the rest", unknown())
+	}
+	// newest wins: a later series2 entry supersedes the resolved one
+	h := HoldRecord{Entries: []HoldEntry{{Scope: HoldSeries, Series: "series2", CommandID: "newer", Choice: WithdrawSeries, At: now.Add(time.Minute)}}}
+	if got := h.newest(HoldEntry{Scope: HoldSeries, Series: "series2", CommandID: "older", Choice: NoSeries, At: now}); len(got.Entries) != 1 ||
+		got.Entries[0].CommandID != "newer" {
+		t.Fatal(got.Entries)
+	}
+	// AppliedIn full: not stored here, keeps blocking, shown as held
+	full := unknownEntry("gone1", "h:full", NoSeries, now)
+	for i := range MaxAppliedSeries {
+		full.AppliedIn = append(full.AppliedIn, fmt.Sprintf("other%d", i))
+	}
+	e2, _ := repairEnv(t)
+	e2.put(HoldKey(loc, "u2"), &HoldRecord{Product: string(product), UserID: "u2", Entries: []HoldEntry{full}})
+	n := len(e2.stream("u2"))
+	if res := e2.answer(e2.reqAt(loc, "u2", NoCall)); !res.View.MineHeld || len(e2.stream("u2")) != n+1 {
+		t.Fatal("only the answer is stored", res, len(e2.stream("u2"))-n)
+	}
+	if ok, _, _ := e2.mayRecordAt(loc); ok || len(e2.holdOf("u2").Entries) != 1 {
+		t.Fatal("it keeps blocking")
+	}
+}
+
+// A3 repair failures change nothing: a hold that cannot be read or written
+// for the repair leaves the entry blocking and the view is served; a person
+// without a hold, or whose entries cannot be resolved, writes nothing.
+func TestRepairFailures(t *testing.T) {
+	e, _ := repairEnv(t)
+	e.put(HoldKey(loc, "u2"), &HoldRecord{Product: string(product), UserID: "u2", Entries: []HoldEntry{
+		unknownEntry("sessX", "h:x", NoSeries, e.clk.Now())}})
+	e.db.setFault(func(op, key string) error {
+		if op == "write" && strings.Contains(key, holdsCollection) {
+			return errors.New("hold down")
+		}
+		return nil
+	})
+	if v := e.view("u2"); v.Mine != MineNoSeries || !v.MineHeld {
+		t.Fatal("the unrepaired hold still blocks the view", v.Mine)
+	}
+	e.db.setFault(nil)
+	if h := e.holdOf("u2"); h.Entries[0].Scope != HoldUnknown {
+		t.Fatal(h.Entries)
+	}
+	b, _ := e.cs.binding(loc)
+	if e.cs.repair(e.ctx, b, loc, "u7") {
+		t.Fatal("no hold: nothing to repair")
+	}
+	e.put(HoldKey(loc, "u7"), &HoldRecord{Product: string(product), UserID: "u7", Entries: []HoldEntry{unknownEntry("gone1", "h:g", NoSeries, e.clk.Now())}})
+	if e.cs.repair(e.ctx, b, loc, "u7") {
+		t.Fatal("unresolvable: unchanged")
+	}
+	e.put(HoldKey(loc, "u8"), &HoldRecord{Product: string(product), UserID: "someone-else", Entries: []HoldEntry{unknownEntry("sessX", "h:g", NoSeries, e.clk.Now())}})
+	if e.cs.repair(e.ctx, b, loc, "u8") {
+		t.Fatal("a hold of someone else is never repaired")
+	}
+	e.db.setFault(func(op, key string) error {
+		if strings.Contains(key, holdsCollection) {
+			return errors.New("hold down")
+		}
+		return nil
+	})
+	if e.cs.repair(e.ctx, b, loc, "u2") {
+		t.Fatal("an unreadable hold is not repaired")
+	}
+	e.db.setFault(nil)
 }

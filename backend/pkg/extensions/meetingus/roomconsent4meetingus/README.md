@@ -155,8 +155,9 @@ confirmation.
      - **call** (a call "no" or withdrawal): blocks that call;
      - **unknown** (the attempt could not read the schedule or the
        authority, so the series is unknown): blocks the person in **every
-       meeting of the space**; a call entry of unknown scope counts as a
-       series withdrawal in every other meeting's view.
+       meeting of the space** (except the series it was stored in as in
+       7b); a call entry of unknown scope counts as a series withdrawal in
+       every other meeting's view.
 
      One entry per series, per call and per meeting of unknown scope (the
      newest wins within its key); series entries and entries of unknown
@@ -187,15 +188,44 @@ confirmation.
      transaction or passes `held()` first. When the two disagree, or the
      head is unknown (`BasedOnSeq` −1: the series was unknown or the head
      could not be read), the entry is always applied: fail closed, a lost
-     withdrawal is worse than asking again. Entries of unknown scope of other meetings stay until an answer
-     in their own meeting stores them (the client retries the same body
-     there): until then they block every meeting of the space (fail closed).
+     withdrawal is worse than asking again. Entries of unknown scope of
+     other meetings are repaired as in 7b.
    - The error is a `*NotPersistedError` (it wraps
      `ErrBlockingNotPersisted`): HTTP 503
      `{"error":"not_persisted","held":true|false}` with `Retry-After: 2`.
      `held` false means no hold could be written (the database is down, or
      no room knows the person): nothing on the server protects the person.
      See "Obligations of the recording interlock (F25)".
+
+   **7b. Repair path for entries of unknown scope (follow-up A3,
+   2026-11-13; ruling pending confirmation).** An entry of unknown scope
+   names only its meeting. When the person next reads (`room_consent`) or
+   answers in **another** meeting of the space, the room reads that
+   meeting's schedule (at most `maxResolve` = 4 per request; a read makes
+   this one write, in a transaction of its own, only when the hold has such
+   an entry and something resolved):
+   - the schedule names the meeting: the entry is re-scoped to the series
+     it now determines (a series "no" or withdrawal) or to its call (a call
+     "no" or withdrawal), `BasedOnSeq` −1 (always applied), and is stored by
+     the person's next answer there like any other entry;
+   - the meeting is cancelled: a call entry becomes a **series withdrawal**
+     of its series (the widest reduction it could have meant; a series "no"
+     stays one);
+   - the schedule fails or names another meeting (the meeting is gone, or
+     unreadable now; the room cannot tell which), or names a series the
+     store cannot key: the entry stays unknown and keeps blocking. The view
+     sets `mineHeld: true` in every meeting it blocks, so the UI can ask the
+     person to confirm their choice. The person's next answer in a meeting
+     stores the entry there first, as a **series withdrawal of that
+     meeting's series**, and then their answer (a yes after it is their
+     confirmed choice there). The entry stays in the hold with that series
+     in `appliedIn`: it no longer blocks that series (its stream does) and
+     still blocks every other series, until it resolves or the person
+     answers there too. Past `MaxAppliedSeries` = 32 series it is not stored
+     any more and keeps blocking (fail closed). It is never dropped; an
+     answer in its own meeting stores it with its own scope, as before.
+   Within one key the newest entry still wins (a resolved entry older than
+   an entry of the same series or call is superseded by that one).
 
    **7a. Generations: no permanent lockout (round 2 M3c).** A stream's
    generation holds `consentstore4meetingus.MaxEvents` = 1000 events. An
@@ -327,6 +357,7 @@ The goldens are `testdata/consent-view-wire.json` and
 | `recording` `unknown` | never sent | The server sends `off`, `waiting`, `starting`, `recording`, `stopping` or `failed`. Only `off` and `waiting` are produced until F25. |
 | `canControlRecording` | `canControlRecording` | Same. |
 | (none) | `canRequest`, `locales`, `reason`, `basedOnSeq`, `etag`, `notModified` | **Added.** |
+| (none) | `mineHeld` (omitted when false) | **Added** (7b): a choice made in another meeting could not be stored and its series is unknown; ask the person to confirm their choice here. `mine` already shows it. The brief named it `mine.held`; `mine` is a string on the wire, so it is a sibling field (ruling, pending confirmation). |
 | `IMeetingConsentAnswer {answer, scope{kind, occurrenceId}, occurrenceStart, disclosure}` and `IMeetingConsentWithdrawal` | `room_consent_answer {requestId, choice, basedOnSeq, disclosure, occurrence{id, revision, start}}` | **Differs.** `choice` is flat. |
 | Choice ids (yes, series scope) `series` / `call` | `yes_series` / `yes_call` | **Mapping.** |
 | `no` | `no_series` (series request) or `no_call` (call request) | **Mapping.** |
@@ -394,14 +425,10 @@ what the consent service cannot do on its own (PR 81 round 2 m6):
 
 ## Before F25 ships (PR 81 round 3 m2)
 
-Tracked, no code yet; both are availability problems, never a wrong yes:
+Both items are done (follow-ups 2026-11-13):
 
-- ~~The view must match the gate for held entries.~~ Done (decision 10).
-- **A repair path for unknown-scope holds whose meeting no longer exists
-  (or is cancelled).** Today such an entry is stored only by an answer in
-  its own meeting, so it blocks the person in every meeting of the space
-  for good. Resolve its series from the meeting record, or give operators
-  a repair command.
+- The view matches the gate for held entries (decision 10).
+- A repair path for entries of unknown scope (decision 7b).
 
 ## Not here yet
 

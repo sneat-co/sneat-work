@@ -173,8 +173,9 @@ func TestR2HeldSeriesWithdrawalOtherMeeting(t *testing.T) {
 }
 
 // X2 (R2-m1, round 3 m1): a held series withdrawal stored before a later
-// yes leaves the yes in force; one whose stream state is unknown (the
-// schedule was down) is applied even after a later yes (fail closed).
+// yes leaves the yes in force. One of unknown scope (A's schedule was down)
+// is resolved to its series by u2's next read in B once A's schedule is
+// readable again (follow-up A3), so it too is stored by B's yes first.
 func TestR2HeldWithdrawalRevokesLaterYes(t *testing.T) {
 	for _, mode := range []string{"schedule", "store"} {
 		e, ms := twoMeetings(t)
@@ -201,12 +202,8 @@ func TestR2HeldWithdrawalRevokesLaterYes(t *testing.T) {
 		if res := e.answer(e.reqAt(locB, "u2", YesSeries)); res.Outcome != OutcomeRecorded {
 			t.Fatal(mode, res)
 		}
-		okB1, _, _ := e.mayRecordAt(locB)
-		switch {
-		case mode == "store" && !okB1:
-			t.Fatal("the series hold was stored by B's answer before the yes: B is recordable")
-		case mode == "schedule" && okB1:
-			t.Fatal("an entry of unknown scope (A's schedule was down) still blocks B until A stores it")
+		if okB1, _, _ := e.mayRecordAt(locB); !okB1 {
+			t.Fatal(mode, "the series hold was stored by B's answer before the yes: B is recordable")
 		}
 		// later, u2 refuses only call A: A stores what it holds
 		e.answered("u2", NoCall)
@@ -214,10 +211,8 @@ func TestR2HeldWithdrawalRevokesLaterYes(t *testing.T) {
 		switch {
 		case err != nil:
 			t.Fatal(err)
-		case mode == "store" && (!okB2 || e.mineAt(locB, "u2") != MineYesSeries || e.mineAt(loc, "u2") != MineSeriesExceptCall):
+		case !okB2 || e.mineAt(locB, "u2") != MineYesSeries || e.mineAt(loc, "u2") != MineSeriesExceptCall:
 			t.Fatal(mode, okB2, e.mineAt(locB, "u2"), e.mineAt(loc, "u2"))
-		case mode == "schedule" && (okB2 || e.mineAt(locB, "u2") != MineWithdrawn):
-			t.Fatal(mode, "an entry of unknown stream state is applied", okB2, e.mineAt(locB, "u2"))
 		}
 		if e.get(HoldAuditKey(loc, "u2", holdID(AnswerRequest{UserID: "u2", Location: loc, Choice: WithdrawSeries})), &HoldAuditRecord{}) {
 			t.Fatal(mode, "nothing audited")
@@ -431,17 +426,31 @@ func TestHoldScopesAcrossMeetings(t *testing.T) {
 	if ok, n, _, err := e.mayRecord(); ok || n != 1 || err != nil {
 		t.Fatal(ok, n, err)
 	}
+	if v := e.view("u2"); !v.MineHeld {
+		t.Fatal("the unresolved entry of sess7 is surfaced")
+	}
 	n := len(e.stream("u2"))
-	if res := e.answer(e.answerReq("u2", NoCall)); res.Outcome != OutcomeReplayed {
+	if res := e.answer(e.answerReq("u2", NoCall)); res.Outcome != OutcomeReplayed || res.View.MineHeld {
 		t.Fatal("the held call refusal is stored first: the answer is in force", res)
 	}
+	// sess7's schedule names another meeting: the entry stays unknown, is
+	// stored here as a series withdrawal and kept for every other series
 	var h HoldRecord
-	if st := e.stream("u2"); len(st) != n+1 || st[n].Event.CommandID != "h:call" || !e.get(HoldKey(loc, "u2"), &h) || len(h.Entries) != 2 ||
-		h.Entries[0].CommandID != "h:other-series" || h.Entries[1].CommandID != "h:unknown-call" {
+	if st := e.stream("u2"); len(st) != n+2 || st[n].Event.CommandID != "h:call" || st[n+1].Event.CommandID != "h:unknown-call" ||
+		st[n+1].Event.Type != consent.EventWithdrawn || st[n+1].Event.Scope.Kind != consent.ScopeSeries {
+		t.Fatalf("%+v", st[n:])
+	}
+	if !e.get(HoldKey(loc, "u2"), &h) || len(h.Entries) != 2 || h.Entries[0].CommandID != "h:other-series" || h.Entries[1].CommandID != "h:unknown-call" ||
+		len(h.Entries[1].AppliedIn) != 1 || h.Entries[1].AppliedIn[0] != series {
 		t.Fatalf("%+v", h.Entries)
 	}
+	if !h.blocks("series9", "m9") || h.blocks(series, "m9") {
+		t.Fatal("it blocks every other series, not the one it was stored in")
+	}
 	// an entry already in force adds nothing
-	e.answered("u2", WithdrawSeries)
+	if res := e.answer(e.answerReq("u2", WithdrawSeries)); res.Outcome != OutcomeReplayed {
+		t.Fatal(res)
+	}
 	n = len(e.stream("u2"))
 	e.put(HoldKey(loc, "u2"), &HoldRecord{Product: string(product), UserID: "u2", Entries: []HoldEntry{
 		{Scope: HoldSeries, Series: series, MeetingID: meetingID, CommandID: "h:again", Choice: NoSeries, At: e.clk.Now(), BasedOnSeq: -1}}})

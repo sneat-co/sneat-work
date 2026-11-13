@@ -2,6 +2,7 @@ package roomconsent4meetingus
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"time"
 
@@ -187,19 +188,28 @@ type heldOutcome struct {
 // it may later leave in force (the view matches the gate).
 func (w *writer) held(st *state, all bool, now time.Time) (heldOutcome, error) {
 	var out heldOutcome
+	here := string(st.occ.ID)
 	for _, e := range st.hold.Entries {
-		storable := e.storable(st.series, string(st.occ.ID))
-		if !e.relevant(st.series, string(st.occ.ID)) || !storable && !all {
+		storable := e.storable(st.series, here)
+		if !e.relevant(st.series, here) || !storable && !all {
 			out.remaining = append(out.remaining, e)
 			continue
 		}
 		choice := e.Choice
-		if !storable {
+		if e.elsewhere(here) && !e.seriesLevel() {
+			choice = WithdrawSeries // an unknown call blocks the series
+		}
+		switch {
+		case !storable:
 			out.remaining = append(out.remaining, e)
-			if !e.seriesLevel() {
-				choice = WithdrawSeries
-			}
-		} else {
+		case e.elsewhere(here):
+			// unresolved: stored here as a series withdrawal and kept for
+			// every other series (follow-up A3)
+			out.stored++
+			kept := e
+			kept.AppliedIn = append(slices.Clone(e.AppliedIn), st.series)
+			out.remaining = append(out.remaining, kept)
+		default:
 			out.stored++
 		}
 		level := choice == NoSeries || choice == WithdrawSeries

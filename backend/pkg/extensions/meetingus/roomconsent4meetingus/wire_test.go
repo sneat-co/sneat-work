@@ -113,3 +113,14 @@ func TestWireGoldens(t *testing.T) {
 	}{answerBody(yes), recorded, replayed, answerBody(stale), refused, answerBody(no), mismatch, answerBody(yesCall), recordedCall, answerBody(moved),
 		movedRefused})
 }
+
+// TestWireHeldGolden pins a view with mineHeld (follow-up A3): a choice made
+// in a meeting that cannot be resolved blocks this one.
+func TestWireHeldGolden(t *testing.T) {
+	e := asked(t, ScopeSeries)
+	e.put(HoldKey(loc, "u2"), &HoldRecord{Product: string(product), UserID: "u2", Entries: []HoldEntry{
+		{Scope: HoldUnknown, MeetingID: "gone1", CommandID: "h:gone", Choice: NoCall, At: e.clk.Now(), BasedOnSeq: -1}}})
+	golden(t, "consent-view-held-wire.json", struct {
+		Held View `json:"held"`
+	}{e.view("u2")})
+}
