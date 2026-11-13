@@ -164,9 +164,7 @@ type state struct {
 	key    consent.StreamKey
 	rw     *consentstore4meetingus.ReadWriter
 	own    consentstore4meetingus.Summary // the viewer's stream, decisive for occ
-	// summaryRead: own was read (a failed answer attempt holds with it)
-	summaryRead bool
-	rights      c.RecordingRights
+	rights c.RecordingRights
 }
 
 // occurrence is the room's call as the wire names it.
@@ -295,7 +293,7 @@ func (s *Service) readInto(ctx context.Context, tx dal.ReadTransaction, b room4m
 		if err != nil {
 			return err
 		}
-		st.own, st.summaryRead = sums[st.key.User], true
+		st.own = sums[st.key.User]
 	}
 	st.rights = s.rights(ctx, tx, b, loc, st, userID)
 	return nil

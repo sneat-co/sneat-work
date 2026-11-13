@@ -577,22 +577,28 @@ func TestR3HeldWithdrawalOrderedBySequence(t *testing.T) {
 	}
 }
 
-// An entry based on a stream state before a yes is audited, not applied;
-// one based on the yes (or on an unknown state) is applied.
+// An entry based on a stream state before a yes, made before the yes by the
+// server clock, is audited, not applied; one based on the yes, on an unknown
+// state, or one the clock says came after the yes is applied (round 4 m1:
+// both must say the yes is later).
 func TestR3LaterYesBySequence(t *testing.T) {
 	for name, tc := range map[string]struct {
 		gen, seq int
+		at       time.Duration // the entry's At, from the yes
 		audited  bool
 	}{
-		"before the yes":           {0, 0, true},
-		"the yes already read":     {0, 2, false},
-		"unknown":                  {0, -1, false},
-		"an earlier generation":    {-1, 5, true},
-		"a later generation (bad)": {1, 0, false},
+		"before the yes":              {0, 0, -time.Minute, true},
+		"the yes already read":        {0, 2, -time.Minute, false},
+		"unknown":                     {0, -1, -time.Minute, false},
+		"an earlier generation":       {-1, 5, -time.Minute, true},
+		"a later generation (bad)":    {1, 0, -time.Minute, false},
+		"the clock says after":        {0, 0, time.Minute, false},
+		"the clock says at the same":  {0, 0, 0, false},
+		"earlier generation, clock >": {-1, 5, time.Second, false},
 	} {
 		e, _ := twoMeetings(t) // u2: ask and yes_series, Seq 1 and 2
 		e.put(HoldKey(loc, "u2"), &HoldRecord{Product: string(product), UserID: "u2", Entries: []HoldEntry{{Scope: HoldSeries, Series: series,
-			MeetingID: meetingID, CommandID: "h:held", Choice: WithdrawSeries, At: e.clk.Now(), BasedOnGen: tc.gen, BasedOnSeq: tc.seq}}})
+			MeetingID: meetingID, CommandID: "h:held", Choice: WithdrawSeries, At: e.clk.Now().Add(tc.at), BasedOnGen: tc.gen, BasedOnSeq: tc.seq}}})
 		e.answer(e.reqAt(locB, "u2", NoCall))
 		ok, _, _ := e.mayRecordAt(loc)
 		var a HoldAuditRecord

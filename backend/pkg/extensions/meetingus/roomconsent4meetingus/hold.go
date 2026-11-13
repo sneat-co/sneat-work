@@ -14,6 +14,7 @@ import (
 	"github.com/sneat-co/sneat-go-core/facade"
 
 	consent "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/consent4meetingus"
+	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/consentstore4meetingus"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/const4meetingus"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/room4meetingus"
 )
@@ -47,9 +48,11 @@ import (
 // entry already in force appends nothing. An entry older than a "yes" the
 // person gave later in the same scope does not revoke that "yes": it is
 // kept as an audit record (recordingConsentHoldAudit) and changes nothing
-// (PR 81 round 2 m1). "Later" is the stream's order, never a clock: the
-// yes's (generation, Seq) is past the state the entry's attempt had read;
-// when that state is unknown the entry is applied (round 3 m1).
+// (PR 81 round 2 m1). "Later" needs both the stream's order and the server
+// clock: the yes's (generation, Seq) is past the stream head the hold read
+// when it was written, and the yes was claimed after the entry was made;
+// when they disagree, or the head is unknown, the entry is applied (round 3
+// m1, round 4 m1: fail closed).
 
 const (
 	holdsCollection     = "recordingConsentHolds"
@@ -245,12 +248,10 @@ func (e *NotPersistedError) Unwrap() []error {
 	return []error{consent.ErrBlockingNotPersisted, room4meetingus.ErrServiceUnavailable, e.Err}
 }
 
-// attempt is what the last failed answer attempt learnt: the series (when
-// the schedule was read) and the stream state (when it was read).
+// attempt is what the failed answer attempts learnt: the series (when the
+// schedule was read).
 type attempt struct {
-	series   string
-	gen, seq int
-	read     bool
+	series string
 }
 
 // StopsRecording is the recording interlock's rule for an answer's error
@@ -264,7 +265,12 @@ func StopsRecording(err error) bool { return errors.Is(err, consent.ErrBlockingN
 // hold writes a held reduction in a transaction of its own. It reads the
 // room, its current gate and the person's hold, and writes the hold only
 // when the room exists and its gate knows the person (else
-// errNotHoldable: held=false).
+// errNotHoldable: held=false). When the series is known it also reads,
+// best effort, the person's stream head in the same transaction and records
+// it as the entry's BasedOnGen/BasedOnSeq (PR 81 round 4 m1): a "yes"
+// committed before the hold is written is then never counted as later than
+// the entry, and one committed after it conflicts with this transaction or
+// passes held() first. An unreadable head records -1 (always applied).
 func (s *Service) hold(ctx context.Context, req AnswerRequest, id string, at attempt) error {
 	return facade.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		var h HoldRecord
@@ -301,9 +307,9 @@ func (s *Service) hold(ctx context.Context, req AnswerRequest, id string, at att
 			if e.seriesLevel() {
 				e.Scope = HoldSeries
 			}
-		}
-		if at.read {
-			e.BasedOnGen, e.BasedOnSeq = at.gen, at.seq
+			if sum, err := consentstore4meetingus.OnRead(tx).HeadSummary(ctx, streamKey(req.Location, at.series, req.UserID)); err == nil {
+				e.BasedOnGen, e.BasedOnSeq = sum.Gen, sum.Seq
+			}
 		}
 		h = h.with(e)
 		return tx.SetMulti(ctx, []record.Record{record.NewRecordWithData(rec.Key(), &h)})

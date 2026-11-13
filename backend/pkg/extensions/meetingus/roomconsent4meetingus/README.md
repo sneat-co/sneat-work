@@ -147,8 +147,8 @@ confirmation.
      **hold** in a transaction of its own:
      `recordingConsentHolds/{digest(product, user)}`, one per person in the
      space, keyed by the authenticated user. Each entry carries its scope,
-     the command id, the choice, when it was made and the stream state it
-     was based on (generation and head; −1 when unknown):
+     the command id, the choice, when it was made and the stream head when
+     the hold was written (generation and Seq; −1 when unknown):
      - **series** (a series "no" or withdrawal in a series the attempt
        could read): blocks `MayRecordNow` and the person's view in **every
        meeting of that series**;
@@ -176,12 +176,17 @@ confirmation.
      "yes" the person gave later in the same scope does not revoke it**
      (round 2 m1): it is written to `recordingConsentHoldAudit` (the entry,
      the generation and the Seq of the later yes) and changes nothing in
-     force. "Later" is decided by the stream's order, never by clocks
-     (instances' clocks may be skewed; round 3 m1): the yes is later only if
-     its (generation, Seq) is past the stream state the entry's failed
-     attempt had read (`BasedOnGen`, `BasedOnSeq`). When that state is
-     unknown (`BasedOnSeq` −1: the authority or the schedule failed before
-     the stream was read) the entry is always applied: fail closed, a lost
+     force. "Later" needs **both** the stream's order and the server clock
+     (round 3 m1: instances' clocks may be skewed; round 4 m1: a yes that
+     commits while the failed attempt runs is past what that attempt read):
+     the yes's (generation, Seq) is past the stream head recorded with the
+     entry (`BasedOnGen`, `BasedOnSeq`) **and** the yes was claimed after the
+     entry was made (`At`). `hold()` reads that head, best effort, in the
+     transaction that writes the hold, so a yes committed before the hold
+     is never "later" and one committed after it conflicts with the hold's
+     transaction or passes `held()` first. When the two disagree, or the
+     head is unknown (`BasedOnSeq` −1: the series was unknown or the head
+     could not be read), the entry is always applied: fail closed, a lost
      withdrawal is worse than asking again. Entries of unknown scope of other meetings stay until an answer
      in their own meeting stores them (the client retries the same body
      there): until then they block every meeting of the space (fail closed).

@@ -210,9 +210,6 @@ func (s *Service) answerInTx(ctx context.Context, tx dal.ReadwriteTransaction, b
 	if st.series != "" && !st.badKey {
 		seen.series = st.series
 	}
-	if st.summaryRead {
-		seen.gen, seen.seq, seen.read = st.own.Gen, st.own.Seq, true
-	}
 	if err != nil {
 		return decision{}, err
 	}

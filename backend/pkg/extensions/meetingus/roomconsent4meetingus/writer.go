@@ -126,16 +126,17 @@ func (w *writer) inForce(seriesLevel bool, occ consent.OccurrenceID) bool {
 
 // laterYes is the "yes" in force at the entry's level that the person gave
 // after the held entry was made (it must not be revoked by it; m1). "After"
-// is decided by the stream's order, never by clocks (PR 81 round 3 m1:
-// instances' clocks may be skewed): the yes is later only if its position
-// (generation, Seq) is past the stream state the entry's failed attempt had
-// read (BasedOnGen, BasedOnSeq). When that state is unknown (BasedOnSeq -1:
-// the attempt failed before it read the stream) no yes counts as later and
-// the reduction is applied: fail closed (a lost withdrawal is worse than
-// asking again).
+// needs BOTH the stream's order and the server clock (PR 81 round 3 m1:
+// instances' clocks may be skewed; round 4 m1: a yes that committed during
+// the failed attempt is past what that attempt read): the yes's position
+// (generation, Seq) is past the stream head the hold recorded (BasedOnGen,
+// BasedOnSeq, read when the hold was written) AND it was claimed after the
+// entry was made (At). When they disagree, or the head is unknown
+// (BasedOnSeq -1), no yes counts as later and the reduction is applied: fail
+// closed (a lost withdrawal is worse than asking again).
 func (w *writer) laterYes(seriesLevel bool, occ consent.OccurrenceID, e HoldEntry) *consent.Event {
 	d := w.decisive(seriesLevel, occ)
-	if d == nil || d.Type != consent.EventAnswered || d.Answer != consent.AnswerYes || e.BasedOnSeq < 0 {
+	if d == nil || d.Type != consent.EventAnswered || d.Answer != consent.AnswerYes || e.BasedOnSeq < 0 || !d.ClaimedAt.After(e.At) {
 		return nil
 	}
 	if g := w.gen(); g > e.BasedOnGen || g == e.BasedOnGen && d.Seq > e.BasedOnSeq {
