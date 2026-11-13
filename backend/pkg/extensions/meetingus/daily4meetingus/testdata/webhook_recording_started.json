@@ -1,0 +1,17 @@
+{
+  "provisional": true,
+  "name": "recording.started webhook (Daily docs as remembered, not captured: payload fields UNVERIFIED)",
+  "headers": {"X-Webhook-Timestamp": "<unix ms>", "X-Webhook-Signature": "<base64 HMAC-SHA256>"},
+  "kind": "recording_started",
+  "body": {
+    "version": "1.0.0",
+    "type": "recording.started",
+    "id": "rec-sta-c3df927c-f738-4471-a2b7-066fa7e95a6b-1700000100",
+    "event_ts": 1800000100.0,
+    "payload": {
+      "room": "grpt-abcdefghijklmnopqrstuvwxyz0123456789ABCD",
+      "recording_id": "c3df927c-f738-4471-a2b7-066fa7e95a6b",
+      "start_ts": 1800000100
+    }
+  }
+}

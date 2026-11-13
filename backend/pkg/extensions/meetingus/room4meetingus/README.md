@@ -15,6 +15,7 @@ by `meetingus.ModuleWithRoom(...)`; `meetingus.Module()` is unchanged.
 | `.../rooms/{id}/epochs/{e}` | `GateRecord`: the serialisation point of an epoch (meeting key, room name, provider state, participants, open admissions, credential ledger, connections) |
 | `.../epochs/{e}/admissions/{attemptID}` | `AdmissionRecord` |
 | `.../epochs/{e}/credentialLog/{attemptID}` | `CredentialEntry`: a retired credential moved out of the gate (audit tail) |
+| `.../epochs/{e}/connections/{alias}` | `ConnectionsRecord`: the alias's provider connection history, one `SessionFact` per provider session (written by `ApplyConnection`, see `feed4meetingus`) |
 | `ext/meetingus/entryAttempts/{userID~requestID}` | `AttemptRecord`: the intent, written first, with the room it names (product, space, meeting) as data |
 | `ext/meetingus/roomLocators/{digest(account,mode,room)}` | `LocatorRecord`: provider room name back to room and epoch |
 
@@ -39,7 +40,7 @@ harness checks both rules on every transaction.
 
 Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
 (reserved), `expired`, `revoked`, `refused`, `failed_service`. Attempt states:
-`received`, `admitted`, `refused_policy`, `refused_service`.
+`received`, `admitted`, `refused_policy`, `refused_service`, `refused_retry`.
 
 ## Decisions (fail-closed where the documents are silent or conflict)
 
@@ -125,20 +126,21 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
     -> `provider_unavailable`. tx3 also re-checks a lowered `maxDevices`: with
     more live credentials than min(`maxDevices` at tx1, tx2, tx3) the token is
     not revealed (`too_many_devices`) and stays counted.
-13. **Device slots.** Limit = min(`maxDevices` at tx1, at tx2). A slot is busy
-    while its credential is unretired or a connection for it is recorded
-    open. Retirement (plan R4.1 ruling 1) needs BOTH a fresh presence readback
-    taken at or after `expiry + F` (expiry = the later of planned and
-    provider-issued; F default 15 s) without the slot's provider user id AND
-    no recorded open connection; "used and left" while unexpired is not
-    enough; a failed readback retires nothing. **No provider call for a
-    request refusable from stored state (review M2):** with no free slot, tx1
-    refuses `too_many_devices` without an admission unless a credential is due
-    AND the readback limiter is ready; only then is retirement tried inline.
-    Retirement readbacks (inline and `RetireCredentials`) are single-flight
-    and at most one per `ReadbackInterval` (default 5 s, 1..60 s) per room and,
-    inline, per person; a throttled call does nothing. The limiter is per
-    process.
+13. **Device slots** (superseded in part by rulings R2-M1/R2-M2, see
+    "Device slots on presence readbacks" below). Limit = min(`maxDevices` at
+    tx1, at tx2). A slot is busy while its credential is active (unretired,
+    not superseded) or a connection for it is recorded open.
+    Retirement needs expiry + F (expiry = the later of planned and
+    provider-issued; F default 15 s), no recorded open connection, a
+    readback that does not show the slot, AND confirmation (a leave, or a
+    second readback `ConfirmInterval` later); "used and left" while unexpired
+    is not enough; a failed readback retires nothing. **Provider calls stay
+    bounded (review M2):** with no free slot, a request is decided in tx1,
+    without an admission or a provider call, on the room's cached snapshot
+    when one is younger than `ReadbackInterval` (default 5 s, 1..60 s);
+    otherwise one readback per interval per room is taken (single-flight,
+    shared by every member and `RetireCredentials`). The limiter and cache are
+    per process.
 14. **Token (review M3).** `NotBefore` = now (whole seconds); `Expires` =
     min(`NotBefore + lifetime` (default 60 s), the earliest decision
     `validUntil`, the gate close = `EndsAt + extension`), whole seconds. Fewer
@@ -191,9 +193,17 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
     (`WithRateLimiter`) in two scopes. `AllowUser` is consulted for every
     request BEFORE anything is read or written (429). `AllowRoom` is
     consulted only for a requester the authority has ALLOWED, right before
-    provider-facing work: in tx1 before allocation (spent -> `room_busy`,
-    nothing allocated) and in State before the presence readback (spent ->
-    readback skipped, presence unknown, label Join). It protects the
+    provider-facing work: in tx1 before allocation and in State before the
+    presence readback (spent -> readback skipped, presence unknown, label
+    Join). **Once per request (entry-core review carry-over a):** an entry
+    charges the room budget at most once, on the first tx1 attempt that
+    reaches it; every transaction retry reuses that decision. **Spent is
+    `rate_limited` (carry-over b; ruling 2026-11-13, pending founder
+    confirmation):** a new reason of the new class `retry`, attempt state
+    `refused_retry`, stored with `reviewExcluded: true`, so it never counts
+    toward session review (only genuine service failures do); nothing is
+    allocated and the result carries `RetryAfter`. It is distinct from
+    `room_busy` (gate at its entry cap), which stays a service refusal. It protects the
     provider, not the door: a non-member never reaches it, so no number of
     signed-in non-members can use up what the members share. Status has no
     room scope. Defaults (in-memory token buckets): per user enter 10/min,
@@ -221,14 +231,144 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
     alias differs per epoch. This deviates from plan b-1 (alias per room) and
     needs confirmation.
 
+## Connection facts
+
+`ApplyConnection` (used by `feed4meetingus`) records one verified provider
+join or leave. It reads the locator, the gate, the alias's connections
+document, the credential log when no gate credential explains the join, and
+(for an attributed join) the credential's admission; it returns the documents
+to write. A session keeps the minimum and maximum of every report, so the
+merge is order-independent. A minted admission becomes `joined` (with the
+earliest join instant) on its first attributed join; a join no credential
+explains is flagged `join_unattributed` and never counts as attendance.
+
+The gate's `Connections` markers are derived wholesale from the connections
+document after every event and every readback (never incrementally): at most
+one per slot, for the earliest session not ended (by a leave or a CONFIRMED
+absence), or an `Unresolved` marker for a slot where a session past the 256
+cap joined after the confirmed absence. `RetireCredentials` does not retire a
+slot with a marker. Gap codes
+carry a class (`GapClassOf`: self-healing, settleable, manual). The feed-level
+decisions are in `../feed4meetingus/README.md`.
+
+### Device slots on presence readbacks (rulings M1, R2-M1, R2-M2, R2-m1, R3-m1, R3-m2; 2026-11-13, pending founder confirmation)
+
+**Two effects, split (R2-M1).** One presence response never retires a
+credential and never removes a device from the recording safety set.
+
+- **(a) Slot allocation** for the same person may proceed on ONE fresh
+  readback that does not show the slot, once every blocker of the slot is
+  decidable: each unretired credential past its expiry + token skew + F (no
+  join it explains can be younger than F) and each marker's join at least F
+  old. The old credentials are marked `supersededAt` (they stop holding the
+  slot and stop counting toward the device limit) but stay unretired, so
+  they remain in the safety set; the markers stay too. The connections
+  document records the `Supersession` (slot, readback instant, the instant
+  through which its sessions belong to the superseded devices).
+- **(b) Retirement** (removal from the safety set) needs confirmation AND
+  expiry + F as before: a leave event for every session the credential
+  explains (`retiredBy: leave`), OR two readbacks at least `ConfirmInterval`
+  (default 20 s, `WithConfirmInterval`, 5 s..5 min and at least the readback
+  interval) apart that both leave the slot out (`retiredBy: readback`; the
+  document's `Absent` instant is the earlier readback less F, and the slot's
+  markers and open sessions go only then, as `lost_leave`). The readbacks of
+  an unbroken omission run are kept per slot (`Omitted`, bounded); a readback
+  that shows the slot ends the run.
+  The slot id is shared by the old and the new device, so a superseded
+  credential is not retired while the newer device on its slot is shown
+  (fail-closed: it stays in the safety set until that slot is left out).
+- **`superseded_live`.** A superseded device that reappears (a readback shows
+  a session that joined before the supersession, or a session of it leaves
+  after the supersession, or its join first reaches us after it) means the
+  person had more live devices than allowed. It is derived from the document
+  (so order-independent), reported as a manual gap, and the gate's
+  `LiveSuperseded` makes `GateRecord.RecordingUnsafe()` true, for the
+  recording interlock (F25) to treat the room as unsafe to record. A device
+  the room knew of at the supersession and never hears of again is the
+  lost-leave case, not this.
+- **`retired_live` (ruling R3-m1).** A confirmed absence gets the same
+  contradiction rule: a session that joined at or before the slot's
+  `Absent` instant and is shown by a later readback (`RetiredShown`), or
+  leaves after the absence's first readback (`Confirmed`) + skew, or is open
+  and first reaches us after it, is `retired_live`: manual, and
+  `RecordingUnsafe()` like `superseded_live`. Two omissions retire the
+  device and free its slot, so a device they wrongly declared gone is the
+  same "more live devices than allowed" case.
+- **Supersessions are pruned (ruling R3-m2).** A supersession whose
+  superseded credentials have all retired (the confirmed standard) is
+  dropped from the document before the `MaxSupersessionsPerAlias` cap is
+  applied; widening the last entry is a last resort for 64 supersessions
+  with unretired credentials. 70 crash/rejoin cycles with every leave lost
+  (honest presence) stay safe to record, with a handful of entries.
+- **Unsafe only while unresolved (ruling R3-m2, pending founder
+  confirmation).** `RecordingUnsafe()` holds a person only until a later
+  confirmation shows only allowed devices: two readbacks at least
+  `ConfirmInterval` apart, both after the contradicting fact (the readback
+  that showed the device, its leave, or its join's receipt), that show no
+  device the room took for gone (`CleanRun`, `Cleared`). A leave alone does
+  not clear it: it proves that one device gone, not the others the same
+  readbacks missed. The gap stays in the facts for good: a code whose source
+  is dropped or superseded (a pruned supersession, a newer confirmed
+  absence) is stored in `Anomalies`. While a person is unresolved,
+  `RetireCredentials` keeps reading back (`retirable`) and the person stays
+  in the readback set (`unsettled`). The alternative ruling, unsafe for the
+  rest of the session, is one line (never removing an alias from
+  `LiveSuperseded`).
+
+**Refusals (R2-M2).** When every slot looks busy, Enter decides at once on a
+presence snapshot of the room (no "wait until blockers are F old" rule):
+
+- the snapshot SHOWS every slot connected: `too_many_devices` (policy);
+- a slot is left out and decidable: admitted on it, as (a);
+- otherwise the room is still finding out: `checking_devices` (class retry,
+  attempt `refused_retry`, `reviewExcluded`, HTTP 200 with `retryAfter` and a
+  `Retry-After` header like `rate_limited`), with the seconds until the next
+  readback is allowed and the earliest slot becomes decidable. A readback in
+  flight, or one that failed less than the interval ago, is also
+  `checking_devices`;
+- the readback itself failed: `presence_unavailable` (service, counts toward
+  review).
+
+**One snapshot per room (R2-m1).** The provider call is single-flight and at
+most one per `ReadbackInterval` per room, and its whole result is cached for
+that interval: every member (and `RetireCredentials`) is evaluated against
+it, so another member's readback never causes a refusal. The cache is per
+process.
+
+**Bounded, not "never".** A member is not locked out by the room's own
+uncertainty for longer than: the later of (i) the expiry + skew + F of the
+credential of the slot that frees first (60 + 5 + 15 = 80 s after its mint
+with defaults; 140 s at the 120 s token cap) plus one readback interval, and
+(ii) the moment the provider stops showing a crashed device (a *provider
+ghost*). With the leave delivered, expiry + F suffices (75 s). While the
+provider shows the device the refusal is the policy `too_many_devices`, and
+nothing the room measures bounds how long a crashed device stays listed:
+**presence removal latency after a crash or tab close is added to the F02
+capture list.** The member's app should retry automatically with the
+`retryAfter` countdown.
+
 ## Later work (not in this package yet)
 
-Connections feed and provider inbox (the `Connections` list stays empty),
-recording holds (`held`), revocation and ejection, lifecycle close, extension
+Recording holds (`held`), revocation and ejection, lifecycle close, extension
 reconnection and epoch rollover, reconciliation of abandoned admissions and
 of crash-abandoned `received` intents, binding `IntentRecovery` to a delayed
 task, and participant briefs on the canonical Meeting (it gets contact ids
 only: the room core has no Contactus contract).
+
+Faster rejoin after a crash (r3 recommendation; both are **product
+decisions**, not built):
+
+- **Post-expiry eject of the member's own stale slot**, behind a "You're
+  connected on another device; continue here?" prompt: eject the sessions a
+  snapshot shows on the member's own slot once every credential of that slot
+  is past expiry + skew (such a token can no longer admit a rejoin, so an
+  ejected ghost cannot come back); a later readback that no longer shows it
+  frees the slot. This turns the provider-ghost wait into about the expiry
+  floor. Never before expiry: `Eject` does not prevent a rejoin with a
+  still-valid token, and `Ban` would block the shared `alias-slot` user id.
+  F02 must verify that an ejected client with an expired token cannot rejoin.
+- **A 40 s token lifetime option** (tx3 needs at least 30 s left), saving
+  about 20 s of the rejoin floor.
 
 ## Tests
 
@@ -239,4 +379,14 @@ stored document); a `ctxDB` variant fails transactions on a cancelled context
 as Firestore does. The provider is `internal/dailyfake` behind the real
 `daily4meetingus` client. No Firestore emulator is used. The race detector
 is unavailable on the build VM (no cgo); concurrency tests run with
-`-count=30` instead. `review_test.go` holds the PR 77 review regressions.
+`-count=30` instead. `review_test.go` holds the PR 77 review regressions;
+`reconcile_test.go` and `connections_test.go` hold the PR 78 ones (lost-leave
+and unresolved-marker lockout, order-independent markers and conflicts,
+attribution through the credential log, and the deterministic `settled`
+admission-read fault of ruling m5); `review3_test.go` the r3 ones
+(`retired_live`, pruning, resolution by two clean readbacks, `RetryKey`, and
+the deterministic `joinEpoch` read fault of R3-m3).
+
+100% coverage is checked per line, not by the rounded total: run the
+coverage of the touched packages 20 times and grep each profile for a block
+with count 0 (`awk '$NF==0'`); none may appear in any run (R3-m3).

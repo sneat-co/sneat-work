@@ -197,8 +197,12 @@ func TestCustomLifetimes(t *testing.T) {
 		t.Fatal(r.CredentialExpiresAt)
 	}
 	e.mustAdmit("u1", 2)
-	e.clk.Add(125 * time.Second)
-	e.mustAdmit("u1", 3) // retired after L+F with F = 5 s
+	e.clk.Add(129 * time.Second)
+	if r := e.enter("u1", 3); r.Reason != c.ReasonCheckingDevices || r.RetryAfter != DefaultReadbackInterval {
+		t.Fatalf("%+v", r) // decidable at L + skew + F = 130 s (F = 5 s); the next readback in 5 s
+	}
+	e.clk.Add(time.Second + DefaultReadbackInterval)
+	e.mustAdmit("u1", 4)
 }
 
 func TestSleepTimer(t *testing.T) {

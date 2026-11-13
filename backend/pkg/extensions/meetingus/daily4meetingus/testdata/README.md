@@ -102,3 +102,35 @@ Hard-wired choices to confirm (not questions of shape)
     reads the ISSUED expiry from that claim (the room's credential ledger keys
     retirement on it) and treats a token without a decodable `exp` as an
     unknown outcome: it is never revealed and stays counted.
+
+Webhooks (seeded from the legacy `daily4commitius/webhook.go`, not captured;
+fixtures `webhook_*.json`, implementation `../webhook.go`)
+25. Signing: is `X-Webhook-Signature` the standard base64 of HMAC-SHA256 keyed
+    with the base64-DECODED webhook secret, over `X-Webhook-Timestamp` + "." +
+    the compact JSON body? Is the timestamp Unix milliseconds? Is the compact
+    form exactly Go's `json.Compact` of the bytes sent (key order and number
+    formatting preserved)?
+26. Verification: is the envelope sent when a webhook is created exactly
+    `{"test":"test"}`, and is it signed like every other delivery?
+27. Envelope: is every event `{"version":"1.0.0","type","id","event_ts",
+    "payload"}` with `event_ts` in Unix seconds (with a fraction)? Is `id`
+    stable across retries of one event (the inbox deduplicates on it)?
+28. `participant.joined`/`participant.left`: is the room in `payload.room`,
+    the token's `user_id` echoed unchanged, `session_id` the presence session
+    id, `joined_at` Unix seconds, and `duration` (left only) seconds since
+    `joined_at`? Is `joined_at` present on every left event? The parser treats
+    a missing `joined_at` as malformed and a missing `duration` as an unknown
+    leave instant.
+29. Does an ejection, a displacement by a duplicate `user_id`, and a room
+    expiry each produce a `participant.left`? (The fake emits one for each.)
+30. Recording: which event types end a recording? The parser maps
+    `recording.ready-to-download` to "stopped" and reads
+    `payload.recording_id`; is `recording.stopped` a separate type?
+31. Meetings: `meeting.started`/`meeting.ended` carry `payload.meeting_id`
+    and `payload.room`?
+32. Retries: how often and for how long does Daily retry a delivery after a
+    non-2xx, and does it disable a webhook that keeps failing (the endpoint
+    answers 200 to everything verified it will never accept)?
+33. Accounts: is one webhook (one secret) configured per Daily domain, and
+    can two secrets be active during a rotation? The verifier accepts several
+    secrets per account.

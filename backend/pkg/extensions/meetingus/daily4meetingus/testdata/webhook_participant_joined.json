@@ -1,0 +1,21 @@
+{
+  "provisional": true,
+  "name": "participant.joined webhook (seeded from daily4commitius webhook.go, not captured)",
+  "headers": {"X-Webhook-Timestamp": "<unix ms>", "X-Webhook-Signature": "<base64 HMAC-SHA256(base64-decoded secret, ts + '.' + compact body)>"},
+  "kind": "participant_joined",
+  "body": {
+    "version": "1.0.0",
+    "type": "participant.joined",
+    "id": "ptcpt-join-6497c79b-f326-4942-aef8-c36a29140ad1-1700000000",
+    "event_ts": 1800000001.123,
+    "payload": {
+      "room": "grpt-abcdefghijklmnopqrstuvwxyz0123456789ABCD",
+      "user_id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA-1",
+      "user_name": "never read",
+      "session_id": "6497c79b-f326-4942-aef8-c36a29140ad1",
+      "joined_at": 1800000001.0,
+      "owner": false,
+      "permissions": {"hasPresence": true}
+    }
+  }
+}

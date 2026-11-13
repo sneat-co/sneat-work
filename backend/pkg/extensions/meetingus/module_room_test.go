@@ -70,3 +70,43 @@ func TestModuleWithRoom(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+type stubVerifier struct{}
+
+func (stubVerifier) Verify([]byte, http.Header, time.Time) (string, error) {
+	return "", p.ErrUnauthenticated
+}
+
+type stubParser struct{}
+
+func (stubParser) ParseEvent([]byte) p.Event { return p.Event{} }
+
+func roomOpts(extra ...room4meetingus.Option) []room4meetingus.Option {
+	return append([]room4meetingus.Option{
+		room4meetingus.WithClock(func() time.Time { return time.Unix(0, 0) }),
+		room4meetingus.WithTransport("acct1", p.ModeTest, noTransport{}),
+		room4meetingus.WithAliasKey(p.NewSecret("0123456789abcdef0123456789abcdef")),
+		room4meetingus.WithIntentRecovery(recovery{}),
+		room4meetingus.WithProduct(room4meetingus.ProductBinding{Product: "commitius", Authority: roomtest.NewAuthority(c.EntryDecision{}),
+			Schedule: roomtest.NewSchedule(c.Schedule{}), Meetings: factory{}}),
+	}, extra...)
+}
+
+func TestModuleWithRoomAndProviderFeed(t *testing.T) {
+	m, err := ModuleWithRoom(roomOpts(room4meetingus.WithProviderFeed(room4meetingus.ProviderFeed{Verifier: stubVerifier{}, Parser: stubParser{}}))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extension.AssertExtension(t, m, extension.Expected{ExtID: const4meetingus.ExtensionID, HandlersCount: 5, DelayersCount: 0})
+	found := false
+	for _, s := range paths(m) {
+		found = found || s == "POST "+api4meetingus.RoomProviderEventsPath
+	}
+	if !found {
+		t.Fatal(paths(m))
+	}
+	// an incomplete feed is a configuration error, not a silently missing endpoint
+	if _, err := ModuleWithRoom(roomOpts(room4meetingus.WithProviderFeed(room4meetingus.ProviderFeed{Parser: stubParser{}}))...); err == nil {
+		t.Fatal("feed without a verifier accepted")
+	}
+}

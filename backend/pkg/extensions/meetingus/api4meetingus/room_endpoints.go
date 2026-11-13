@@ -116,6 +116,9 @@ type RoomEnterResponse struct {
 	OpensAt        *time.Time   `json:"opensAt,omitempty"`
 	StartsAt       *time.Time   `json:"startsAt,omitempty"`
 	ClosesAt       *time.Time   `json:"closesAt,omitempty"`
+	// RetryAfter is set (whole seconds, at least 1) for a retry-class refusal
+	// (rate_limited); the same value is sent as the Retry-After header.
+	RetryAfter *int64 `json:"retryAfter,omitempty"`
 }
 
 // MarshalJSON reveals the token into the response body and nowhere else.
@@ -168,6 +171,14 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 // maxRoomBody bounds a room request body (every field is short).
 const maxRoomBody = 4 << 10
 
+// retryAfter sets the Retry-After header to d in whole seconds (rounded up,
+// at least 1) and returns that value.
+func retryAfter(w http.ResponseWriter, d time.Duration) int64 {
+	secs := max(int64(math.Ceil(d.Seconds())), 1)
+	w.Header().Set("Retry-After", strconv.FormatInt(secs, 10))
+	return secs
+}
+
 // writeError writes a fixed, secret-free error body.
 func writeError(w http.ResponseWriter, err error) {
 	var rl *room4meetingus.RateLimitedError
@@ -175,8 +186,7 @@ func writeError(w http.ResponseWriter, err error) {
 	case errors.Is(err, room4meetingus.ErrInvalidRequest):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 	case errors.As(err, &rl):
-		secs := int64(math.Ceil(rl.RetryAfter.Seconds()))
-		w.Header().Set("Retry-After", strconv.FormatInt(max(secs, 1), 10))
+		retryAfter(w, rl.RetryAfter)
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate_limited"})
 	default:
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "service_unavailable"})
@@ -187,7 +197,7 @@ func writeError(w http.ResponseWriter, err error) {
 func roomEndpoint[R any, PR interface {
 	*R
 	Validate() error
-}](do func(ctx context.Context, userID string, req R) (any, error)) http.HandlerFunc {
+}](do func(ctx context.Context, w http.ResponseWriter, userID string, req R) (any, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		noStore(w)
 		ctx, err := apicore.VerifyRequestAndCreateUserContext(w, r, verify.DefaultJsonWithAuthRequired)
@@ -205,7 +215,7 @@ func roomEndpoint[R any, PR interface {
 			writeError(w, room4meetingus.ErrInvalidRequest)
 			return
 		}
-		res, err := do(ctx, ctx.User().GetUserID(), req)
+		res, err := do(ctx, w, ctx.User().GetUserID(), req)
 		if err != nil {
 			writeError(w, err)
 			return
@@ -215,7 +225,7 @@ func roomEndpoint[R any, PR interface {
 }
 
 func roomEnter(svc RoomService) http.HandlerFunc {
-	return roomEndpoint(func(ctx context.Context, userID string, req RoomEnterRequest) (any, error) {
+	return roomEndpoint(func(ctx context.Context, w http.ResponseWriter, userID string, req RoomEnterRequest) (any, error) {
 		res, err := svc.Enter(ctx, room4meetingus.EnterRequest{UserID: userID, Location: req.location(), RequestID: req.RequestID, Role: c.Role(req.Role)})
 		if err != nil {
 			return nil, err
@@ -226,12 +236,16 @@ func roomEnter(svc RoomService) http.HandlerFunc {
 			out.Token, out.RoomURL, out.TokenExpiresAt = res.Credential, res.RoomURL, instant(res.CredentialExpiresAt)
 			out.StartsAt, out.ClosesAt = instant(res.StartsAt), instant(res.ClosesAt)
 		}
+		if res.Outcome == room4meetingus.OutcomeRefused && res.Class == c.ClassRetry {
+			secs := retryAfter(w, res.RetryAfter)
+			out.RetryAfter = &secs
+		}
 		return out, nil
 	})
 }
 
 func roomEnterStatus(svc RoomService) http.HandlerFunc {
-	return roomEndpoint(func(ctx context.Context, userID string, req RoomEnterStatusRequest) (any, error) {
+	return roomEndpoint(func(ctx context.Context, _ http.ResponseWriter, userID string, req RoomEnterStatusRequest) (any, error) {
 		res, err := svc.Status(ctx, room4meetingus.StatusRequest{UserID: userID, Location: req.location(), RequestID: req.RequestID})
 		if err != nil {
 			return nil, err
@@ -242,7 +256,7 @@ func roomEnterStatus(svc RoomService) http.HandlerFunc {
 }
 
 func roomState(svc RoomService) http.HandlerFunc {
-	return roomEndpoint(func(ctx context.Context, userID string, req RoomRequest) (any, error) {
+	return roomEndpoint(func(ctx context.Context, _ http.ResponseWriter, userID string, req RoomRequest) (any, error) {
 		res, err := svc.State(ctx, room4meetingus.StateRequest{UserID: userID, Location: req.location()})
 		if err != nil {
 			return nil, err

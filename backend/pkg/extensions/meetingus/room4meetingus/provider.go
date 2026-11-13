@@ -3,7 +3,6 @@ package room4meetingus
 import (
 	"context"
 	"errors"
-	"strconv"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
@@ -145,26 +144,27 @@ func (e *entry) ensure(ctx context.Context, epoch int, gate GateRecord) (GateRec
 // claimID identifies the claimant: the admission (one owner per admission).
 func (e *entry) claimID() string { return digest("claim", e.id)[:24] }
 
-// RetireCredentials retires every credential of the epoch that plan R4.1
-// ruling 1 allows: BOTH (a) a fresh provider presence readback, taken after
-// the credential's expiry (the later of planned and issued) plus the
-// freshness bound F, shows no connection with its slot id, AND (b) no open
-// connection for that slot is recorded on the gate. "Used and the person
-// left" is not enough while the token is unexpired. A failed readback retires
-// nothing. The readback is never served from the State cache, and it is
-// single-flight and at most one per ReadbackInterval per room: a throttled
-// call returns 0 with no provider call. It returns the number retired; the
+// RetireCredentials retires every credential of the epoch whose retirement
+// is CONFIRMED (plan R4.1 ruling 1 as tightened by ruling R2-M1): past its
+// expiry (the later of planned and issued) plus the freshness bound F, not
+// shown by a presence readback, no open connection recorded for its slot,
+// AND either a leave event for every session it explains or two readbacks at
+// least ConfirmInterval apart that both left the slot out. One readback
+// alone never retires. It applies the room's presence snapshot (cached for
+// ReadbackInterval, single-flight per room) to every participant with an
+// unretired credential or a marker, recording the omissions that a later
+// readback confirms. A throttled call returns 0 with no provider call; a
+// failed readback retires nothing. It returns the number retired; the
 // retired entries move from the gate to credentialLog documents.
 func (s *Service) RetireCredentials(ctx context.Context, loc Location, epoch int) (int, error) {
 	if !loc.valid() || epoch < 1 {
 		return 0, ErrInvalidRequest
 	}
-	return s.retire(ctx, loc, epoch, "")
+	return s.retire(ctx, loc, epoch)
 }
 
-// retire is RetireCredentials, also rate limited per person when userID is set.
-func (s *Service) retire(ctx context.Context, loc Location, epoch int, userID string) (int, error) {
-	at := s.now() // the readback below is taken after this instant
+// retire is RetireCredentials after input validation.
+func (s *Service) retire(ctx context.Context, loc Location, epoch int) (int, error) {
 	var gate GateRecord
 	if err := s.ro(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
 		g, _, err := readGate(ctx, tx, loc, epoch)
@@ -175,47 +175,15 @@ func (s *Service) retire(ctx context.Context, loc Location, epoch int, userID st
 	}); err != nil {
 		return 0, err
 	}
-	if !gate.retirable(userID, at, s.cf.freshness) {
+	if !gate.retirable(s.now(), s.cf.freshness) {
 		return 0, nil
 	}
-	keys := []string{roomReadbackKey(loc, epoch)}
-	if userID != "" {
-		keys = append(keys, personReadbackKey(loc, epoch, userID))
-	}
-	release, ok := s.readbacks.acquire(at, s.cf.readback, keys...)
-	if !ok {
+	sn, err := s.snapshot(ctx, loc, epoch, gate.RoomName)
+	switch {
+	case errors.Is(err, errReadbackThrottled):
 		return 0, nil
-	}
-	defer release()
-	present, err := s.cf.transport.Presence(ctx, gate.RoomName)
-	if err != nil {
+	case err != nil:
 		return 0, err
 	}
-	connected := map[string]bool{}
-	for _, pp := range present {
-		connected[pp.UserID] = true
-	}
-	n := 0
-	err = s.rw(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		n = 0
-		g, rec, err := readGate(ctx, tx, loc, epoch)
-		if err != nil {
-			return err
-		}
-		for i := range g.Credentials {
-			cr := &g.Credentials[i]
-			if cr.RetiredAt == nil && !cr.expiry().Add(s.cf.freshness).After(at) &&
-				!connected[cr.Alias+"-"+strconv.Itoa(cr.Slot)] && !g.connectionOpen(cr.Alias, cr.Slot) {
-				t := at
-				cr.RetiredAt, cr.RetiredBy = &t, retiredReadback
-				n++
-			}
-		}
-		if n == 0 {
-			return nil
-		}
-		w := &gateWrite{gate: g, rec: rec}
-		return tx.SetMulti(ctx, w.records(loc, s.now()))
-	})
-	return n, err
+	return s.applyReadback(ctx, loc, epoch, sn, "")
 }

@@ -53,6 +53,9 @@ type EnterResult struct {
 	OpensAt             time.Time
 	StartsAt            time.Time
 	ClosesAt            time.Time
+	// RetryAfter is how long to wait before a new request, for a retry-class
+	// refusal (rate_limited) answered by this call; zero otherwise.
+	RetryAfter time.Duration
 }
 
 func refused(r c.Reason, opensAt time.Time) EnterResult {
@@ -81,6 +84,28 @@ type entry struct {
 	// owner: this execution created the admission in tx1. Only the owner
 	// advances or settles it; any other execution of the same request reports.
 	owner bool
+	// budget is the per-room budget decision of this request: charged at most
+	// ONCE per request, on the first tx1 attempt that reaches it, and reused by
+	// every retry of tx1 (a transaction retry never spends a second unit).
+	budget *budgetDecision
+	// snap is the room presence snapshot this entry's slot decision uses
+	// (taken or reused after tx1 when every slot looked busy).
+	snap *presenceSnapshot
+}
+
+type budgetDecision struct {
+	ok   bool
+	wait time.Duration
+}
+
+// roomBudget charges the room's enter budget once per request and returns
+// the remembered decision on every later call (tx1 retries).
+func (e *entry) roomBudget(ctx context.Context) budgetDecision {
+	if e.budget == nil {
+		ok, wait := e.s.cf.limiter.AllowRoom(ctx, OpEnter, e.loc)
+		e.budget = &budgetDecision{ok: ok, wait: wait}
+	}
+	return *e.budget
 }
 
 // step is what one transaction decided. done means Enter returns res now.
@@ -90,7 +115,7 @@ type step struct {
 	epoch      int
 	adm        AdmissionRecord
 	gate       GateRecord
-	needRetire bool // every slot is busy, but a readback may free one
+	checkSlots bool // every slot looks busy: decide them against a presence snapshot (ruling R2-M2)
 }
 
 // valid checks every client-supplied field before anything is stored.
@@ -210,6 +235,7 @@ func putAttempt(ctx context.Context, tx dal.ReadwriteTransaction, att *AttemptRe
 		return errStorage // unreachable: settled() stops every execution first
 	}
 	att.State, att.Reason, att.Class, att.UpdatedAt = st, r, r.Class(), now
+	att.ReviewExcluded = att.ReviewExcluded || r.Class() == c.ClassRetry // retry-class refusals never count toward review
 	return tx.Set(ctx, rec)
 }
 
@@ -280,10 +306,24 @@ func (e *entry) run(ctx context.Context) EnterResult {
 		return e.abandon(ctx, s1.epoch, serviceReason(err), false)
 	}
 	call(e.s.hooks.afterProvider)
-	if s1.needRetire {
-		// best effort and rate limited: a skipped or failed readback leaves
-		// every slot busy, and tx2 then refuses (fail closed)
-		_, _ = e.s.retire(ctx, e.loc, s1.epoch, e.req.UserID)
+	if s1.checkSlots {
+		// Every slot looks busy: decide them on a presence snapshot of the room
+		// at once (ruling R2-M2). Still finding out is the retryable
+		// checking_devices; a failed readback is the SERVICE refusal
+		// presence_unavailable; too_many_devices only when the snapshot shows
+		// every slot connected (tx2).
+		sn, err := e.s.snapshot(ctx, e.loc, s1.epoch, s1.gate.RoomName)
+		switch {
+		case errors.Is(err, errReadbackThrottled):
+			return e.abandonRetry(ctx, s1.epoch, e.s.readbacks.wait(roomReadbackKey(e.loc, s1.epoch), e.s.now(), e.s.cf.readback))
+		case err != nil:
+			logus.Warningf(ctx, "meetingus room: presence readback for entry failed: session=%s attempt=%s", e.loc.MeetingID, e.id)
+			return e.abandon(ctx, s1.epoch, c.ReasonPresenceUnavailable, false)
+		}
+		if _, err := e.s.applyReadback(ctx, e.loc, s1.epoch, sn, e.req.UserID); err != nil {
+			return e.abandon(ctx, s1.epoch, serviceReason(err), false)
+		}
+		e.snap = &sn
 	}
 	s2, err := e.tx2(ctx, s1.epoch)
 	if err != nil {
@@ -335,17 +375,23 @@ func (e *entry) tx1(ctx context.Context) (st step, err error) {
 		if err != nil {
 			return err
 		}
-		if v.reason == "" && !e.s.roomAllows(ctx, OpEnter, e.loc) {
-			v.reason = c.ReasonRoomBusy // the room's provider budget, spent by allowed requesters only
+		var wait time.Duration
+		if v.reason == "" {
+			// the room's provider budget, spent by allowed requesters only and
+			// charged once per request (not once per transaction attempt)
+			if b := e.roomBudget(ctx); !b.ok {
+				v.reason, wait = c.ReasonRateLimited, b.wait
+			}
 		}
 		if v.reason != "" {
 			st.done, st.res = true, refused(v.reason, time.Time{})
+			st.res.RetryAfter = wait
 			att.OpensAt = nil
 			if v.reason == c.ReasonOpensLater && !v.sched.OpensAt.IsZero() {
 				at := v.sched.OpensAt
 				st.res.OpensAt, att.OpensAt = at, &at
 			}
-			att.ReviewExcluded = v.byAuthority
+			att.ReviewExcluded = v.byAuthority || v.reason.Class() == c.ClassRetry
 			return putAttempt(ctx, tx, att, attRec, attemptStateFor(v.reason), v.reason, now)
 		}
 		room := &RoomRecord{}
@@ -444,6 +490,7 @@ func (e *entry) joinEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st *
 	w := &gateWrite{gate: gate, rec: gateRec}
 	w.tidy(now)
 	var r c.Reason
+	var wait time.Duration
 	pe, _ := gate.participant(e.req.UserID)
 	switch {
 	case gate.OccurrenceRevision != v.sched.OccurrenceRevision:
@@ -455,19 +502,21 @@ func (e *entry) joinEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st *
 	case gate.openOf(e.req.UserID) >= v.dec.MaxDevices+openAdmissionsSlack:
 		r = c.ReasonTooManyDevices // one person cannot fill the gate with open admissions
 	case gate.freeSlot(e.req.UserID, pe.Alias, v.dec.MaxDevices) == 0:
-		// refused from stored state, with no provider call, unless a readback
-		// could free a slot and is allowed now
-		if !gate.retirable(e.req.UserID, now, e.s.cf.freshness) || !e.s.readbacks.ready(now, e.s.cf.readback,
-			roomReadbackKey(e.loc, epoch), personReadbackKey(e.loc, epoch, e.req.UserID)) {
-			r = c.ReasonTooManyDevices
+		// every slot looks busy: a cached snapshot of the room decides at
+		// once (refusals allocate nothing); otherwise run takes a readback
+		if sn, ok := e.s.readbacks.cached(roomReadbackKey(e.loc, epoch), now, e.s.cf.readback); ok {
+			if sc := gate.checkSlots(e.req.UserID, pe.Alias, v.dec.MaxDevices, sn, e.s.cf.freshness); sc.slot == 0 {
+				r, wait = e.noSlot(sc, sn, now)
+			}
 		}
-		st.needRetire = r == ""
+		st.checkSlots = r == ""
 	}
 	if r == "" && gate.entries()+1 > MaxGateEntries {
 		r = c.ReasonRoomBusy
 	}
 	if r != "" {
-		st.done, st.res, st.needRetire = true, refused(r, time.Time{}), false
+		st.done, st.res, st.checkSlots = true, refused(r, time.Time{}), false
+		st.res.RetryAfter = wait
 		return putAttempt(ctx, tx, att, attRec, attemptStateFor(r), r, now)
 	}
 	*adm = e.newAdmission(v, epoch, now)
@@ -478,6 +527,24 @@ func (e *entry) joinEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st *
 	att.Epoch, att.AdmissionID = epoch, adm.ID
 	st.adm, st.gate = *adm, *gate
 	return putAttempt(ctx, tx, att, attRec, AttemptReceived, "", now)
+}
+
+// onSnapshot checks the slots against this entry's snapshot (none: nothing free).
+func (e *entry) onSnapshot(g *GateRecord, alias string, maxDevices int) slotCheck {
+	if e.snap == nil {
+		return slotCheck{}
+	}
+	return g.checkSlots(e.req.UserID, alias, maxDevices, *e.snap, e.s.cf.freshness)
+}
+
+// noSlot is the refusal when the snapshot frees no slot: the policy
+// too_many_devices only when it shows every slot connected; otherwise the
+// retryable checking_devices with how long to wait (ruling R2-M2).
+func (e *entry) noSlot(sc slotCheck, sn presenceSnapshot, now time.Time) (c.Reason, time.Duration) {
+	if sc.allShown {
+		return c.ReasonTooManyDevices, 0
+	}
+	return c.ReasonCheckingDevices, retryAfter(sc, sn, e.s.cf.readback, now)
 }
 
 // recheck is the common fence of tx2 and tx3 against what tx1 bound.
@@ -591,12 +658,22 @@ func (e *entry) tx2(ctx context.Context, epoch int) (st step, err error) {
 		}
 		var alias string
 		var slot int
+		var wait time.Duration
+		supersede := false
 		if r == "" {
 			if alias, err = e.aliasFor(gate); err != nil {
 				return err
 			}
-			if slot = gate.freeSlot(e.req.UserID, alias, min(adm.MaxDevices, v.dec.MaxDevices)); slot == 0 {
-				r = c.ReasonTooManyDevices
+			maxDevices := min(adm.MaxDevices, v.dec.MaxDevices)
+			if slot = gate.freeSlot(e.req.UserID, alias, maxDevices); slot == 0 {
+				switch sc := e.onSnapshot(gate, alias, maxDevices); {
+				case e.snap == nil:
+					r, wait = c.ReasonCheckingDevices, time.Second // a slot was taken since tx1: retry decides it
+				case sc.slot > 0:
+					slot, supersede = sc.slot, true // one readback left the slot out: allocate, never retire (R2-M1 (a))
+				default:
+					r, wait = e.noSlot(sc, *e.snap, now)
+				}
 			}
 		}
 		nb := wholeSecond(now)
@@ -615,10 +692,26 @@ func (e *entry) tx2(ctx context.Context, epoch int) (st step, err error) {
 		if r != "" {
 			settle(adm, gate, r, false, now)
 			st.done, st.res = true, refused(r, time.Time{})
+			st.res.RetryAfter = wait
 			if err := tx.SetMulti(ctx, append(o.w.records(e.loc, now), o.admRec)); err != nil {
 				return err
 			}
 			return putAttempt(ctx, tx, o.att, o.attRec, attemptStateFor(r), r, now)
+		}
+		var docRec record.Record
+		if supersede {
+			// the superseded credentials stay unretired (the recording safety
+			// set); the document remembers which devices they were
+			doc, rec, err := readConnections(ctx, tx, e.loc, epoch, alias)
+			if err != nil {
+				return err
+			}
+			doc.keepHistory(func() {
+				doc.prune(gate, e.req.UserID) // retired ones go before the cap is applied (R3-m2)
+				doc.addSupersession(Supersession{Slot: slot, At: e.snap.At, Through: e.snap.At.Add(-e.s.cf.freshness)})
+			})
+			gate.supersede(e.req.UserID, slot, e.snap.At)
+			docRec = rec
 		}
 		adm.State, adm.Alias, adm.Slot, adm.NotBefore, adm.PlannedExpiry = AdmissionMinting, alias, slot, nb, planned
 		adm.DecisionID, adm.DecisionValidUntil, adm.UpdatedAt = v.dec.DecisionID, earlier(adm.DecisionValidUntil, v.dec.ValidUntil), now
@@ -630,9 +723,12 @@ func (e *entry) tx2(ctx context.Context, epoch int) (st step, err error) {
 		}
 		gate.Credentials = append(gate.Credentials, CredentialEntry{AdmissionID: adm.ID, UserID: e.req.UserID, Alias: alias, Slot: slot,
 			PlannedAt: now, PlannedExpiry: adm.PlannedExpiry})
-		recs := o.w.records(e.loc, now)
+		recs := append(o.w.records(e.loc, now), o.admRec)
+		if docRec != nil {
+			recs = append(recs, docRec)
+		}
 		st.adm, st.gate = *adm, *gate
-		return tx.SetMulti(ctx, append(recs, o.admRec))
+		return tx.SetMulti(ctx, recs)
 	})
 	return st, err
 }
@@ -683,7 +779,7 @@ func (e *entry) tx3(ctx context.Context, epoch int, issued time.Time) (st step, 
 			r = c.ReasonProviderUnavailable // the issued expiry is unknown: never revealed
 		case issued.Sub(now) < MinTokenRemaining:
 			r = c.ReasonTokenTooShort
-		case gate.liveCredentials(e.req.UserID) > min(adm.MaxDevices, v.dec.MaxDevices):
+		case gate.activeCredentials(e.req.UserID) > min(adm.MaxDevices, v.dec.MaxDevices):
 			r = c.ReasonTooManyDevices // the device limit was lowered after tx2
 		}
 		writes := o.w.records(e.loc, now)
@@ -704,6 +800,15 @@ func (e *entry) tx3(ctx context.Context, epoch int, issued time.Time) (st step, 
 		return putAttempt(ctx, tx, o.att, o.attRec, AttemptAdmitted, "", now)
 	})
 	return st, err
+}
+
+// abandonRetry abandons with checking_devices and the wait it asks for.
+func (e *entry) abandonRetry(ctx context.Context, epoch int, wait time.Duration) EnterResult {
+	res := e.abandon(ctx, epoch, c.ReasonCheckingDevices, false)
+	if res.Reason == c.ReasonCheckingDevices {
+		res.RetryAfter = wait
+	}
+	return res
 }
 
 // abandon settles an unfinished admission after a failed step, in its own

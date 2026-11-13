@@ -50,12 +50,16 @@ const (
 
 // Class classifies a refusal. A policy refusal is a definite answer about the
 // person ("not allowed"); a service refusal means the system could not decide
-// or could not complete the entry, which can never be read as absence.
+// or could not complete the entry, which can never be read as absence. A retry
+// refusal is neither: the room declined to try right now (its request budget
+// was spent) and the person should simply try again; it decides nothing about
+// the person and is not a service failure, so it never forces session review.
 type Class string
 
 const (
 	ClassPolicy  Class = "policy"
 	ClassService Class = "service"
+	ClassRetry   Class = "retry"
 )
 
 // Reason is why an entry was refused.
@@ -89,9 +93,25 @@ const (
 	ReasonAdmissionExpired    Reason = "admission_expired"
 	ReasonDecisionExpired     Reason = "decision_expired"
 	ReasonTokenTooShort       Reason = "token_too_short"
+	// ReasonPresenceUnavailable: every device slot looked busy and the
+	// provider presence readback that would decide it failed. Service class:
+	// it counts toward session review.
+	ReasonPresenceUnavailable Reason = "presence_unavailable"
+	// ReasonCheckingDevices: every device slot looks busy and the room is
+	// still finding out whether the devices are connected (a readback is
+	// throttled or in flight, or a credential or connection is too recent for
+	// a readback to decide). Retry class with RetryAfter, like rate_limited:
+	// never counts toward session review (ruling R2-M2, 2026-11-13, pending
+	// founder confirmation).
+	ReasonCheckingDevices Reason = "checking_devices"
 	// ReasonRoomBusy: the room's gate is at its entry cap (a fail-closed
 	// guard far below the storage document limit).
 	ReasonRoomBusy Reason = "room_busy"
+	// ReasonRateLimited: the room's request budget (shared by its allowed
+	// members) is spent for the moment; retry after a short wait. Class retry:
+	// it never counts toward session review (ruling 2026-11-13, pending
+	// founder confirmation: only genuine service failures force review).
+	ReasonRateLimited Reason = "rate_limited"
 )
 
 var productReasons = map[Reason]Class{
@@ -106,7 +126,8 @@ var roomReasons = map[Reason]Class{
 	ReasonRoleRefused: ClassPolicy, ReasonTooManyDevices: ClassPolicy,
 	ReasonScheduleUnavailable: ClassService, ReasonProviderUnavailable: ClassService, ReasonStorageUnavailable: ClassService,
 	ReasonAdmissionExpired: ClassService, ReasonDecisionExpired: ClassService, ReasonTokenTooShort: ClassService,
-	ReasonRoomBusy: ClassService,
+	ReasonRoomBusy: ClassService, ReasonRateLimited: ClassRetry, ReasonPresenceUnavailable: ClassService,
+	ReasonCheckingDevices: ClassRetry,
 }
 
 // Class returns the reason's classification, or "" for an unknown reason.

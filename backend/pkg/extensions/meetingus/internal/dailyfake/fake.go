@@ -9,6 +9,8 @@ package dailyfake
 
 import (
 	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -148,6 +150,74 @@ type Fake struct {
 	faults    []faultRule
 	tokSeq    int
 	sesSeq    int
+	hookKey   []byte
+	hooks     []Webhook
+	hookSeq   int
+}
+
+// Webhook is one signed webhook delivery the fake emitted (PROVISIONAL Daily
+// shape and signing, see ../../daily4meetingus/testdata/README.md).
+type Webhook struct {
+	Body   []byte
+	Header http.Header
+}
+
+// DisplayName is the user_name the fake puts in every participant event, the
+// way Daily echoes a display name: the room must never store it.
+const DisplayName = "Fake Display Name"
+
+// WithWebhooks makes the fake emit a signed participant.joined event on every
+// join and a participant.left event (with duration) on every leave, eject,
+// displacement and room expiry, queued until TakeWebhooks. key is the raw
+// signing key (the configured secret is its standard base64).
+func WithWebhooks(key []byte) Option { return func(f *Fake) { f.hookKey = key } }
+
+// TakeWebhooks returns and clears the queued webhook deliveries, oldest first.
+func (f *Fake) TakeWebhooks() []Webhook {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := f.hooks
+	f.hooks = nil
+	return out
+}
+
+// SignWebhook signs body as Daily does (PROVISIONAL): X-Webhook-Timestamp is
+// Unix milliseconds of at, X-Webhook-Signature is base64(HMAC-SHA256(key,
+// timestamp + "." + compact body)). The body is sent as given.
+func SignWebhook(key []byte, at time.Time, body []byte) Webhook {
+	ts := strconv.FormatInt(at.UnixMilli(), 10)
+	var compact bytes.Buffer
+	if json.Compact(&compact, body) != nil {
+		compact.Reset()
+		compact.Write(body)
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(ts + "."))
+	mac.Write(compact.Bytes())
+	h := http.Header{}
+	h.Set("Content-Type", "application/json")
+	h.Set("X-Webhook-Timestamp", ts)
+	h.Set("X-Webhook-Signature", base64.StdEncoding.EncodeToString(mac.Sum(nil)))
+	return Webhook{Body: body, Header: h}
+}
+
+func unixSeconds(t time.Time) float64 { return float64(t.UnixMilli()) / 1000 }
+
+// emit queues a participant event of s (caller holds the lock).
+func (f *Fake) emit(typ string, s *session) {
+	if f.hookKey == nil {
+		return
+	}
+	f.hookSeq++
+	now := f.now()
+	payload := map[string]any{"room": s.room, "user_id": s.user, "user_name": DisplayName, "session_id": s.id,
+		"joined_at": unixSeconds(s.joined)}
+	if typ == "participant.left" {
+		payload["duration"] = unixSeconds(now) - unixSeconds(s.joined)
+	}
+	body, _ := json.Marshal(map[string]any{"version": "1.0.0", "type": typ, "id": "fake-evt-" + strconv.Itoa(f.hookSeq),
+		"event_ts": unixSeconds(now), "payload": payload})
+	f.hooks = append(f.hooks, SignWebhook(f.hookKey, now, body))
 }
 
 // Option customises a Fake.
@@ -254,6 +324,7 @@ func (f *Fake) Join(roomName, token string) (string, error) {
 			if f.dupUser == DuplicateRefused {
 				return "", ErrDuplicateUser
 			}
+			f.emit("participant.left", s)
 			r.sessions = append(r.sessions[:i], r.sessions[i+1:]...)
 			break
 		}
@@ -265,6 +336,7 @@ func (f *Fake) Join(roomName, token string) (string, error) {
 	s := &session{id: "fake-session-" + strconv.Itoa(f.sesSeq), user: c.user, room: roomName,
 		meeting: "fake-meeting-1", joined: f.now()}
 	r.sessions = append(r.sessions, s)
+	f.emit("participant.joined", s)
 	return s.id, nil
 }
 
@@ -275,6 +347,7 @@ func (f *Fake) Leave(sessionID string) error {
 	for _, r := range f.rooms {
 		for i, s := range r.sessions {
 			if s.id == sessionID {
+				f.emit("participant.left", s)
 				r.sessions = append(r.sessions[:i], r.sessions[i+1:]...)
 				return nil
 			}
@@ -290,6 +363,9 @@ func (f *Fake) purge() {
 	for n, r := range f.rooms {
 		if r.exp > now {
 			continue
+		}
+		for _, s := range r.sessions {
+			f.emit("participant.left", s) // ejected at the room expiry
 		}
 		if f.retain {
 			r.sessions = nil
@@ -568,6 +644,7 @@ func (f *Fake) eject(name string, in []byte) (int, []byte) {
 	for _, s := range r.sessions {
 		if slices.Contains(req.IDs, s.id) || slices.Contains(req.UserIDs, s.user) {
 			ejected = append(ejected, s.id)
+			f.emit("participant.left", s)
 			continue
 		}
 		kept = append(kept, s)

@@ -9,7 +9,8 @@ import (
 
 const (
 	retiredNotIssued = "not_issued" // the mint was definitely not applied: no token can exist
-	retiredReadback  = "readback"   // ruling 1: readback after expiry+F showed no connection, none recorded
+	retiredReadback  = "readback"   // two readbacks ConfirmInterval apart left the slot out after expiry+F (ruling R2-M1)
+	retiredLeave     = "leave"      // every session it explains left, and a readback after expiry+F left the slot out
 )
 
 // participant returns the user's alias entry in this epoch.
@@ -32,18 +33,21 @@ func (g *GateRecord) aliasTaken(alias, userID string) bool {
 	return false
 }
 
-// slotBusy: a slot is busy while ANY of its credentials is unretired or a
-// connection with its slot id is recorded open (plan R4 b-1, R4.1 ruling 1).
+// slotBusy: a slot is busy while ANY of its credentials is active (unretired
+// and not superseded) or a connection with its slot id is recorded open
+// (plan R4 b-1, R4.1 ruling 1). checkSlots decides a busy slot against a
+// presence readback.
 func (g *GateRecord) slotBusy(userID, alias string, slot int) bool {
 	for _, cr := range g.Credentials {
-		if cr.UserID == userID && cr.Slot == slot && cr.RetiredAt == nil {
+		if cr.UserID == userID && cr.Slot == slot && cr.active() {
 			return true
 		}
 	}
 	return g.connectionOpen(alias, slot)
 }
 
-// connectionOpen reports a recorded, not-yet-left connection of the slot id.
+// connectionOpen reports an open-connection marker (open or unresolved) of
+// the slot id.
 func (g *GateRecord) connectionOpen(alias string, slot int) bool {
 	for _, cn := range g.Connections {
 		if cn.Alias == alias && cn.Slot == slot && cn.LeftAt == nil {
@@ -63,12 +67,16 @@ func (g *GateRecord) freeSlot(userID, alias string, maxDevices int) int {
 	return 0
 }
 
-// retirable reports whether the user (any user for "") has an unretired
+// retirable reports whether a readback is due: the gate has an unretired
 // credential whose expiry plus the freshness bound has passed at `at`, so a
-// readback could retire it.
-func (g *GateRecord) retirable(userID string, at time.Time, freshness time.Duration) bool {
+// readback could retire it, or an unresolved contradiction that only later
+// readbacks can resolve (ruling R3-m2).
+func (g *GateRecord) retirable(at time.Time, freshness time.Duration) bool {
+	if len(g.LiveSuperseded) > 0 {
+		return true
+	}
 	for _, cr := range g.Credentials {
-		if (userID == "" || cr.UserID == userID) && cr.RetiredAt == nil && !cr.expiry().Add(freshness).After(at) {
+		if cr.RetiredAt == nil && !cr.expiry().Add(freshness).After(at) {
 			return true
 		}
 	}
@@ -110,11 +118,12 @@ func (g *GateRecord) entries() int {
 	return len(g.Participants) + len(g.OpenAdmissions) + len(g.Credentials) + len(g.Connections)
 }
 
-// liveCredentials counts the user's unretired credentials.
-func (g *GateRecord) liveCredentials(userID string) int {
+// activeCredentials counts the user's active credentials (unretired and not
+// superseded): the devices the limit counts.
+func (g *GateRecord) activeCredentials(userID string) int {
 	n := 0
 	for _, cr := range g.Credentials {
-		if cr.UserID == userID && cr.RetiredAt == nil {
+		if cr.UserID == userID && cr.active() {
 			n++
 		}
 	}
@@ -193,8 +202,11 @@ func admissionStateFor(r c.Reason) AdmissionState {
 }
 
 func attemptStateFor(r c.Reason) AttemptState {
-	if r.Class() == c.ClassPolicy {
+	switch r.Class() {
+	case c.ClassPolicy:
 		return AttemptRefusedPolicy
+	case c.ClassRetry:
+		return AttemptRefusedRetry
 	}
 	return AttemptRefusedService
 }

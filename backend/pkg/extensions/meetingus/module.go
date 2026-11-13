@@ -6,6 +6,7 @@ import (
 	"github.com/sneat-co/sneat-go-core/extension"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/api4meetingus"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/const4meetingus"
+	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/feed4meetingus"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/room4meetingus"
 )
 
@@ -25,14 +26,27 @@ func Module() extension.Config {
 
 // ModuleWithRoom is Module plus the reusable group room endpoints
 // (room_enter, room_enter_status, room_state), bound to the given room
-// options. It is additive: hosts that call Module are unaffected.
+// options, plus the provider webhook receiver room_provider_events when the
+// options include room4meetingus.WithProviderFeed. It is additive: hosts that
+// call Module are unaffected.
 func ModuleWithRoom(opts ...room4meetingus.Option) (extension.Config, error) {
 	svc, err := room4meetingus.New(opts...)
 	if err != nil {
 		return nil, err
 	}
-	return extension.NewExtension(const4meetingus.ExtensionID,
+	routes := []extension.Option{
 		extension.RegisterRoutes(registerAbout),
 		extension.RegisterRoutes(func(handle extension.HTTPHandleFunc) { api4meetingus.RegisterRoomRoutes(handle, svc) }),
-	), nil
+	}
+	if fs, ok := svc.ProviderFeed(); ok {
+		feed, err := feed4meetingus.New(feed4meetingus.Config{Now: fs.Now, Mode: fs.Mode, Verifier: fs.Verifier, Parser: fs.Parser,
+			Retry: fs.Retry})
+		if err != nil {
+			return nil, err
+		}
+		routes = append(routes, extension.RegisterRoutes(func(handle extension.HTTPHandleFunc) {
+			api4meetingus.RegisterProviderEventsRoute(handle, feed)
+		}))
+	}
+	return extension.NewExtension(const4meetingus.ExtensionID, routes...), nil
 }

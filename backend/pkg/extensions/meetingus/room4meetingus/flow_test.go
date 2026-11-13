@@ -201,80 +201,97 @@ func TestTokenTooShortIsNotRevealed(t *testing.T) {
 
 func TestDeviceSlotsAndRetirement(t *testing.T) {
 	e := newEnv(t)
+	issued := e.clk.Now()
 	a := e.mustAdmit("u1", 1)
 	b := e.mustAdmit("u1", 2)
-	// the third device is refused from stored state: no admission, no provider call
-	if r := e.enter("u1", 3); r.Reason != c.ReasonTooManyDevices || r.Class != c.ClassPolicy || e.has(AdmissionKey(loc, 1, AttemptID("u1", rid(3)))) {
-		t.Fatalf("third device: %+v", r)
-	}
 	g := e.gate(1)
 	if g.Credentials[0].Slot != 1 || g.Credentials[1].Slot != 2 || e.tr.presences.Load() != 0 {
 		t.Fatal(g.Credentials)
 	}
-	issued := e.clk.Now()
-	// ruling 1: a USED credential whose person LEFT is not retired while unexpired
-	sid, err := e.fake.Join(g.RoomName, a.Credential.Reveal())
+	sa, err := e.fake.Join(g.RoomName, a.Credential.Reveal())
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = e.fake.Leave(sid)
+	if _, err := e.fake.Join(g.RoomName, b.Credential.Reveal()); err != nil {
+		t.Fatal(err)
+	}
+	// the third device: a readback SHOWS both slots connected: the policy too_many_devices
+	if r := e.enter("u1", 3); r.Reason != c.ReasonTooManyDevices || r.Class != c.ClassPolicy || e.tr.presences.Load() != 1 {
+		t.Fatalf("third device: %+v", r)
+	}
+	// within the readback interval the cached snapshot decides in tx1: no admission, no provider call
+	if r := e.enter("u1", 4); r.Reason != c.ReasonTooManyDevices || e.has(AdmissionKey(loc, 1, AttemptID("u1", rid(4)))) ||
+		e.tr.presences.Load() != 1 {
+		t.Fatalf("%+v", r)
+	}
+	// device A leaves: its unexpired credential cannot be decided yet: the
+	// retryable checking_devices, with the wait until it can (expiry+skew+F)
+	_ = e.fake.Leave(sa)
 	e.clk.Add(10 * time.Second)
-	if r := e.enter("u1", 4); r.Reason != c.ReasonTooManyDevices {
-		t.Fatalf("slot re-issued before retirement: %+v", r)
-	}
-	// still not retirable one second before expiry + F
-	e.clk.Set(issued.Add(DefaultTokenLifetime + DefaultPresenceFreshness - time.Second))
-	if r := e.enter("u1", 5); r.Reason != c.ReasonTooManyDevices || e.tr.presences.Load() != 0 {
+	r := e.enter("u1", 5)
+	if r.Reason != c.ReasonCheckingDevices || r.Class != c.ClassRetry || r.RetryAfter != reuseAfter-10*time.Second ||
+		e.attempt("u1", 5).State != AttemptRefusedRetry || !e.attempt("u1", 5).ReviewExcluded {
 		t.Fatalf("%+v", r)
 	}
-	// at expiry + F a fresh readback (nobody connected) retires both; slot 1 again
-	e.clk.Set(issued.Add(DefaultTokenLifetime + DefaultPresenceFreshness))
-	c6 := e.mustAdmit("u1", 6)
+	// at expiry + skew + F one readback that leaves slot 1 out allocates it:
+	// the old credential is SUPERSEDED, never retired on one readback (R2-M1)
+	e.clk.Set(issued.Add(reuseAfter))
+	e.mustAdmit("u1", 6)
 	g = e.gate(1)
-	// both retired entries left the gate for the credential log
-	l1, ok1 := e.logged("u1", 1)
-	l2, ok2 := e.logged("u1", 2)
-	if e.tr.presences.Load() != 1 || !ok1 || !ok2 || l1.RetiredBy != retiredReadback || l2.RetiredAt == nil ||
-		len(g.Credentials) != 1 || g.Credentials[0].Slot != 1 || g.RetiredCount != 2 {
-		t.Fatal(g.Credentials, l1, l2)
+	old := g.Credentials[g.credentialOf(AttemptID("u1", rid(1)))]
+	if e.admission("u1", 6).Slot != 1 || old.RetiredAt != nil || old.SupersededAt == nil || !old.SupersededAt.Equal(issued.Add(reuseAfter)) ||
+		g.activeCredentials("u1") != 2 {
+		t.Fatalf("%+v", g.Credentials)
 	}
-	_ = b
-	// a credential whose connection is still present after expiry + F is NOT retired
-	if _, err := e.fake.Join(g.RoomName, c6.Credential.Reveal()); err != nil {
-		t.Fatal(err)
+	// retirement needs a second readback ConfirmInterval later; b (shown) is never retired
+	e.clk.Add(DefaultConfirmInterval - time.Second)
+	if n, err := e.svc.RetireCredentials(e.ctx, loc, 1); n != 0 || err != nil {
+		t.Fatal(n, err)
 	}
-	c7 := e.mustAdmit("u1", 7) // slot 2 (retired above)
-	if _, err := e.fake.Join(g.RoomName, c7.Credential.Reveal()); err != nil {
-		t.Fatal(err)
+	e.clk.Add(DefaultReadbackInterval) // the next readback (a cached one confirms nothing new)
+	if n, err := e.svc.RetireCredentials(e.ctx, loc, 1); n != 1 || err != nil {
+		t.Fatal(n, err)
 	}
-	e.clk.Add(DefaultTokenLifetime + DefaultPresenceFreshness)
-	if r := e.enter("u1", 8); r.Reason != c.ReasonTooManyDevices {
-		t.Fatalf("%+v", r)
+	if l, ok := e.logged("u1", 1); !ok || l.RetiredBy != retiredReadback || l.SupersededAt == nil {
+		t.Fatal(l, ok)
 	}
-	g = e.gate(1)
-	for _, cr := range g.Credentials {
-		if (cr.AdmissionID == AttemptID("u1", rid(6)) || cr.AdmissionID == AttemptID("u1", rid(7))) && cr.RetiredAt != nil {
-			t.Fatal("connected credential retired")
-		}
+	if _, ok := e.logged("u1", 2); ok {
+		t.Fatal("a connected credential retired")
 	}
-	// a recorded open connection also blocks retirement (and the slot)
+	// a recorded open connection: the slot is allocated on one readback, the
+	// marker stays (safety set) until a second readback confirms it gone
 	e2 := newEnv(t)
-	r1 := e2.mustAdmit("u1", 1)
-	_ = r1
+	e2.mustAdmit("u1", 1)
 	g2 := e2.gate(1)
-	g2.Connections = []ConnectionEntry{{SessionID: "s1", Alias: g2.Credentials[0].Alias, Slot: 1, JoinedAt: e2.clk.Now()}}
+	joined := e2.clk.Now()
+	alias := g2.Credentials[0].Alias
+	e2.put(ConnectionsKey(loc, 1, alias), &ConnectionsRecord{Epoch: 1, Alias: alias, Sessions: []SessionFact{{SessionID: "s1", Slot: 1,
+		SlotMax: 1, JoinAt: &joined, JoinAtMax: &joined, JoinReceivedAt: &joined, Joins: 1}}})
+	g2.Connections = []ConnectionEntry{{SessionID: "s1", Alias: alias, Slot: 1, JoinedAt: joined}}
 	e2.put(EpochKey(loc, 1), &g2)
-	e2.clk.Add(DefaultTokenLifetime + DefaultPresenceFreshness)
+	e2.clk.Add(reuseAfter)
 	if n, err := e2.svc.RetireCredentials(e2.ctx, loc, 1); n != 0 || err != nil {
 		t.Fatal(n, err)
 	}
 	e2.mustAdmit("u1", 2) // slot 2
-	if r := e2.enter("u1", 3); r.Reason != c.ReasonTooManyDevices {
+	// R2-m1: the snapshot RetireCredentials took is reused, not a throttle
+	calls := e2.tr.presences.Load()
+	if r := e2.mustAdmit("u1", 3); e2.admission("u1", 3).Slot != 1 || r.Outcome != OutcomeAdmitted || e2.tr.presences.Load() != calls {
 		t.Fatalf("%+v", r)
+	}
+	if g := e2.gate(1); len(g.Connections) != 1 || g.Credentials[0].SupersededAt == nil || g.Credentials[0].RetiredAt != nil {
+		t.Fatalf("%+v %+v", g.Connections, g.Credentials)
+	}
+	e2.clk.Add(DefaultConfirmInterval)
+	if n, err := e2.svc.RetireCredentials(e2.ctx, loc, 1); n != 1 || err != nil {
+		t.Fatal(n, err)
+	}
+	if g := e2.gate(1); len(g.Connections) != 0 {
+		t.Fatalf("%+v", g.Connections)
 	}
 	// a failed readback retires nothing
 	e2.tr.presenceErr.Store(p.NewError(p.KindUnavailable, "presence", 503))
-	e2.clk.Add(DefaultTokenLifetime + DefaultPresenceFreshness)
+	e2.clk.Add(reuseAfter)
 	if n, err := e2.svc.RetireCredentials(e2.ctx, loc, 1); n != 0 || err == nil {
 		t.Fatal(n, err)
 	}
@@ -387,8 +404,8 @@ func TestProviderFaults(t *testing.T) {
 		if g := e.gate(1); g.Credentials[0].RetiredAt != nil {
 			t.Fatal("possibly-minted credential retired")
 		}
-		e.mustAdmit("u1", 2) // slot 2
-		if r := e.enter("u1", 3); r.Reason != c.ReasonTooManyDevices {
+		e.mustAdmit("u1", 2)                                            // slot 2
+		if r := e.enter("u1", 3); r.Reason != c.ReasonCheckingDevices { // nothing shown, nothing decidable yet
 			t.Fatalf("%+v", r)
 		}
 	})
