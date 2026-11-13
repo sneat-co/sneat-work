@@ -324,7 +324,7 @@ func (s *Service) adjust(ctx context.Context, tx dal.ReadwriteTransaction, b roo
 		}
 		return AdjustResult{Outcome: OutcomeApplied, View: base.view(m.ContactID)}, false, nil
 	}
-	if reason, wait := budget(base.in.Adjustments, base.res, m.ContactID, req.core(), at); reason != "" {
+	if reason, wait := budget(base.in.Adjustments, base.res, m.ContactID, req.core(), at, base.logBytes); reason != "" {
 		return refuse(reason, wait), false, nil
 	}
 	if last := st.log.lastAt(); last.After(at) {
@@ -334,8 +334,8 @@ func (s *Service) adjust(ctx context.Context, tx dal.ReadwriteTransaction, b roo
 		return AdjustResult{Outcome: OutcomeStale, StaleBecause: why, View: base.view(m.ContactID)}, false, nil
 	}
 	entry := LogEntry{Seq: st.log.Seq + 1, Kind: req.core(), At: at, By: m.ContactID, UserID: req.UserID, RequestID: req.RequestID,
-		Order: req.Order, Digest: req.digest()}
-	adj := agenda.Adjustment{Seq: entry.Seq, Kind: entry.Kind, At: at, By: entry.By, Order: entry.Order}
+		OrderIdx: encodeOrder(req.Order, st.plan.Roster), Digest: req.digest()}
+	adj := agenda.Adjustment{Seq: entry.Seq, Kind: entry.Kind, At: at, By: entry.By, Order: req.Order}
 	st.pinned = st.pinned || pinNow
 	after, valid := st.compute(loc, at, adj)
 	if !valid {

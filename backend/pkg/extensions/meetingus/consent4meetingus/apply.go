@@ -95,8 +95,8 @@ func Apply(events []Event, cmd Command) ([]Event, error) {
 func build(sorted []Event, cmd Command) Event {
 	ev := Event{
 		Seq: len(sorted) + 1, CommandID: cmd.ID, Purpose: PurposeRecording, User: cmd.User,
-		Scope: cmd.Scope, Answer: cmd.Answer, Disclosure: cmd.Disclosure, OccurrenceStart: cmd.OccurrenceStart,
-		At: cmd.At, ClaimedAt: cmd.At, Cause: cmd.Cause,
+		Scope: cmd.Scope, Answer: cmd.Answer, Disclosure: cmd.Disclosure, OccurrenceStart: Normalize(cmd.OccurrenceStart),
+		At: Normalize(cmd.At), ClaimedAt: Normalize(cmd.At), Cause: cmd.Cause,
 	}
 	if n := len(sorted); n > 0 && sorted[n-1].At.After(ev.At) {
 		ev.At = sorted[n-1].At
@@ -135,7 +135,20 @@ func Replayed(existing, applied []Event) bool {
 
 func sameMeaning(a, b Event) bool {
 	return a.User == b.User && a.Type == b.Type && a.Scope == b.Scope && a.Answer == b.Answer &&
-		a.Disclosure == b.Disclosure && a.OccurrenceStart.Equal(b.OccurrenceStart)
+		a.Disclosure == b.Disclosure && Normalize(a.OccurrenceStart).Equal(Normalize(b.OccurrenceStart))
+}
+
+// Normalize is the precision every instant of the package has: UTC,
+// truncated to the microsecond (what Firestore stores). Apply normalises
+// every instant of the events it builds and Effective the occurrence start
+// it is given, so an event read back from storage is identical to the one
+// built, and a retry with a nanosecond instant is still a replay (review
+// minor 3). The zero time stays zero.
+func Normalize(t time.Time) time.Time {
+	if t.IsZero() {
+		return time.Time{}
+	}
+	return t.UTC().Truncate(time.Microsecond)
 }
 
 func checkCommand(cmd Command) error {

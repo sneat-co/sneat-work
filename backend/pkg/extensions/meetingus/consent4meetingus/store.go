@@ -34,8 +34,15 @@ type StreamKey struct {
 //     ErrSequenceConflict.
 //   - Append adds events whose Seq run expectedSeq+1, expectedSeq+2, ... and
 //     fails with ErrSequenceConflict unless expectedSeq equals the head, with
-//     ErrInvalidAppend for an empty batch and ErrSequenceGap for a
-//     non-contiguous one.
+//     ErrInvalidAppend for an empty batch, a negative expectedSeq or a second
+//     Append to the same stream in one transaction, and with ErrSequenceGap
+//     for a non-contiguous batch.
+//   - Every read comes before every write (Firestore's rule): a Head or Load
+//     after any Append in the transaction fails with ErrReadAfterWrite. An
+//     Append to a stream not read yet in the transaction reads its head
+//     first, so it too fails with ErrReadAfterWrite after another Append.
+//   - Every instant is stored and returned in UTC at microsecond precision
+//     (Normalize): Load returns exactly what Apply built.
 type ReadWriter interface {
 	Head(ctx context.Context, key StreamKey) (int, error)
 	Load(ctx context.Context, key StreamKey) ([]Event, error)

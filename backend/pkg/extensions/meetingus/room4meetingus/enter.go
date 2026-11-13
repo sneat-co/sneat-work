@@ -91,7 +91,8 @@ type entry struct {
 	// snap is the room presence snapshot this entry's slot decision uses
 	// (taken or reused after tx1 when every slot looked busy).
 	snap *presenceSnapshot
-	// plan is the agenda plan read before tx1 (nil: none or unavailable).
+	// plan is the agenda plan read after tx1 admitted the requester (nil:
+	// none or unavailable), pinned in tx2 (PR 79 R3-m3).
 	plan *PinnedPlan
 }
 
@@ -295,7 +296,6 @@ func (e *entry) conclude(ctx context.Context, r c.Reason) EnterResult {
 }
 
 func (e *entry) run(ctx context.Context) EnterResult {
-	e.readAgendaPlan(ctx)
 	s1, err := e.tx1(ctx)
 	if err != nil {
 		return e.conclude(ctx, serviceReason(err))
@@ -328,6 +328,9 @@ func (e *entry) run(ctx context.Context) EnterResult {
 		}
 		e.snap = &sn
 	}
+	// The agenda plan is read only for a requester tx1 admitted (PR 79
+	// R3-m3: a non-member causes no plan read) and pinned in tx2.
+	e.readAgendaPlan(ctx)
 	s2, err := e.tx2(ctx, s1.epoch)
 	if err != nil {
 		return e.abandon(ctx, s1.epoch, serviceReason(err), false)
@@ -452,7 +455,6 @@ func (e *entry) createEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st
 		ClosesAt: closesAt(v.sched), Provider: ProviderRecord{State: ProviderNone, UpdatedAt: now},
 		Participants: []ParticipantEntry{}, Credentials: []CredentialEntry{}, Connections: []ConnectionEntry{},
 		OpenAdmissions: []OpenAdmissionEntry{{AdmissionID: adm.ID, UserID: adm.UserID, Deadline: adm.Deadline}}, Seq: 1, CreatedAt: now}
-	e.pinAgenda(gate)
 	*loc = LocatorRecord{Account: cf.account, Mode: string(cf.mode), RoomName: name, Product: string(e.loc.Product),
 		SpaceID: string(e.loc.SpaceID), MeetingID: e.loc.MeetingID, Epoch: epoch, CreatedAt: now}
 	room := &RoomRecord{Product: string(e.loc.Product), SpaceID: string(e.loc.SpaceID), MeetingID: e.loc.MeetingID,
@@ -523,7 +525,6 @@ func (e *entry) joinEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st *
 		st.res.RetryAfter = wait
 		return putAttempt(ctx, tx, att, attRec, attemptStateFor(r), r, now)
 	}
-	e.pinAgenda(gate)
 	*adm = e.newAdmission(v, epoch, now)
 	gate.OpenAdmissions = append(gate.OpenAdmissions, OpenAdmissionEntry{AdmissionID: adm.ID, UserID: adm.UserID, Deadline: adm.Deadline})
 	if err := tx.SetMulti(ctx, append(w.records(e.loc, now), admRec)); err != nil {
@@ -694,6 +695,7 @@ func (e *entry) tx2(ctx context.Context, epoch int) (st step, err error) {
 		if _, known := gate.participant(e.req.UserID); r == "" && gate.entries()+1+btoi(!known)-btoi(gate.hasOpen(adm.ID)) > MaxGateEntries {
 			r = c.ReasonRoomBusy
 		}
+		e.pinAgenda(gate) // the requester was admitted by tx1 (R3-m3); the gate is written either way
 		if r != "" {
 			settle(adm, gate, r, false, now)
 			st.done, st.res = true, refused(r, time.Time{})

@@ -168,9 +168,10 @@ pending founder confirmation.
    - It holds `seq` and `entries` (seq, kind, at, by = contact id, userID,
      requestID, order, digest). It is append-only and written with one
      whole-document `Set` per transaction, so no field paths conflict.
-   - The log is bounded at `MaxAdjustments` = 256 entries, about 80 KB. A
-     full log refuses `adjustment_limit`, and the timeline keeps working;
-     only `done` by the current speaker may go past it (decision 16).
+   - The log is bounded at `MaxAdjustments` = 256 entries and by a byte
+     budget (decision 17). A full log refuses `adjustment_limit`, and the
+     timeline keeps working; only `done` by the current speaker may go past
+     the entry bound (decision 16).
    - The pinned plan is a field of the epoch's gate (`room4meetingus`
      README, "The agenda plan is pinned on the epoch").
 8. **Evidence is the current epoch only.** A room rollover (a new epoch)
@@ -278,6 +279,38 @@ pending founder confirmation.
     - **R2-m3:** `early_end_propose` is not version-checked
       (`basedOnVersion` is ignored for it); `staleBecause` (table above) is
       on every stale answer.
+
+## PR 79 round 3 rulings (2026-11-13, pending founder confirmation)
+
+17. - **R3-m1: the log's byte budget.** Reorders over 256 long ids could
+      push the log document past 1 MiB, after which every adjustment,
+      `done` included, failed.
+      - A reorder is stored as indices into the plan's `Roster`
+        (`orderIdx`), not as ids. A reorder is only ever applied after
+        `StartsAt`, when the plan is pinned, so the indices always refer to
+        the roster it was made on. An index off the roster decodes to an
+        empty id, which the core refuses (fail closed). Entries stored with
+        ids (`order`) still decode.
+      - At most `PersonalReorders` = 5 reorders per person per epoch (they
+        also count toward `PersonalAdjustments`).
+      - The log's size is estimated by Firestore's document size rules
+        (`logBytes`). Before the write, an adjustment is refused
+        `adjustment_limit` when the size plus the largest possible entry
+        (4 KiB) would pass `MaxLogBytes` = 512 KiB; `done` is held only to
+        `HardLogBytes` = 900 KiB, which it cannot reach (every other kind
+        stops at 512 KiB, and the at most 512 dones add under 300 KiB).
+        `allowed` reflects the budget.
+    - **R3-m2: no final slot without a pin.** After the start, a timeline
+      computed while no pin exists (nobody has entered yet) has
+      `provisional: true`, and every slot the core would show as final is
+      shown `final: false`, `provisional: true`, `provisionalUntil: null`
+      until a pin exists. The first pin may differ from the live plan the
+      timeline was computed from, so nothing is presented as decided.
+    - **R3-m3** (room4meetingus README): the plan is read for pinning only
+      after tx1 admitted the requester, and pinned in tx2.
+    - **Outage log:** during a plan-source outage the snapshot's ERROR is
+      logged at most once per room per `PlanLogInterval` = 1 minute (per
+      process), with the number of failures held back since.
 
 ### Kept as is, for founder confirmation
 

@@ -1,0 +1,123 @@
+{
+  "scheme": "meetingus.consent-disclosure.v1",
+  "note": "hash = sha256(canonical) in lower-case hex; canonical = JSON.stringify of {facts, kind, locale, occurrence (call prompts only: {id, revision, start} with start in UTC, RFC 3339, microseconds), scheme, textDigest (only when the product gives one), version, wordingId} with every object's keys sorted and every string normalize('NFC'). Verified against node's JSON.stringify.",
+  "vectors": [
+    {
+      "name": "CommittedMe draft v1, en",
+      "wordingId": "cm-recording-consent-v1-draft",
+      "locale": "en",
+      "version": 1,
+      "kind": "group",
+      "facts": {
+        "company": "Petamatic Limited",
+        "moderators": "CommittedMe moderators",
+        "privacyEmail": "privacy@example.com",
+        "groupName": "Morning group",
+        "approver": "mentor",
+        "missedMembersCanWatch": true,
+        "oneToOne": false
+      },
+      "canonical": "{\"facts\":{\"approver\":\"mentor\",\"company\":\"Petamatic Limited\",\"groupName\":\"Morning group\",\"missedMembersCanWatch\":true,\"moderators\":\"CommittedMe moderators\",\"oneToOne\":false,\"privacyEmail\":\"privacy@example.com\"},\"kind\":\"group\",\"locale\":\"en\",\"scheme\":\"meetingus.consent-disclosure.v1\",\"version\":1,\"wordingId\":\"cm-recording-consent-v1-draft\"}",
+      "hash": "8b4c06a71b7b3a4bf6eba172ca63126050bf869073a047812b47adabbafa1c71"
+    },
+    {
+      "name": "unicode (decomposed e + combining acute becomes NFC), escapes, one-to-one",
+      "wordingId": "w.1:x-y_z",
+      "locale": "ru",
+      "version": 7,
+      "kind": "one_to_one",
+      "facts": {
+        "oneToOne": true,
+        "name": "Amélie \"q\" \\ \n\t\u0001\u001f   日本 <&>"
+      },
+      "canonical": "{\"facts\":{\"name\":\"Amélie \\\"q\\\" \\\\ \\n\\t\\u0001\\u001f   日本 <&>\",\"oneToOne\":true},\"kind\":\"one_to_one\",\"locale\":\"ru\",\"scheme\":\"meetingus.consent-disclosure.v1\",\"version\":7,\"wordingId\":\"w.1:x-y_z\"}",
+      "hash": "47fffafb59b8ec6501a4ce9cb1479a921adeab6aad2333e1e07670236f6cc803"
+    },
+    {
+      "name": "numbers and key order (upper case sorts first)",
+      "wordingId": "w",
+      "locale": "de-at",
+      "version": 2,
+      "kind": "group",
+      "facts": {
+        "z": 0,
+        "b": -9007199254740991,
+        "a": 9007199254740991,
+        "m": 12,
+        "B": false
+      },
+      "canonical": "{\"facts\":{\"B\":false,\"a\":9007199254740991,\"b\":-9007199254740991,\"m\":12,\"z\":0},\"kind\":\"group\",\"locale\":\"de-at\",\"scheme\":\"meetingus.consent-disclosure.v1\",\"version\":2,\"wordingId\":\"w\"}",
+      "hash": "80cfb7d88c7f0affc80803b6ac3972a4ac13a6e8adccf8600ec92e32bf19f79d"
+    },
+    {
+      "name": "empty facts",
+      "wordingId": "w",
+      "locale": "en",
+      "version": 1,
+      "kind": "group",
+      "facts": {},
+      "canonical": "{\"facts\":{},\"kind\":\"group\",\"locale\":\"en\",\"scheme\":\"meetingus.consent-disclosure.v1\",\"version\":1,\"wordingId\":\"w\"}",
+      "hash": "2eb937eb4106b1286db230759e44b6c5933c086dfa9c39a398b60f9bd796872b"
+    },
+    {
+      "name": "a call prompt: the occurrence (id, revision, start in UTC microseconds) is hashed",
+      "wordingId": "cm-recording-consent-v1-draft",
+      "locale": "en",
+      "version": 1,
+      "kind": "group",
+      "facts": {
+        "company": "Petamatic Limited",
+        "moderators": "CommittedMe moderators",
+        "privacyEmail": "privacy@example.com",
+        "groupName": "Morning group",
+        "approver": "mentor",
+        "missedMembersCanWatch": true,
+        "oneToOne": false
+      },
+      "occurrence": {
+        "id": "sess1",
+        "revision": "rev-7",
+        "start": "2027-01-15T09:00:00Z"
+      },
+      "canonical": "{\"facts\":{\"approver\":\"mentor\",\"company\":\"Petamatic Limited\",\"groupName\":\"Morning group\",\"missedMembersCanWatch\":true,\"moderators\":\"CommittedMe moderators\",\"oneToOne\":false,\"privacyEmail\":\"privacy@example.com\"},\"kind\":\"group\",\"locale\":\"en\",\"occurrence\":{\"id\":\"sess1\",\"revision\":\"rev-7\",\"start\":\"2027-01-15T09:00:00.000000Z\"},\"scheme\":\"meetingus.consent-disclosure.v1\",\"version\":1,\"wordingId\":\"cm-recording-consent-v1-draft\"}",
+      "hash": "07059956ad76063b45f7caf8ea54c54c13ac1638c111b2db0fc3c6c94165f27c"
+    },
+    {
+      "name": "a series prompt with the product text digest",
+      "wordingId": "cm-recording-consent-v1-draft",
+      "locale": "de",
+      "version": 3,
+      "kind": "group",
+      "facts": {
+        "company": "Petamatic Limited",
+        "moderators": "CommittedMe moderators",
+        "privacyEmail": "privacy@example.com",
+        "groupName": "Morning group",
+        "approver": "mentor",
+        "missedMembersCanWatch": true,
+        "oneToOne": false
+      },
+      "textDigest": "3f1d2c0b9a8e7f6d5c4b3a2918070605f4e3d2c1b0a9f8e7d6c5b4a392817061",
+      "canonical": "{\"facts\":{\"approver\":\"mentor\",\"company\":\"Petamatic Limited\",\"groupName\":\"Morning group\",\"missedMembersCanWatch\":true,\"moderators\":\"CommittedMe moderators\",\"oneToOne\":false,\"privacyEmail\":\"privacy@example.com\"},\"kind\":\"group\",\"locale\":\"de\",\"scheme\":\"meetingus.consent-disclosure.v1\",\"textDigest\":\"3f1d2c0b9a8e7f6d5c4b3a2918070605f4e3d2c1b0a9f8e7d6c5b4a392817061\",\"version\":3,\"wordingId\":\"cm-recording-consent-v1-draft\"}",
+      "hash": "606386e4b025ca45230a729140a484225c6ae6274d87f7f1145c43d5e311e098"
+    },
+    {
+      "name": "a call prompt with a text digest; an offset start is read in UTC, nanoseconds cut to microseconds",
+      "wordingId": "w",
+      "locale": "en",
+      "version": 2,
+      "kind": "one_to_one",
+      "facts": {
+        "oneToOne": true
+      },
+      "textDigest": "3f1d2c0b9a8e7f6d5c4b3a2918070605f4e3d2c1b0a9f8e7d6c5b4a392817061",
+      "occurrence": {
+        "id": "m-2027-01",
+        "revision": "rév 2",
+        "start": "2027-03-01T18:30:15.123456789+01:00"
+      },
+      "canonical": "{\"facts\":{\"oneToOne\":true},\"kind\":\"one_to_one\",\"locale\":\"en\",\"occurrence\":{\"id\":\"m-2027-01\",\"revision\":\"rév 2\",\"start\":\"2027-03-01T17:30:15.123456Z\"},\"scheme\":\"meetingus.consent-disclosure.v1\",\"textDigest\":\"3f1d2c0b9a8e7f6d5c4b3a2918070605f4e3d2c1b0a9f8e7d6c5b4a392817061\",\"version\":2,\"wordingId\":\"w\"}",
+      "hash": "40dcf8029da8988385a6cba86c9dd65bf43a32dcad33b3fb6808917ba574a5ca"
+    }
+  ]
+}

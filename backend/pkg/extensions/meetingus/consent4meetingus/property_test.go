@@ -97,45 +97,53 @@ func (w *world) genStream(u c.UserID) []c.Event {
 }
 
 // naive is an independent oracle: it does not share code with Effective. It
-// works from the end of the stream backwards over plain predicates.
+// works from the end of the stream backwards over plain predicates: the
+// latest call-level event for the call and the latest series-level event,
+// whichever is later decides (a call refusal or withdrawal always blocks);
+// a deciding yes that does not count is not consent (PR 81 round 2).
 func naive(evs []c.Event, o c.Occurrence, cur c.Disclosure, at time.Time) bool {
-	counts := func(e c.Event) bool { // a call-level yes that counts
-		return e.Type == c.EventAnswered && e.Answer == c.AnswerYes && e.Scope.Kind == c.ScopeCall &&
-			e.Scope.Occurrence == o.ID && !e.At.After(at) && e.OccurrenceStart.Equal(o.Start)
+	callEv := func(e c.Event) bool {
+		return (e.Type == c.EventAnswered || e.Type == c.EventWithdrawn) && e.Scope.Kind == c.ScopeCall && e.Scope.Occurrence == o.ID
 	}
-	isBlock := func(e c.Event) bool {
-		callRef := e.Scope.Kind == c.ScopeCall && e.Scope.Occurrence == o.ID
-		return callRef && (e.Type == c.EventWithdrawn || e.Type == c.EventAnswered && e.Answer == c.AnswerNo)
+	seriesEv := func(e c.Event) bool {
+		return e.Type == c.EventAnswered && (e.Scope.Kind == c.ScopeSeries || e.Scope.Kind == c.ScopeNone) ||
+			e.Type == c.EventWithdrawn && e.Scope.Kind == c.ScopeSeries
 	}
-	// 1. a call-level block with no counting call yes after it wins.
-	for i := len(evs) - 1; i >= 0; i-- {
-		if counts(evs[i]) {
-			break
+	ci, si := -1, -1
+	for i := len(evs) - 1; i >= 0 && (ci < 0 || si < 0); i-- {
+		if ci < 0 && callEv(evs[i]) {
+			ci = i
 		}
-		if isBlock(evs[i]) {
+		if si < 0 && seriesEv(evs[i]) {
+			si = i
+		}
+	}
+	d := si
+	if ci >= 0 {
+		e := evs[ci]
+		if e.Type == c.EventWithdrawn || e.Answer == c.AnswerNo {
+			return false
+		}
+		if ci > si {
+			d = ci
+		}
+	}
+	if d < 0 {
+		return false
+	}
+	e := evs[d]
+	if e.Type != c.EventAnswered || e.Answer != c.AnswerYes || e.At.After(at) || cur.Hash == "" || e.Disclosure != cur {
+		return false
+	}
+	if e.Scope.Kind == c.ScopeCall && !e.OccurrenceStart.Equal(o.Start) {
+		return false
+	}
+	for _, later := range evs[d+1:] {
+		if later.Type == c.EventSuperseded {
 			return false
 		}
 	}
-	// 2. the last deciding event must be a counting yes under the current disclosure.
-	for i := len(evs) - 1; i >= 0; i-- {
-		e := evs[i]
-		switch {
-		case e.Type == c.EventWithdrawn && e.Scope.Kind == c.ScopeSeries,
-			e.Type == c.EventAnswered && e.Scope.Kind == c.ScopeNone:
-			return false
-		case counts(e), e.Type == c.EventAnswered && e.Scope.Kind == c.ScopeSeries && !e.At.After(at):
-			if e.Disclosure != cur || cur.Hash == "" {
-				return false
-			}
-			for _, later := range evs[i+1:] { // a later supersede to other content lapses it
-				if later.Type == c.EventSuperseded && later.Disclosure != e.Disclosure {
-					return false
-				}
-			}
-			return true
-		}
-	}
-	return false
+	return true
 }
 
 func TestProperties_AgainstIndependentOracle(t *testing.T) {

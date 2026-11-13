@@ -1,7 +1,9 @@
 // Package consenttest holds an in-memory consent4meetingus.Store for tests
-// only. It must not be wired into production code. It simulates
-// transactions faithfully: a transaction commits only if every stream head it
-// read or appended to is unchanged.
+// only, and the store conformance suite every implementation runs. It must
+// not be wired into production code. Memory simulates transactions
+// faithfully: a transaction commits only if every stream head it read or
+// appended to is unchanged, and, like Firestore, it rejects every read after
+// a write.
 package consenttest
 
 import (
@@ -70,8 +72,12 @@ func (m *Memory) RunTx(ctx context.Context, fn func(ctx context.Context, rw c.Re
 }
 
 // touch records the committed head at first touch and fails if it moved
-// since (an early abort, like a transaction that read stale data).
+// since (an early abort, like a transaction that read stale data). Any read
+// after a write fails.
 func (t *tx) touch(key c.StreamKey) ([]c.Event, error) {
+	if len(t.writes) > 0 {
+		return nil, c.ErrReadAfterWrite
+	}
 	t.m.mu.Lock()
 	defer t.m.mu.Unlock()
 	cur := t.m.streams[key]
@@ -93,7 +99,7 @@ func (t *tx) Head(ctx context.Context, key c.StreamKey) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return len(cur) + len(t.writes[key]), nil
+	return len(cur), nil
 }
 
 func (t *tx) Load(ctx context.Context, key c.StreamKey) ([]c.Event, error) {
@@ -104,28 +110,43 @@ func (t *tx) Load(ctx context.Context, key c.StreamKey) ([]c.Event, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(slices.Clone(cur), t.writes[key]...), nil
+	return slices.Clone(cur), nil
 }
 
 func (t *tx) Append(ctx context.Context, key c.StreamKey, expectedSeq int, events []c.Event) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if len(events) == 0 || expectedSeq < 0 {
+	if _, twice := t.writes[key]; twice || len(events) == 0 || expectedSeq < 0 {
 		return c.ErrInvalidAppend
 	}
-	cur, err := t.touch(key)
-	if err != nil {
-		return err
+	var head int
+	if h, read := t.reads[key]; read {
+		head = h
+	} else {
+		cur, err := t.touch(key) // the head read an Append does first
+		if err != nil {
+			return err
+		}
+		head = len(cur)
 	}
-	if len(cur)+len(t.writes[key]) != expectedSeq {
+	if head != expectedSeq {
 		return c.ErrSequenceConflict
 	}
+	stored := make([]c.Event, len(events))
 	for i, e := range events {
 		if e.Seq != expectedSeq+1+i {
 			return c.ErrSequenceGap
 		}
+		stored[i] = normalized(e)
 	}
-	t.writes[key] = append(t.writes[key], events...)
+	t.writes[key] = stored
 	return nil
+}
+
+// normalized is e as a conforming store returns it: every instant UTC at
+// microsecond precision.
+func normalized(e c.Event) c.Event {
+	e.OccurrenceStart, e.At, e.ClaimedAt = c.Normalize(e.OccurrenceStart), c.Normalize(e.At), c.Normalize(e.ClaimedAt)
+	return e
 }

@@ -515,7 +515,8 @@ func TestWallClockChecker(t *testing.T) {
 
 func TestSourceNeverReadsWallClock(t *testing.T) {
 	checked := 0
-	for _, dir := range []string{".", "../agenda4meetingus", "../room4meetingus", "../feed4meetingus", "../contract4meetingus"} {
+	for _, dir := range []string{".", "../agenda4meetingus", "../room4meetingus", "../feed4meetingus", "../contract4meetingus",
+		"../consent4meetingus", "../consent4meetingus/consenttest", "../consentstore4meetingus", "../roomconsent4meetingus"} {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			t.Fatal(err)
@@ -531,7 +532,7 @@ func TestSourceNeverReadsWallClock(t *testing.T) {
 			checked++
 		}
 	}
-	if checked < 20 {
+	if checked < 30 {
 		t.Fatal("sources not found", checked)
 	}
 }

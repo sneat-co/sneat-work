@@ -408,13 +408,16 @@ a voter list) used to rewrite the past: final slots changed and
 `timelineVersion` went down. The plan is now pinned on the epoch's gate:
 
 - Every entry reads the product's plan in its own read-only transaction
-  BEFORE tx1 (R2-M1, 2026-11-13, pending founder confirmation): a failing or
-  absent plan source never blocks entry and never yields `refused_service`.
-  On an error the entry logs at ERROR, carries no plan, keeps the gate's
-  pin (or none) and is admitted as usual; the agenda then reports
-  `plan_unavailable` until a pin exists (roomagenda4meetingus).
-- tx1 (both when it creates the epoch and when it joins one) puts the read
-  on the gate as `GateRecord.AgendaPlan`: the plan's exact JSON (UTC
+  AFTER tx1 admitted the requester and before tx2 (R3-m3: a non-member, an
+  entry before the opening or any other tx1 refusal causes no plan read;
+  decision 7 holds for the plan too). A failing or absent plan source never
+  blocks entry and never yields `refused_service` (R2-M1, 2026-11-13,
+  pending founder confirmation). On an error the entry logs at ERROR,
+  carries no plan, keeps the gate's pin (or none) and is admitted as usual;
+  the agenda then reports `plan_unavailable` until a pin exists
+  (roomagenda4meetingus).
+- tx2 (its admission and its refusal writes alike) puts the read on the
+  gate as `GateRecord.AgendaPlan`: the plan's exact JSON (UTC
   instants, so nil and empty lists and every duration survive any store),
   its SHA-256 and `pinnedAt` = the instant the plan was read. Rules, checked
   with the transaction's own clock read just before its writes (the commit

@@ -59,9 +59,10 @@ func (p *PinnedPlan) Frozen(startsAt, now time.Time) bool {
 }
 
 // readAgendaPlan reads the product's plan for this entry in its own
-// read-only transaction BEFORE tx1 (PR 79 R2-M1): a failing plan source
-// never blocks entry. On an error (logged) or without an agenda the entry
-// carries no plan and tx1 keeps whatever pin the gate has.
+// read-only transaction, AFTER tx1 admitted the requester and before tx2
+// (PR 79 R3-m3: a non-member causes no plan read; R2-M1: a failing plan
+// source never blocks entry). On an error (logged) or without an agenda the
+// entry carries no plan and tx2 keeps whatever pin the gate has.
 func (e *entry) readAgendaPlan(ctx context.Context) {
 	if e.b.Agenda == nil {
 		return
@@ -80,8 +81,8 @@ func (e *entry) readAgendaPlan(ctx context.Context) {
 	e.plan = PinPlan(p, at)
 }
 
-// pinAgenda puts the entry's plan read on gate, inside tx1 just before its
-// writes: only while the transaction's own clock (re-read here, at commit
+// pinAgenda puts the entry's plan read on gate, inside tx2 just before its
+// writes (R3-m3): only while the transaction's own clock (re-read here, at commit
 // time) is before StartsAt, and only when the read is newer than the gate's
 // pin; with no pin at all the first entry pins whenever it commits. A
 // transaction that commits at or after StartsAt never replaces a pin

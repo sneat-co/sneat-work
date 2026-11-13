@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Zero-count coverage gate for the meetingus room and agenda packages.
+# Zero-count coverage gate for the meetingus room, agenda and consent packages.
 #
 # Runs the packages' tests RUNS times (default 10) with a coverage profile
 # and fails when any block has a zero count in any run (summed over the
@@ -14,7 +14,8 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root/backend" || exit 2
 out="$(mktemp -d)"
 m=./pkg/extensions/meetingus
-pkgs="$m $m/agenda4meetingus $m/contract4meetingus/... $m/feed4meetingus $m/room4meetingus $m/roomagenda4meetingus $m/api4meetingus"
+pkgs="$m $m/agenda4meetingus $m/contract4meetingus/... $m/feed4meetingus $m/room4meetingus $m/roomagenda4meetingus $m/api4meetingus
+  $m/consent4meetingus/... $m/consentstore4meetingus $m/roomconsent4meetingus"
 bad=0
 for i in $(seq 1 "$runs"); do
   # shellcheck disable=SC2086 # pkgs is a word list

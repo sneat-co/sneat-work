@@ -82,6 +82,8 @@ type computed struct {
 	// pinned: the plan is the epoch's pin; changed: the live plan differs;
 	// unavailable: the plan source failed, the plan is the last pin (R2-M1).
 	pinned, changed, unavailable bool
+	// logBytes is the stored adjustment log's size (the byte budget, R3-m1).
+	logBytes int
 }
 
 // allowed derives the viewer's flags from the one result (no Compute).
@@ -91,7 +93,7 @@ func (cp computed) allowed(viewer string) Allowed {
 	}
 	res, adjs, now := cp.res, cp.in.Adjustments, cp.in.Now
 	ok := func(k agenda.AdjustmentKind, order []string) bool {
-		if reason, _ := budget(adjs, res, viewer, k, now); reason != "" {
+		if reason, _ := budget(adjs, res, viewer, k, now, cp.logBytes); reason != "" {
 			return false
 		}
 		return res.Check(k, viewer, order) == ""
@@ -104,8 +106,20 @@ func (cp computed) allowed(viewer string) Allowed {
 }
 
 // timeline is the result's wire timeline with the room's review reason.
+// After the start, a timeline computed without a pin is provisional as a
+// whole and no slot of it is final (PR 79 R3-m2): the first pin may still
+// differ from the live plan it was computed from, so nothing shown before
+// the pin may be presented as decided.
 func (cp computed) timeline() agenda.Timeline {
 	tl := cp.res.Timeline()
+	if !cp.pinned && !cp.in.Now.Before(cp.in.Start) {
+		tl.Provisional = true
+		for i := range tl.Slots {
+			if sl := &tl.Slots[i]; sl.Final {
+				sl.Final, sl.Provisional, sl.ProvisionalUntil = false, true, nil
+			}
+		}
+	}
 	if cp.changed {
 		tl.NeedsReview, tl.ReviewReasons = true, append(slices.Clone(tl.ReviewReasons), ReviewPlanChanged)
 	}

@@ -14,9 +14,11 @@ import (
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/extension"
+	consent "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/consent4meetingus"
 	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
 	p "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/provider4meetingus"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/room4meetingus"
+	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/roomconsent4meetingus"
 	"github.com/strongo/validation"
 )
 
@@ -179,10 +181,22 @@ func retryAfter(w http.ResponseWriter, d time.Duration) int64 {
 	return secs
 }
 
+// NotPersistedRetry is the Retry-After of a not_persisted refusal or
+// withdrawal: the client retries the same body until it is stored.
+const NotPersistedRetry = 2 * time.Second
+
 // writeError writes a fixed, secret-free error body.
 func writeError(w http.ResponseWriter, err error) {
 	var rl *room4meetingus.RateLimitedError
 	switch {
+	case errors.Is(err, consent.ErrBlockingNotPersisted):
+		// a refusal or withdrawal was NOT stored: the client must keep
+		// retrying it; held says the room blocks recording with the person
+		// in the meeting meanwhile
+		var np *roomconsent4meetingus.NotPersistedError
+		held := errors.As(err, &np) && np.Held
+		retryAfter(w, NotPersistedRetry)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "not_persisted", "held": held})
 	case errors.Is(err, room4meetingus.ErrInvalidRequest):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 	case errors.As(err, &rl):

@@ -31,11 +31,17 @@ const (
 	ErrDisclosureMismatch Err = "disclosure_mismatch"
 	ErrSequenceConflict   Err = "sequence_conflict"
 	ErrInvalidAppend      Err = "invalid_append"
+	// ErrReadAfterWrite: a Head or Load after an Append in the same
+	// transaction (Firestore rejects reads after writes; so does every
+	// conforming store, the in-memory one included).
+	ErrReadAfterWrite Err = "read_after_write"
 
-	// ErrBlockingNotPersisted means a withdrawal or refusal could not be
-	// recorded. The caller MUST treat the person's consent state as UNKNOWN:
-	// stop any recording and forbid starting one until the command is
-	// persisted (retry) or the person is removed from the call.
+	// ErrBlockingNotPersisted means a withdrawal or refusal may not have
+	// been recorded (after an ambiguous commit it may in fact be stored):
+	// retry with the SAME command id, which replays if it was. Until then
+	// the caller MUST treat the person's consent state as UNKNOWN: stop any
+	// recording and forbid starting one until the command is persisted or
+	// the person is removed from the call.
 	ErrBlockingNotPersisted Err = "blocking_not_persisted"
 )
 
