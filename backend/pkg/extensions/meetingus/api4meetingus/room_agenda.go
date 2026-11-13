@@ -34,12 +34,30 @@ func RegisterAgendaRoutes(handle extension.HTTPHandleFunc, svc AgendaService) {
 // contact ids of up to 128 characters.
 const maxAgendaAdjustBody = 40 << 10
 
-// RoomAgendaAdjustRequest is the room_agenda_adjust body.
+// RoomAgendaRequest is the room_agenda body. ETag is the etag of the view
+// the client holds: when current, the answer is {notModified, serverNow}.
+type RoomAgendaRequest struct {
+	RoomRequest
+	ETag string `json:"etag,omitempty"`
+}
+
+// SlotRef is the current slot a slot action was based on.
+type SlotRef struct {
+	ID      string `json:"id"`
+	Attempt int    `json:"attempt"`
+}
+
+// RoomAgendaAdjustRequest is the room_agenda_adjust body (wire table in
+// roomagenda4meetingus/README.md).
 type RoomAgendaAdjustRequest struct {
 	RoomRequest
-	RequestID      string `json:"requestID"`
-	Kind           string `json:"kind"`
-	BasedOnVersion int64  `json:"basedOnVersion"`
+	RequestID string `json:"requestID"`
+	Kind      string `json:"kind"`
+	// BasedOnSlot is required for extend_60, done and skip (the current
+	// slot's id and attempt); BasedOnVersion is checked for reorder and
+	// early_end_propose.
+	BasedOnSlot    *SlotRef `json:"basedOnSlot,omitempty"`
+	BasedOnVersion int64    `json:"basedOnVersion"`
 	// Vote (approve|decline) and RequestedAt (the voted request's
 	// requestedAt, as the timeline gave it) are for early_end_vote only.
 	Vote        string     `json:"vote,omitempty"`
@@ -59,19 +77,13 @@ func (r RoomAgendaAdjustRequest) Validate() error {
 	return r.RoomRequest.Validate()
 }
 
-// RoomAgendaAdjustResponse is the room_agenda_adjust body.
-type RoomAgendaAdjustResponse struct {
-	Outcome string `json:"outcome"`
-	Reason  string `json:"reason,omitempty"`
-	// RetryAfter is set (whole seconds, at least 1) for a retry refusal; the
-	// same value is sent as the Retry-After header.
-	RetryAfter *int64                    `json:"retryAfter,omitempty"`
-	View       roomagenda4meetingus.View `json:"view"`
-}
+// RoomAgendaAdjustResponse is the room_agenda_adjust body. RetryAfter
+// (whole seconds, at least 1) is also sent as the Retry-After header.
+type RoomAgendaAdjustResponse = roomagenda4meetingus.AdjustWire
 
 func roomAgenda(svc AgendaService) http.HandlerFunc {
-	return roomEndpoint(func(ctx context.Context, w http.ResponseWriter, userID string, req RoomRequest) (any, error) {
-		v, err := svc.Agenda(ctx, roomagenda4meetingus.Request{UserID: userID, Location: req.location()})
+	return roomEndpoint(func(ctx context.Context, w http.ResponseWriter, userID string, req RoomAgendaRequest) (any, error) {
+		v, err := svc.Agenda(ctx, roomagenda4meetingus.Request{UserID: userID, Location: req.location(), ETag: req.ETag})
 		if err != nil {
 			return nil, err
 		}
@@ -86,6 +98,9 @@ func roomAgendaAdjust(svc AgendaService) http.HandlerFunc {
 	return roomEndpointMax(maxAgendaAdjustBody, func(ctx context.Context, w http.ResponseWriter, userID string, req RoomAgendaAdjustRequest) (any, error) {
 		in := roomagenda4meetingus.AdjustRequest{UserID: userID, Location: req.location(), RequestID: req.RequestID,
 			Kind: roomagenda4meetingus.Kind(req.Kind), Vote: req.Vote, BasedOnVersion: req.BasedOnVersion, Order: req.Order}
+		if req.BasedOnSlot != nil {
+			in.BasedOnSlot = &roomagenda4meetingus.SlotRef{ID: req.BasedOnSlot.ID, Attempt: req.BasedOnSlot.Attempt}
+		}
 		if req.RequestedAt != nil {
 			in.RequestedAt = *req.RequestedAt
 		}
@@ -93,10 +108,9 @@ func roomAgendaAdjust(svc AgendaService) http.HandlerFunc {
 		if err != nil {
 			return nil, err
 		}
-		out := RoomAgendaAdjustResponse{Outcome: string(res.Outcome), Reason: res.Reason, View: res.View}
-		if res.Reason == roomagenda4meetingus.ReasonRetry {
-			secs := retryAfter(w, res.RetryAfter)
-			out.RetryAfter = &secs
+		out := res.Wire()
+		if out.RetryAfter != nil {
+			retryAfter(w, res.RetryAfter)
 		}
 		return out, nil
 	})

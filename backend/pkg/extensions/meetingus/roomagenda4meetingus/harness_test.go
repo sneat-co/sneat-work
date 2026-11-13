@@ -511,6 +511,9 @@ func (e *env) adjust(uid string, kind Kind, mod ...func(*AdjustRequest)) AdjustR
 	reqN++
 	req := AdjustRequest{UserID: uid, Location: loc, RequestID: fmt.Sprintf("adjust-request-%06d", reqN), Kind: kind,
 		BasedOnVersion: v.Timeline.TimelineVersion}
+	if slotKind(kind) {
+		req.BasedOnSlot = slotRef(v)
+	}
 	if kind == KindEarlyEndVote {
 		req.Vote = VoteApprove
 		for _, ee := range v.Timeline.EarlyEnds {
@@ -556,4 +559,12 @@ func facadeless() context.Context {
 	return facade.WithSneatDBProvider(context.Background(), func(context.Context) (dal.DB, error) {
 		return nil, errors.New("no database")
 	})
+}
+
+// slotRef is the current slot of v (a placeholder when none).
+func slotRef(v View) *SlotRef {
+	if i := v.Timeline.CurrentIndex; i >= 0 {
+		return &SlotRef{ID: v.Timeline.Slots[i].ID, Attempt: v.Timeline.Slots[i].Attempt}
+	}
+	return &SlotRef{ID: "none", Attempt: 1}
 }

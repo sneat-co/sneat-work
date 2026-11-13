@@ -58,16 +58,27 @@ func New(room *room4meetingus.Service, feed *feed4meetingus.Feed) *Service {
 type Request struct {
 	UserID string
 	room4meetingus.Location
+	// ETag is the etag of the view the client holds ("" for none): when it
+	// is the current view's, the answer is notModified (M2).
+	ETag string
 }
 
-// snapshot is one consistent read of a room's agenda state at one instant.
+// ReviewPlanChanged is the review reason of a live plan that differs from
+// the pinned one (B1): the difference is ignored, the session is flagged.
+const ReviewPlanChanged = "plan_changed"
+
+// snapshot is one consistent read of a room's agenda state at one instant:
+// one Compute, from which every viewer's view is derived (m5).
 type snapshot struct {
 	at     time.Time
 	reason c.Reason // schedule_unavailable: no timeline
-	in     agenda.Input
-	res    agenda.Result
-	mu     sync.Mutex
-	views  map[string]View // per viewer contact id
+	cp     computed
+	// epoch and conns are what the adjustment transaction validates against
+	// (m6): the connection facts of the snapshot, at most CacheTTL old.
+	epoch int
+	conns map[string][]agenda.Interval
+	mu    sync.Mutex
+	views map[string]View // per viewer contact id
 }
 
 func (s *snapshot) view(viewer string) View {
@@ -76,49 +87,93 @@ func (s *snapshot) view(viewer string) View {
 	if v, ok := s.views[viewer]; ok {
 		return v
 	}
-	v := view(s.in, s.res, viewer)
+	v := s.cp.view(viewer)
 	s.views[viewer] = v
 	return v
 }
 
 // state is what one transaction reads about a room.
 type state struct {
-	plan  c.AgendaPlan
-	epoch int
-	gate  *room4meetingus.GateRecord
-	log   LogRecord
-	conns map[string][]agenda.Interval
+	plan c.AgendaPlan
+	// pinned: plan is the epoch's frozen pin; changed: the live plan's hash
+	// differs from it; bad: the pin cannot be decoded (fail closed).
+	pinned, changed, bad bool
+	epoch                int
+	gate                 *room4meetingus.GateRecord
+	gateRec              record.Record
+	log                  LogRecord
+	conns                map[string][]agenda.Interval
 }
 
-// read reads the room's agenda state through tx at now: the product's plan,
-// the current epoch's gate, adjustment log and connection facts. It only
-// reads.
-func (s *Service) read(ctx context.Context, tx dal.ReadTransaction, b room4meetingus.ProductBinding, loc room4meetingus.Location, now time.Time) (state, error) {
-	plan, err := b.Agenda.AgendaPlan(ctx, room4meetingus.ReadOnly(tx), c.Subject{Product: loc.Product, SpaceID: loc.SpaceID, MeetingID: loc.MeetingID})
+func (s *Service) livePlan(ctx context.Context, tx dal.ReadTransaction, b room4meetingus.ProductBinding, loc room4meetingus.Location) (c.AgendaPlan, error) {
+	p, err := b.Agenda.AgendaPlan(ctx, room4meetingus.ReadOnly(tx), c.Subject{Product: loc.Product, SpaceID: loc.SpaceID, MeetingID: loc.MeetingID})
 	if err != nil {
-		return state{}, fmt.Errorf("agenda plan: %w", err)
+		return c.AgendaPlan{}, fmt.Errorf("agenda plan: %w", err)
 	}
-	st := state{plan: plan, conns: map[string][]agenda.Interval{}}
+	return p, nil
+}
+
+// readEpoch reads the epoch's gate and adjustment log through tx.
+func readEpoch(ctx context.Context, tx dal.ReadTransaction, loc room4meetingus.Location, st *state) error {
+	st.gate = &room4meetingus.GateRecord{}
+	st.gateRec = record.NewRecordWithData(room4meetingus.EpochKey(loc, st.epoch), st.gate)
+	logRec := record.NewRecordWithData(LogKey(loc, st.epoch), &st.log)
+	if err := tx.GetMulti(ctx, []record.Record{st.gateRec, logRec}); err != nil {
+		return err
+	}
+	if !st.gateRec.Exists() {
+		return fmt.Errorf("epoch %d has no gate", st.epoch)
+	}
+	return nil
+}
+
+// resolvePlan sets the plan the agenda uses at now (B1): the epoch's pin
+// once it is frozen (from the start), else the live plan. compare reads the
+// live plan too, to flag plan_changed (the read path; the adjustment
+// transaction does not read the live plan once pinned, m6).
+func (s *Service) resolvePlan(ctx context.Context, tx dal.ReadTransaction, b room4meetingus.ProductBinding, loc room4meetingus.Location,
+	st *state, now time.Time, compare bool) error {
+	if st.gate == nil || !st.gate.AgendaPlan.Frozen(st.gate.StartsAt, now) {
+		p, err := s.livePlan(ctx, tx, b, loc)
+		st.plan = p
+		return err
+	}
+	pin := st.gate.AgendaPlan
+	p, err := pin.Plan()
+	st.plan, st.pinned, st.bad = p, true, err != nil
+	if compare {
+		live, err := s.livePlan(ctx, tx, b, loc)
+		if err != nil {
+			return err
+		}
+		st.changed = room4meetingus.PlanHash(live) != pin.Hash
+	}
+	return nil
+}
+
+// read reads the room's agenda state through tx at now for a snapshot: the
+// current epoch's gate (once) and adjustment log, the plan (pinned or live)
+// and the connection facts. It only reads.
+func (s *Service) read(ctx context.Context, tx dal.ReadTransaction, b room4meetingus.ProductBinding, loc room4meetingus.Location, now time.Time) (state, error) {
+	st := state{conns: map[string][]agenda.Interval{}}
 	room := &room4meetingus.RoomRecord{}
 	roomRec := record.NewRecordWithData(room4meetingus.RoomKey(loc), room)
 	if err := tx.GetMulti(ctx, []record.Record{roomRec}); err != nil {
 		return state{}, err
 	}
-	if !roomRec.Exists() || room.CurrentEpoch < 1 {
-		return st, nil // nobody has entered yet: no evidence, no adjustments
+	if roomRec.Exists() && room.CurrentEpoch >= 1 {
+		st.epoch = room.CurrentEpoch
+		if err := readEpoch(ctx, tx, loc, &st); err != nil {
+			return state{}, err
+		}
 	}
-	st.epoch = room.CurrentEpoch
-	gate := &room4meetingus.GateRecord{}
-	gateRec := record.NewRecordWithData(room4meetingus.EpochKey(loc, st.epoch), gate)
-	logRec := record.NewRecordWithData(LogKey(loc, st.epoch), &st.log)
-	if err := tx.GetMulti(ctx, []record.Record{gateRec, logRec}); err != nil {
+	if err := s.resolvePlan(ctx, tx, b, loc, &st, now, true); err != nil {
 		return state{}, err
 	}
-	if !gateRec.Exists() {
-		return state{}, fmt.Errorf("epoch %d has no gate", st.epoch)
+	if st.gate == nil {
+		return st, nil // nobody has entered yet: no evidence, no adjustments
 	}
-	st.gate = gate
-	facts, err := s.feed.FactsIn(ctx, tx, loc, st.epoch, now)
+	facts, err := s.feed.FactsOf(ctx, tx, loc, st.epoch, *st.gate, now)
 	if err != nil {
 		return state{}, err
 	}
@@ -127,13 +182,13 @@ func (s *Service) read(ctx context.Context, tx dal.ReadTransaction, b room4meeti
 }
 
 // compute evaluates the state at now with the extra adjustments appended.
-func (st state) compute(loc room4meetingus.Location, now time.Time, extra ...agenda.Adjustment) (agenda.Input, agenda.Result, bool) {
-	if !validPlan(st.plan, loc, st.gate, Grace) {
-		return agenda.Input{}, agenda.Result{}, false
+func (st state) compute(loc room4meetingus.Location, now time.Time, extra ...agenda.Adjustment) (computed, bool) {
+	if st.bad || !validPlan(st.plan, loc, st.gate, Grace) {
+		return computed{}, false
 	}
 	in := buildInput(st.plan, st.conns, append(st.log.adjustments(), extra...), Grace, now)
 	res, err := compute(in)
-	return in, res, err == nil
+	return computed{in: in, res: res, pinned: st.pinned, changed: st.changed}, err == nil
 }
 
 func (s *Service) binding(loc room4meetingus.Location) (room4meetingus.ProductBinding, bool) {
@@ -156,11 +211,11 @@ func unavailable(err error) error {
 	return fmt.Errorf("%w: %w", room4meetingus.ErrServiceUnavailable, err)
 }
 
-// Agenda returns the viewer's agenda. It never writes: authority is asked on
-// every request; the room's state is read at most once per CacheTTL per
-// process (single-flight), and the timeline is evaluated at that read's
-// instant (serverNow), so a view is at most CacheTTL old and always
-// self-consistent.
+// Agenda returns the viewer's agenda. It never writes (not even a plan
+// pin): authority is asked on every request; the room's state is read at
+// most once per CacheTTL per process (single-flight), and the timeline is
+// evaluated at that read's instant (serverNow), so a view is at most
+// CacheTTL old and always self-consistent.
 func (s *Service) Agenda(ctx context.Context, req Request) (View, error) {
 	if !room4meetingus.ValidID(req.UserID) || !req.Valid() {
 		return View{}, room4meetingus.ErrInvalidRequest
@@ -193,7 +248,11 @@ func (s *Service) Agenda(ctx context.Context, req Request) (View, error) {
 	if snap.reason != "" {
 		return reasonView(snap.reason), nil
 	}
-	return snap.view(m.ContactID), nil
+	v := snap.view(m.ContactID)
+	if req.ETag != "" && req.ETag == v.ETag {
+		return notModified(v), nil
+	}
+	return v, nil
 }
 
 func (s *Service) load(ctx context.Context, b room4meetingus.ProductBinding, loc room4meetingus.Location) (*snapshot, error) {
@@ -207,9 +266,9 @@ func (s *Service) load(ctx context.Context, b room4meetingus.ProductBinding, loc
 	if err != nil {
 		return nil, err
 	}
-	snap := &snapshot{at: at, views: map[string]View{}}
+	snap := &snapshot{at: at, views: map[string]View{}, epoch: st.epoch, conns: st.conns}
 	var valid bool
-	if snap.in, snap.res, valid = st.compute(loc, at); !valid {
+	if snap.cp, valid = st.compute(loc, at); !valid {
 		logus.Errorf(ctx, "roomagenda4meetingus: invalid agenda plan for %s/%s/%s", loc.Product, loc.SpaceID, loc.MeetingID)
 		snap.reason = c.ReasonScheduleUnavailable
 	}

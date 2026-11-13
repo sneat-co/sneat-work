@@ -50,7 +50,7 @@ const roomBody = `{"product":"commitius","spaceID":"s1","meetingID":"m1"}`
 func TestRoomAgendaEndpoint(t *testing.T) {
 	setupMockVerify(t)
 	tl := agenda.Timeline{ServerNow: "2027-01-15T09:00:00.000Z", Phase: agenda.PhaseStructured, TimelineVersion: 7}
-	f := &fakeAgenda{view: roomagenda4meetingus.View{Viewer: "c-u1", Timeline: &tl, Allowed: &roomagenda4meetingus.Allowed{Skip: true}, ETag: "abc"}}
+	f := &fakeAgenda{view: roomagenda4meetingus.View{Viewer: &roomagenda4meetingus.Viewer{ParticipantID: "c-u1"}, Timeline: &tl, Allowed: &roomagenda4meetingus.Allowed{Skip: true}, ETag: "abc"}}
 	r := agendaRoutes(f)
 	if len(r) != 2 {
 		t.Fatal(r)
@@ -60,9 +60,14 @@ func TestRoomAgendaEndpoint(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != http.StatusOK || rec.Header().Get("ETag") != `"abc"` {
 		t.Fatal(rec.Code, rec.Body.String(), err)
 	}
-	if got["viewer"] != "c-u1" || got["etag"] != "abc" || got["timeline"].(map[string]any)["timelineVersion"] != 7.0 ||
+	if got["viewer"].(map[string]any)["participantId"] != "c-u1" || got["etag"] != "abc" || f.gotV.ETag != "" || got["timeline"].(map[string]any)["timelineVersion"] != 7.0 ||
 		got["allowed"].(map[string]any)["skip"] != true || f.gotV.UserID != "u1" || f.gotV.MeetingID != "m1" {
 		t.Fatal(got, f.gotV)
+	}
+	f.view = roomagenda4meetingus.View{NotModified: true, ServerNow: "2027-01-15T09:00:01.000Z"}
+	rec = call(t, r[RoomAgendaPath], `{"product":"commitius","spaceID":"s1","meetingID":"m1","etag":"abc"}`)
+	if rec.Body.String() != `{"notModified":true,"serverNow":"2027-01-15T09:00:01.000Z"}` || f.gotV.ETag != "abc" || rec.Header().Get("ETag") != "" {
+		t.Fatal(rec.Body.String(), f.gotV)
 	}
 	f.view = roomagenda4meetingus.View{Reason: c.ReasonNotFound, Class: c.ClassPolicy}
 	if rec = call(t, r[RoomAgendaPath], roomBody); rec.Code != http.StatusOK || rec.Body.String() != `{"reason":"not_found","class":"policy"}` ||
@@ -87,12 +92,12 @@ func TestRoomAgendaEndpoint(t *testing.T) {
 func TestRoomAgendaAdjustEndpoint(t *testing.T) {
 	setupMockVerify(t)
 	f := &fakeAgenda{adjust: roomagenda4meetingus.AdjustResult{Outcome: roomagenda4meetingus.OutcomeApplied,
-		View: roomagenda4meetingus.View{Viewer: "c-u1", ETag: "e1"}}}
+		View: roomagenda4meetingus.View{Viewer: &roomagenda4meetingus.Viewer{ParticipantID: "c-u1"}, ETag: "e1"}}}
 	h := agendaRoutes(f)[RoomAgendaAdjustPath]
 	body := `{"product":"commitius","spaceID":"s1","meetingID":"m1","requestID":"adjust-request-0001","kind":"early_end_vote",` +
 		`"basedOnVersion":12,"vote":"approve","requestedAt":"2027-01-15T09:03:20.000Z"}`
 	rec := call(t, h, body)
-	if rec.Code != http.StatusOK || rec.Body.String() != `{"outcome":"applied","view":{"viewer":"c-u1","etag":"e1"}}` {
+	if rec.Code != http.StatusOK || rec.Body.String() != `{"outcome":"applied","view":{"viewer":{"participantId":"c-u1"},"etag":"e1"}}` {
 		t.Fatal(rec.Code, rec.Body.String())
 	}
 	want := time.Date(2027, 1, 15, 9, 3, 20, 0, time.UTC)
@@ -109,6 +114,18 @@ func TestRoomAgendaAdjustEndpoint(t *testing.T) {
 	rec = call(t, h, `{"product":"commitius","spaceID":"s1","meetingID":"m1","requestID":"adjust-request-0002","kind":"reorder","order":`+string(ob)+`}`)
 	if rec.Code != http.StatusOK || len(f.gotA.Order) != 256 || !f.gotA.RequestedAt.IsZero() {
 		t.Fatal(rec.Code)
+	}
+	if f.gotA.BasedOnSlot != nil {
+		t.Fatal("no basedOnSlot sent")
+	}
+	call(t, h, `{"product":"commitius","spaceID":"s1","meetingID":"m1","requestID":"adjust-request-0003","kind":"skip","basedOnSlot":{"id":"turn-c-u1","attempt":2}}`)
+	if s := f.gotA.BasedOnSlot; s == nil || s.ID != "turn-c-u1" || s.Attempt != 2 {
+		t.Fatalf("%+v", s)
+	}
+	f.adjust = roomagenda4meetingus.AdjustResult{Outcome: roomagenda4meetingus.OutcomeRefused, Reason: roomagenda4meetingus.ReasonAdjustmentLimit,
+		RetryAfter: 29 * time.Second}
+	if rec = call(t, h, body); rec.Header().Get("Retry-After") != "29" || !strings.Contains(rec.Body.String(), `"retryAfter":29`) {
+		t.Fatal("cooldown", rec.Body.String(), rec.Header())
 	}
 	f.adjust = roomagenda4meetingus.AdjustResult{Outcome: roomagenda4meetingus.OutcomeRefused, Reason: roomagenda4meetingus.ReasonRetry,
 		RetryAfter: 1500 * time.Millisecond}

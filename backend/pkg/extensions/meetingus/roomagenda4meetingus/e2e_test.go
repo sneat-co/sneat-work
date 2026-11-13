@@ -49,26 +49,29 @@ func TestEndToEndThreeMembers(t *testing.T) {
 	tl := v.Timeline
 	if tl.Phase != agenda.PhaseNotStarted || len(tl.Slots) != 5 || tl.Slots[0].ID != OpeningSlotID || tl.Slots[4].ID != ClosingSlotID ||
 		tl.Slots[1].OwnerID != first || tl.Slots[2].OwnerID != second || tl.Slots[3].OwnerID != third ||
-		!slices.Equal(tl.Observers, []string{"c-mentor1"}) || v.Viewer != "c-u1" ||
-		*v.Allowed != (Allowed{SetMaster: true}) {
+		!slices.Equal(tl.Observers, []string{"c-mentor1"}) || v.Viewer.ParticipantID != "c-u1" ||
+		*v.Allowed != (Allowed{MasterSet: true}) {
 		t.Fatalf("T-4m: %+v %+v", tl, v.Allowed)
 	}
-	if mv := e.view("mentor1"); *mv.Allowed != (Allowed{}) || mv.Viewer != "c-mentor1" {
+	if mv := e.view("mentor1"); *mv.Allowed != (Allowed{}) || mv.Viewer.ParticipantID != "c-mentor1" {
 		t.Fatalf("observer allowed %+v", mv.Allowed)
 	}
 	refusedWith(t, e.adjust("mentor1", KindMasterSet), string(agenda.ErrNotEligible))
 
-	// T+0: u1 takes the master seat; a second taker is refused
+	// T+0: u1 takes the master seat; a second taker acted on a view with a
+	// free seat: stale (m1), with the fresh view
 	e.at(0)
-	if v = e.applied("u1", KindMasterSet); v.Timeline.Master != "c-u1" || v.Allowed.SetMaster || !v.Allowed.ReleaseMaster {
+	if v = e.applied("u1", KindMasterSet); v.Timeline.Master != "c-u1" || v.Allowed.MasterSet || !v.Allowed.MasterRelease {
 		t.Fatalf("T+0 %+v", v)
 	}
-	refusedWith(t, e.adjust("u2", KindMasterSet), string(agenda.ErrMasterAlreadySet))
+	if r := e.adjust("u2", KindMasterSet); r.Outcome != OutcomeStale || r.View.Timeline.Master != "c-u1" {
+		t.Fatalf("second master %+v", r)
+	}
 
 	// T+61: the first turn runs (provisional until T+90)
 	e.at(61 * time.Second)
 	v = e.view("u1")
-	if v.Timeline.Speaker != first || !v.Timeline.Provisional || !v.Allowed.Skip || !v.Allowed.Extend || !v.Allowed.Pause ||
+	if v.Timeline.Speaker != first || !v.Timeline.Provisional || !v.Allowed.Skip || !v.Allowed.Extend60 || !v.Allowed.Pause ||
 		!v.Allowed.Reorder || v.Allowed.Resume || v.Allowed.Done != (first == "c-u1") {
 		t.Fatalf("T+61 %+v %+v", v.Timeline.Speaker, v.Allowed)
 	}
@@ -87,7 +90,7 @@ func TestEndToEndThreeMembers(t *testing.T) {
 	// T+100: the master extends the second turn once
 	e.at(100 * time.Second)
 	v = e.applied("u1", KindExtend60)
-	if s := slotByID(t, v, TurnSlotPrefix+second, 1); !s.Extended || *s.End != wireAt(90*time.Second+4*time.Minute+agenda.ExtensionDuration) || v.Allowed.Extend {
+	if s := slotByID(t, v, TurnSlotPrefix+second, 1); !s.Extended || *s.End != wireAt(90*time.Second+4*time.Minute+agenda.ExtensionDuration) || v.Allowed.Extend60 {
 		t.Fatalf("T+100 %+v", s)
 	}
 	refusedWith(t, e.adjust("u1", KindExtend60), string(agenda.ErrAlreadyExtended))
@@ -117,15 +120,15 @@ func TestEndToEndThreeMembers(t *testing.T) {
 	e.at(200 * time.Second)
 	v = e.applied("u2", KindEarlyEndPropose)
 	if len(v.Timeline.EarlyEnds) != 1 || v.Timeline.EarlyEnds[0].Outcome != agenda.EarlyEndPending ||
-		!slices.Equal(slices.Sorted(slices.Values(v.Timeline.EarlyEnds[0].Voters)), []string{"c-u1", "c-u2", "c-u3"}) || v.Allowed.Vote || v.Allowed.ProposeEnd {
+		!slices.Equal(slices.Sorted(slices.Values(v.Timeline.EarlyEnds[0].Voters)), []string{"c-u1", "c-u2", "c-u3"}) || v.Allowed.EarlyEndVote || v.Allowed.EarlyEndPropose {
 		t.Fatalf("T+200 %+v %+v", v.Timeline.EarlyEnds, v.Allowed)
 	}
-	if mv := e.view("mentor1"); mv.Allowed.Vote {
+	if mv := e.view("mentor1"); mv.Allowed.EarlyEndVote {
 		t.Fatal("observer may vote")
 	}
 	refusedWith(t, e.adjust("mentor1", KindEarlyEndVote), string(agenda.ErrNotVoter))
 	e.at(210 * time.Second)
-	if uv := e.view("u1"); !uv.Allowed.Vote {
+	if uv := e.view("u1"); !uv.Allowed.EarlyEndVote {
 		t.Fatal("u1 may vote")
 	}
 	e.applied("u1", KindEarlyEndVote)

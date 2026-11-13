@@ -12,11 +12,56 @@ import (
 const (
 	adjustmentsCollection = "agendaAdjustments"
 	logDocID              = "log"
-	// MaxAdjustments bounds the adjustment log of one epoch (about 200 bytes
+	// MaxAdjustments bounds the adjustment log of one epoch (about 300 bytes
 	// an entry: well under the 1 MiB document limit). A full log refuses
 	// further adjustments with adjustment_limit; the timeline keeps working.
 	MaxAdjustments = 256
+	// ReservedAdjustments of the log are kept for votes, done and early-end
+	// proposals: no other kind may fill the log beyond MaxAdjustments -
+	// ReservedAdjustments (PR 79 M1).
+	ReservedAdjustments = 32
+	// PersonalAdjustments is how many adjustments one person may store per
+	// epoch (votes excepted: a capped person can still vote, so their limit
+	// never blocks an early end the others want) (PR 79 M1).
+	PersonalAdjustments = 40
+	// MasterSetCooldown is how often one person may take the master seat.
+	MasterSetCooldown = 30 * time.Second
 )
+
+// reserved kinds may use the reserved part of the log.
+func reserved(k agenda.AdjustmentKind) bool {
+	return k == agenda.AdjEndEarlyApprove || k == agenda.AdjEndEarlyDecline || k == agenda.AdjDone || k == agenda.AdjEndEarlyRequest
+}
+
+func vote(k agenda.AdjustmentKind) bool {
+	return k == agenda.AdjEndEarlyApprove || k == agenda.AdjEndEarlyDecline
+}
+
+// budget is the room's refusal of kind by "by" at now given the stored
+// adjustments: adjustment_limit, with the wait for a master_set cooldown.
+// One person's limit refuses only that person.
+func budget(adjs []agenda.Adjustment, by string, kind agenda.AdjustmentKind, now time.Time) (string, time.Duration) {
+	mine := 0
+	var lastSet time.Time
+	for _, a := range adjs {
+		if a.By != by {
+			continue
+		}
+		mine++
+		if a.Kind == agenda.AdjMasterSet && a.At.After(lastSet) {
+			lastSet = a.At
+		}
+	}
+	switch {
+	case len(adjs) >= MaxAdjustments,
+		!reserved(kind) && len(adjs) >= MaxAdjustments-ReservedAdjustments,
+		!vote(kind) && mine >= PersonalAdjustments:
+		return ReasonAdjustmentLimit, 0
+	case kind == agenda.AdjMasterSet && !lastSet.IsZero() && now.Sub(lastSet) < MasterSetCooldown:
+		return ReasonAdjustmentLimit, MasterSetCooldown - now.Sub(lastSet)
+	}
+	return "", 0
+}
 
 // LogKey is .../rooms/{product~meetingID}/epochs/{e}/agendaAdjustments/log:
 // the one append-only adjustment log of an epoch. Every adjustment reads and
@@ -44,6 +89,9 @@ type LogEntry struct {
 	UserID    string                `json:"userID" firestore:"userID"`
 	RequestID string                `json:"requestID" firestore:"requestID"`
 	Order     []string              `json:"order,omitempty" firestore:"order,omitempty"`
+	// Digest is the request body's digest: a replay with another body is
+	// invalid_request (PR 79 m2).
+	Digest string `json:"digest" firestore:"digest"`
 }
 
 func (l LogRecord) adjustments() []agenda.Adjustment {

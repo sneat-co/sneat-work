@@ -54,12 +54,8 @@ func TestCoreRefusals(t *testing.T) {
 		{name: "skip by a non-master", uid: "u2", kind: KindSkip, reason: agenda.ErrNotMaster},
 		{name: "extend by a non-master", uid: "u3", kind: KindExtend60, reason: agenda.ErrNotMaster},
 		{name: "pause by a non-master", uid: "u2", kind: KindPause, reason: agenda.ErrNotMaster},
-		{name: "release by a non-master", uid: "u2", kind: KindMasterRelease, reason: agenda.ErrNotMaster},
 		{name: "reorder by a non-master", uid: "u2", kind: KindReorder, mod: func(r *AdjustRequest) { r.Order = []string{"c-u1"} }, reason: agenda.ErrNotMaster},
-		{name: "second master", uid: "u2", kind: KindMasterSet, reason: agenda.ErrMasterAlreadySet},
 		{name: "observer master", setup: func(e *env) { e.applied("u1", KindMasterRelease) }, uid: "mentor1", kind: KindMasterSet, reason: agenda.ErrNotEligible},
-		{name: "resume when not paused", uid: "u1", kind: KindResume, reason: agenda.ErrNotPaused},
-		{name: "pause twice", setup: func(e *env) { e.applied("u1", KindPause) }, uid: "u1", kind: KindPause, reason: agenda.ErrAlreadyPaused},
 		{name: "extend twice", setup: func(e *env) { e.applied("u1", KindExtend60) }, uid: "u1", kind: KindExtend60, reason: agenda.ErrAlreadyExtended},
 		{name: "extend the opening", setup: func(e *env) { e.at(10 * time.Second) }, uid: "u1", kind: KindExtend60, reason: agenda.ErrNotATurn},
 		{name: "done by a non-speaker", who: func(e *env) string { return notSpeaker(e.view("u1")) }, kind: KindDone, reason: agenda.ErrNotSpeaker},
@@ -77,12 +73,12 @@ func TestCoreRefusals(t *testing.T) {
 			e.leave("u2")
 			e.deliverAll()
 		}, uid: "u2", kind: KindEarlyEndPropose, reason: agenda.ErrNotConnected},
-		{name: "skip after the early end", setup: func(e *env) {
+		{name: "master release after the early end (M1)", setup: func(e *env) {
 			e.applied("u2", KindEarlyEndPropose)
 			e.applied("u1", KindEarlyEndVote)
 			e.applied("u3", KindEarlyEndVote)
 			e.at(100 * time.Second)
-		}, uid: "u1", kind: KindSkip, reason: agenda.ErrStructuredEnded},
+		}, uid: "u1", kind: KindMasterRelease, reason: agenda.ErrStructuredEnded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := started(t)
@@ -100,7 +96,7 @@ func TestCoreRefusals(t *testing.T) {
 			}
 			res := e.adjust(uid, tc.kind, mod...)
 			refusedWith(t, res, string(tc.reason))
-			if res.View.Timeline == nil || res.View.Viewer != "c-"+uid {
+			if res.View.Timeline == nil || res.View.Viewer.ParticipantID != "c-"+uid {
 				t.Fatalf("no fresh view: %+v", res.View)
 			}
 			if after := e.logRecord(); after.Seq != before.Seq {
@@ -133,26 +129,64 @@ func TestDoneBySpeakerAndDecline(t *testing.T) {
 	}
 }
 
+// TestStale (m1): staleness is scoped to what the kind touches.
 func TestStale(t *testing.T) {
 	e := started(t)
-	res := e.adjust("u1", KindSkip, func(r *AdjustRequest) { r.BasedOnVersion-- })
-	if res.Outcome != OutcomeStale || res.Reason != "" || res.View.Timeline == nil || e.logRecord().Seq != 1 {
-		t.Fatalf("%+v", res)
+	stale := func(uid string, kind Kind, mod ...func(*AdjustRequest)) {
+		t.Helper()
+		before := e.logRecord().Seq
+		if res := e.adjust(uid, kind, mod...); res.Outcome != OutcomeStale || res.Reason != "" || res.View.Timeline == nil || e.logRecord().Seq != before {
+			t.Fatalf("%s: %+v", kind, res)
+		}
 	}
+	stale("u1", KindSkip, func(r *AdjustRequest) { r.BasedOnSlot.Attempt++ })
+	stale("u1", KindExtend60, func(r *AdjustRequest) { r.BasedOnSlot.ID = "turn-c-nobody" })
+	stale("u1", KindReorder, func(r *AdjustRequest) { r.BasedOnVersion--; r.Order = owners(e.view("u1")) })
+	stale("u2", KindEarlyEndPropose, func(r *AdjustRequest) { r.BasedOnVersion-- })
+	stale("u2", KindMasterSet)     // the seat is taken
+	stale("u2", KindMasterRelease) // not the viewer's seat
+	stale("u1", KindResume)        // not paused
+	e.applied("u1", KindPause)
+	stale("u1", KindPause) // already paused
+	e.applied("u1", KindResume)
 	e.applied("u2", KindEarlyEndPropose)
-	res = e.adjust("u3", KindEarlyEndVote, func(r *AdjustRequest) { r.RequestedAt = r.RequestedAt.Add(-time.Millisecond) })
-	if res.Outcome != OutcomeStale || e.logRecord().Seq != 2 {
-		t.Fatalf("%+v", res)
-	}
+	stale("u3", KindEarlyEndVote, func(r *AdjustRequest) { r.RequestedAt = r.RequestedAt.Add(-time.Millisecond) })
 	// a vote is not version-checked: other changes do not make it stale
 	e.applied("u1", KindExtend60)
 	e.applied("u3", KindEarlyEndVote, func(r *AdjustRequest) { r.BasedOnVersion = -1 })
+	// no current slot at all: a slot action is stale
+	e2 := started(t)
+	e2.at(20*time.Minute - time.Second)
+	if res := e2.adjust("u1", KindSkip); res.Outcome != OutcomeStale {
+		t.Fatalf("closing: %+v", res)
+	}
+}
+
+// m1 probe (P8): an observer's leave moves timelineVersion, but a skip based
+// on the slot from before it is not stale.
+func TestUnrelatedEvidenceIsNotStale(t *testing.T) {
+	e := started(t)
+	v := e.view("u1")
+	e.at(70 * time.Second)
+	e.leave("mentor1")
+	e.deliverAll()
+	e.at(101 * time.Second)
+	e.ag.cache.invalidate(loc)
+	if e.view("u1").Timeline.TimelineVersion == v.Timeline.TimelineVersion {
+		t.Fatal("the probe needs a version change")
+	}
+	res, err := e.ag.Adjust(e.ctx, AdjustRequest{UserID: "u1", Location: loc, RequestID: "skip-on-old-view-1", Kind: KindSkip,
+		BasedOnVersion: v.Timeline.TimelineVersion, BasedOnSlot: slotRef(v)})
+	if err != nil || res.Outcome != OutcomeApplied {
+		t.Fatal(res, err)
+	}
 }
 
 func TestIdempotentReplay(t *testing.T) {
 	e := started(t)
 	v := e.view("u1")
-	req := AdjustRequest{UserID: "u1", Location: loc, RequestID: "replayed-request-1", Kind: KindSkip, BasedOnVersion: v.Timeline.TimelineVersion}
+	req := AdjustRequest{UserID: "u1", Location: loc, RequestID: "replayed-request-1", Kind: KindSkip, BasedOnVersion: v.Timeline.TimelineVersion,
+		BasedOnSlot: slotRef(v)}
 	first, err := e.ag.Adjust(e.ctx, req)
 	if err != nil || first.Outcome != OutcomeApplied {
 		t.Fatal(first, err)
@@ -160,7 +194,7 @@ func TestIdempotentReplay(t *testing.T) {
 	_, written := e.writes()
 	e.at(70 * time.Second)
 	for range 3 {
-		again, err := e.ag.Adjust(e.ctx, req) // stale version, later clock: still the same answer
+		again, err := e.ag.Adjust(e.ctx, req) // stale slot, later clock: still the same answer
 		if err != nil || again.Outcome != OutcomeApplied || again.View.Timeline == nil {
 			t.Fatal(again, err)
 		}
@@ -168,9 +202,16 @@ func TestIdempotentReplay(t *testing.T) {
 	if _, w := e.writes(); w != written || e.logRecord().Seq != 2 {
 		t.Fatal("a replay wrote")
 	}
-	req.Kind = KindPause
-	if _, err := e.ag.Adjust(e.ctx, req); !errors.Is(err, room4meetingus.ErrInvalidRequest) {
-		t.Fatal("one request id with two intents", err)
+	for name, mod := range map[string]func(*AdjustRequest){
+		"kind":    func(r *AdjustRequest) { r.Kind = KindExtend60 },
+		"slot":    func(r *AdjustRequest) { r.BasedOnSlot = &SlotRef{ID: r.BasedOnSlot.ID, Attempt: 2} },
+		"version": func(r *AdjustRequest) { r.BasedOnVersion++ },
+	} {
+		other := req
+		mod(&other)
+		if _, err := e.ag.Adjust(e.ctx, other); !errors.Is(err, room4meetingus.ErrInvalidRequest) {
+			t.Fatal("one request id with two bodies:", name, err)
+		}
 	}
 	// another user's identical request id is a different request
 	other := e.adjust("u2", KindSkip, func(r *AdjustRequest) { r.RequestID = req.RequestID })
@@ -185,6 +226,15 @@ func TestRoomRefusals(t *testing.T) {
 		if rw, _ := e.writes(); rw != 1 {
 			t.Fatal(rw)
 		}
+		p := e.plan.Get()
+		p.Opening = time.Second
+		e.plan.Set(p, nil)
+		e.ag.cache.invalidate(loc)
+		res, err := e.ag.Adjust(e.ctx, AdjustRequest{UserID: "u1", Location: loc, RequestID: "nobody-entered-req", Kind: KindMasterSet})
+		if err != nil {
+			t.Fatal(err)
+		}
+		refusedWith(t, res, string(c.ReasonScheduleUnavailable))
 	})
 	t.Run("adjustment limit", func(t *testing.T) {
 		e := started(t)
@@ -221,12 +271,15 @@ func TestRoomRefusals(t *testing.T) {
 		}
 	})
 	t.Run("invalid plan", func(t *testing.T) {
-		e := started(t)
+		e := newEnv(t)
 		p := basePlan(20 * time.Minute)
-		p.Opening = time.Second // shorter than Grace
+		p.Opening = time.Second // shorter than Grace: pinned invalid, so the session has no agenda
 		e.plan.Set(p, nil)
-		e.ag.cache.invalidate(loc)
-		res, err := e.ag.Adjust(e.ctx, AdjustRequest{UserID: "u1", Location: loc, RequestID: "invalid-plan-req-1", Kind: KindSkip})
+		e.at(-4 * time.Minute)
+		e.join("u1", 1)
+		e.deliverAll()
+		e.at(time.Minute)
+		res, err := e.ag.Adjust(e.ctx, AdjustRequest{UserID: "u1", Location: loc, RequestID: "invalid-plan-req-1", Kind: KindPause})
 		if err != nil || res.Outcome != OutcomeRefused || res.Reason != string(c.ReasonScheduleUnavailable) || res.View.Reason != c.ReasonScheduleUnavailable {
 			t.Fatal(res, err)
 		}
@@ -246,8 +299,8 @@ func TestRoomRefusals(t *testing.T) {
 		}
 		defer func() { compute = agenda.Compute }()
 		res, err := e.ag.Adjust(e.ctx, AdjustRequest{UserID: "u1", Location: loc, RequestID: "core-fails-req-01", Kind: KindSkip,
-			BasedOnVersion: v.Timeline.TimelineVersion})
-		if err != nil || res.Outcome != OutcomeRefused || res.Reason != string(agenda.ErrInvalidPlan) || *res.View.Allowed != (Allowed{}) {
+			BasedOnVersion: v.Timeline.TimelineVersion, BasedOnSlot: slotRef(v)})
+		if err != nil || res.Outcome != OutcomeRefused || res.Reason != string(agenda.ErrInvalidPlan) || res.View.Timeline == nil {
 			t.Fatal(res, err)
 		}
 	})
@@ -255,12 +308,15 @@ func TestRoomRefusals(t *testing.T) {
 
 func TestInvalidRequests(t *testing.T) {
 	e := started(t)
-	ok := AdjustRequest{UserID: "u1", Location: loc, RequestID: "valid-request-0001", Kind: KindSkip}
+	ok := AdjustRequest{UserID: "u1", Location: loc, RequestID: "valid-request-0001", Kind: KindSkip, BasedOnSlot: &SlotRef{ID: "opening", Attempt: 1}}
+	if res, err := e.ag.Adjust(e.ctx, ok); err != nil {
+		t.Fatal("the base request must be valid", res, err)
+	}
 	for name, mod := range map[string]func(*AdjustRequest){
 		"user":             func(r *AdjustRequest) { r.UserID = "a b" },
 		"location":         func(r *AdjustRequest) { r.MeetingID = "" },
 		"request id":       func(r *AdjustRequest) { r.RequestID = "short" },
-		"unknown kind":     func(r *AdjustRequest) { r.Kind = "explode" },
+		"unknown kind":     func(r *AdjustRequest) { r.Kind, r.BasedOnSlot = "explode", nil },
 		"vote, no vote":    func(r *AdjustRequest) { r.Kind, r.RequestedAt = KindEarlyEndVote, tStart },
 		"vote, bad vote":   func(r *AdjustRequest) { r.Kind, r.Vote, r.RequestedAt = KindEarlyEndVote, "maybe", tStart },
 		"vote, no request": func(r *AdjustRequest) { r.Kind, r.Vote = KindEarlyEndVote, VoteApprove },
@@ -271,6 +327,10 @@ func TestInvalidRequests(t *testing.T) {
 		"reorder, bad id":  func(r *AdjustRequest) { r.Kind, r.Order = KindReorder, []string{"a b"} },
 		"reorder, repeat":  func(r *AdjustRequest) { r.Kind, r.Order = KindReorder, []string{"c-u1", "c-u1"} },
 		"order elsewhere":  func(r *AdjustRequest) { r.Order = []string{"c-u1"} },
+		"skip, no slot":    func(r *AdjustRequest) { r.BasedOnSlot = nil },
+		"slot, bad id":     func(r *AdjustRequest) { r.BasedOnSlot = &SlotRef{ID: "a b", Attempt: 1} },
+		"slot, attempt 0":  func(r *AdjustRequest) { r.BasedOnSlot = &SlotRef{ID: "opening"} },
+		"slot elsewhere":   func(r *AdjustRequest) { r.Kind = KindPause },
 	} {
 		req := ok
 		mod(&req)
@@ -310,8 +370,12 @@ func TestConcurrentAdjustments(t *testing.T) {
 				go func() {
 					defer wg.Done()
 					<-start
-					results[i], errs[i] = e.ag.Adjust(e.ctx, AdjustRequest{UserID: uid(i), Location: loc, RequestID: fmt.Sprintf("concurrent-req-%04d", i),
-						Kind: kind, BasedOnVersion: v.Timeline.TimelineVersion})
+					req := AdjustRequest{UserID: uid(i), Location: loc, RequestID: fmt.Sprintf("concurrent-req-%04d", i),
+						Kind: kind, BasedOnVersion: v.Timeline.TimelineVersion}
+					if slotKind(kind) {
+						req.BasedOnSlot = slotRef(v)
+					}
+					results[i], errs[i] = e.ag.Adjust(e.ctx, req)
 				}()
 			}
 			close(start)
@@ -373,18 +437,46 @@ func TestAdjustFailures(t *testing.T) {
 		}
 		return nil
 	})
-	if _, err := e.ag.Adjust(e.ctx, AdjustRequest{UserID: "u1", Location: loc, RequestID: "failing-request-01", Kind: KindSkip,
-		BasedOnVersion: e.view("u1").Timeline.TimelineVersion}); !errors.Is(err, room4meetingus.ErrServiceUnavailable) {
+	if _, err := e.ag.Adjust(e.ctx, AdjustRequest{UserID: "u1", Location: loc, RequestID: "failing-request-01", Kind: KindPause}); !errors.Is(err, room4meetingus.ErrServiceUnavailable) {
 		t.Fatal(err)
 	}
 	e.db.setFault(nil)
 	e.auth.Set(c.EntryDecision{}, errors.New("authority down"))
-	if _, err := e.ag.Adjust(e.ctx, AdjustRequest{UserID: "u1", Location: loc, RequestID: "failing-request-02", Kind: KindSkip}); !errors.Is(err, room4meetingus.ErrServiceUnavailable) {
+	if _, err := e.ag.Adjust(e.ctx, AdjustRequest{UserID: "u1", Location: loc, RequestID: "failing-request-02", Kind: KindPause}); !errors.Is(err, room4meetingus.ErrServiceUnavailable) {
 		t.Fatal(err)
 	}
 	e = started(t)
 	e.plan.Set(c.AgendaPlan{}, errors.New("plan down"))
-	if _, err := e.ag.Adjust(e.ctx, AdjustRequest{UserID: "u1", Location: loc, RequestID: "failing-request-03", Kind: KindSkip}); !errors.Is(err, room4meetingus.ErrServiceUnavailable) {
-		t.Fatal(err)
+	e.ag.cache.invalidate(loc)
+	if _, err := e.ag.Adjust(e.ctx, AdjustRequest{UserID: "u1", Location: loc, RequestID: "failing-request-03", Kind: KindPause}); !errors.Is(err, room4meetingus.ErrServiceUnavailable) {
+		t.Fatal("the snapshot compares with the live plan", err)
 	}
+	// Before the start the transaction reads the live plan; the snapshot is cached.
+	e = newEnv(t)
+	e.at(-4 * time.Minute)
+	e.join("u1", 1)
+	e.deliverAll()
+	e.view("u1")
+	e.plan.Set(c.AgendaPlan{}, errors.New("plan down"))
+	if _, err := e.ag.Adjust(e.ctx, AdjustRequest{UserID: "u1", Location: loc, RequestID: "failing-request-04", Kind: KindMasterSet}); !errors.Is(err, room4meetingus.ErrServiceUnavailable) {
+		t.Fatal("live plan in the transaction", err)
+	}
+	e.plan.Set(basePlan(20*time.Minute), nil)
+	e.db.setFault(func(op, key string) error {
+		if op == "read" && strings.Contains(key, adjustmentsCollection) {
+			return errors.New("read failed")
+		}
+		return nil
+	})
+	if _, err := e.ag.Adjust(e.ctx, AdjustRequest{UserID: "u1", Location: loc, RequestID: "failing-request-05", Kind: KindMasterSet}); !errors.Is(err, room4meetingus.ErrServiceUnavailable) {
+		t.Fatal("epoch read in the transaction", err)
+	}
+}
+
+func owners(v View) []string {
+	out := []string{}
+	for _, p := range v.Timeline.Pending {
+		out = append(out, p.OwnerID)
+	}
+	return out
 }

@@ -109,10 +109,10 @@ func TestPlanRules(t *testing.T) {
 	for _, s := range v.Timeline.Slots {
 		ids = append(ids, s.ID)
 	}
-	if strings.Join(ids, ",") != "opening,turn-c-u3,turn-c-u1,turn-c-u2" || v.Allowed.SetMaster {
+	if strings.Join(ids, ",") != "opening,turn-c-u3,turn-c-u1,turn-c-u2" || v.Allowed.MasterSet {
 		t.Fatal(ids, v.Allowed)
 	}
-	if mv := e.view("u2"); !mv.Allowed.SetMaster {
+	if mv := e.view("u2"); !mv.Allowed.MasterSet {
 		t.Fatal("eligible member")
 	}
 	e.at(70 * time.Second)
@@ -141,7 +141,7 @@ func TestAuthorization(t *testing.T) {
 		if err != nil || v.Reason != c.ReasonNotFound || v.Class != c.ClassPolicy || v.Timeline != nil || v.ETag != "" {
 			t.Fatal(uid, v, err)
 		}
-		res, err := e.ag.Adjust(e.ctx, AdjustRequest{UserID: uid, Location: loc, RequestID: "unauthorised-req-1", Kind: KindSkip})
+		res, err := e.ag.Adjust(e.ctx, AdjustRequest{UserID: uid, Location: loc, RequestID: "unauthorised-req-1", Kind: KindPause})
 		if err != nil || res.Outcome != OutcomeRefused || res.Reason != string(c.ReasonNotFound) || res.View.Timeline != nil {
 			t.Fatal(uid, res, err)
 		}
@@ -154,7 +154,7 @@ func TestAuthorization(t *testing.T) {
 		t.Fatal(v.Timeline.EarlyEnds)
 	}
 	// an observer reads the agenda
-	if v := e.view("mentor1"); v.Viewer != "c-mentor1" {
+	if v := e.view("mentor1"); v.Viewer.ParticipantID != "c-mentor1" {
 		t.Fatal(v)
 	}
 	if _, err := e.ag.Agenda(e.ctx, Request{UserID: "broken", Location: loc}); !errors.Is(err, room4meetingus.ErrServiceUnavailable) {
@@ -162,7 +162,7 @@ func TestAuthorization(t *testing.T) {
 	}
 	for _, l := range []room4meetingus.Location{{Product: "unknown", SpaceID: space, MeetingID: meetingID}, {Product: noAgenda, SpaceID: space, MeetingID: meetingID}} {
 		v, err := e.ag.Agenda(e.ctx, Request{UserID: "u1", Location: l})
-		res, aerr := e.ag.Adjust(e.ctx, AdjustRequest{UserID: "u1", Location: l, RequestID: "no-agenda-request", Kind: KindSkip})
+		res, aerr := e.ag.Adjust(e.ctx, AdjustRequest{UserID: "u1", Location: l, RequestID: "no-agenda-request", Kind: KindPause})
 		if err != nil || v.Reason != c.ReasonNotFound || aerr != nil || res.Reason != string(c.ReasonNotFound) {
 			t.Fatal(l, v, err, res, aerr)
 		}
@@ -184,7 +184,7 @@ func TestRateLimited(t *testing.T) {
 	if _, err := e.ag.Agenda(e.ctx, Request{UserID: "u1", Location: loc}); !errors.As(err, &rl) || rl.RetryAfter != 3*time.Second {
 		t.Fatal(err)
 	}
-	if _, err := e.ag.Adjust(e.ctx, AdjustRequest{UserID: "u1", Location: loc, RequestID: "limited-request-1", Kind: KindSkip}); !errors.As(err, &rl) {
+	if _, err := e.ag.Adjust(e.ctx, AdjustRequest{UserID: "u1", Location: loc, RequestID: "limited-request-1", Kind: KindPause}); !errors.As(err, &rl) {
 		t.Fatal(err)
 	}
 	if e.plan.Calls() != 0 {
@@ -410,8 +410,9 @@ func strippedJSON(t *testing.T, v View) string {
 	b, err := json.Marshal(struct {
 		T agenda.Timeline
 		A Allowed
-		V string
-	}{tl, *v.Allowed, v.Viewer})
+		V Viewer
+		P bool
+	}{tl, *v.Allowed, *v.Viewer, *v.PlanPinned})
 	if err != nil {
 		t.Fatal(err)
 	}

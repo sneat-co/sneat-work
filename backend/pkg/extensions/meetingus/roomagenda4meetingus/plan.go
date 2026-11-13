@@ -50,6 +50,11 @@ func validPlan(p c.AgendaPlan, loc room4meetingus.Location, gate *room4meetingus
 			return false // master eligibility is for roster members only (fail closed)
 		}
 	}
+	for _, id := range p.Roster {
+		if p.Voters != nil && !slices.Contains(p.Voters, id) {
+			return false // Voters may only add to the roster, never drop a member (PR 79 m4)
+		}
+	}
 	return true
 }
 

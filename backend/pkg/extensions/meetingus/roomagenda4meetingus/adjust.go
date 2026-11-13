@@ -2,7 +2,11 @@ package roomagenda4meetingus
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"math"
 	"slices"
 	"time"
 
@@ -34,8 +38,8 @@ const (
 
 // Votes of KindEarlyEndVote.
 const (
-	VoteApprove = "approve"
-	VoteDecline = "decline"
+	VoteApprove = agenda.VoteApprove
+	VoteDecline = agenda.VoteDecline
 )
 
 var coreKinds = map[Kind]agenda.AdjustmentKind{
@@ -44,22 +48,37 @@ var coreKinds = map[Kind]agenda.AdjustmentKind{
 	KindReorder: agenda.AdjReorder, KindEarlyEndPropose: agenda.AdjEndEarlyRequest,
 }
 
+// SlotRef names a slot attempt of the timeline (slots[].id, .attempt).
+type SlotRef struct {
+	ID      string
+	Attempt int
+}
+
 // AdjustRequest is one client adjustment.
 type AdjustRequest struct {
 	UserID string
 	room4meetingus.Location
 	// RequestID is the client's idempotency key ([A-Za-z0-9_-]{16,64}): a
-	// replay of an applied request is answered applied and writes nothing.
+	// replay of an applied request with the same body is answered applied
+	// and writes nothing; with another body it is invalid_request (m2).
 	RequestID string
 	Kind      Kind
 	// Vote is approve or decline, for KindEarlyEndVote only.
 	Vote string
-	// BasedOnVersion is the timelineVersion the client acted on (every kind
-	// but a vote): a different current version is stale.
+	// What the client acted on (m1: staleness is scoped to what the kind
+	// touches, so unrelated evidence never makes an action stale):
+	//   - BasedOnSlot (required for extend_60, done and skip, absent
+	//     otherwise): the current slot's id and attempt;
+	//   - BasedOnVersion (reorder and early_end_propose): the timelineVersion;
+	//   - RequestedAt (required for early_end_vote, absent otherwise): the
+	//     requestedAt of the open early-end request;
+	//   - pause / resume: the paused flag the kind implies (pause on a paused
+	//     agenda, resume on a running one, is stale);
+	//   - master_set / master_release: the master the kind implies (none for
+	//     master_set, the viewer for master_release).
+	BasedOnSlot    *SlotRef
 	BasedOnVersion int64
-	// RequestedAt is the requestedAt of the early-end request voted on
-	// (KindEarlyEndVote only): another open request is stale.
-	RequestedAt time.Time
+	RequestedAt    time.Time
 	// Order is the new order of the pending turn owners (KindReorder only).
 	Order []string
 }
@@ -76,6 +95,8 @@ const (
 
 // Refusal reasons of the room (the agenda core's refusals are its Error codes).
 const (
+	// ReasonAdjustmentLimit: the person's or the log's adjustment budget,
+	// or the master_set cooldown (with RetryAfter) (M1).
 	ReasonAdjustmentLimit = "adjustment_limit"
 	// ReasonRetry: the server could not stamp the adjustment in time (a
 	// clock behind the last stamped adjustment, or a transaction slower
@@ -94,12 +115,39 @@ type AdjustResult struct {
 	View       View
 }
 
+// AdjustWire is the room_agenda_adjust response body (README wire table).
+type AdjustWire struct {
+	Outcome Outcome `json:"outcome"`
+	Reason  string  `json:"reason,omitempty"`
+	// RetryAfter is whole seconds (at least 1) whenever the server asks the
+	// client to wait (retry, the master_set cooldown); also the Retry-After
+	// header.
+	RetryAfter *int64 `json:"retryAfter,omitempty"`
+	View       View   `json:"view"`
+}
+
+// Wire is the response body of the result.
+func (r AdjustResult) Wire() AdjustWire {
+	w := AdjustWire{Outcome: r.Outcome, Reason: r.Reason, View: r.View}
+	if r.RetryAfter > 0 {
+		secs := max(int64(math.Ceil(r.RetryAfter.Seconds())), 1)
+		w.RetryAfter = &secs
+	}
+	return w
+}
+
+// slotKinds act on the current slot (BasedOnSlot).
+func slotKind(k Kind) bool { return k == KindExtend60 || k == KindDone || k == KindSkip }
+
 func (r AdjustRequest) valid() bool {
 	if !room4meetingus.ValidID(r.UserID) || !r.Valid() || !room4meetingus.ValidRequestID(r.RequestID) {
 		return false
 	}
 	if (r.Kind == KindEarlyEndVote) != (r.Vote != "") || (r.Kind == KindEarlyEndVote) != !r.RequestedAt.IsZero() ||
-		(r.Kind == KindReorder) != (r.Order != nil) {
+		(r.Kind == KindReorder) != (r.Order != nil) || slotKind(r.Kind) != (r.BasedOnSlot != nil) {
+		return false
+	}
+	if r.BasedOnSlot != nil && (!room4meetingus.ValidID(r.BasedOnSlot.ID) || r.BasedOnSlot.Attempt < 1) {
 		return false
 	}
 	if r.Kind == KindEarlyEndVote {
@@ -121,6 +169,20 @@ func (r AdjustRequest) core() agenda.AdjustmentKind {
 	return agenda.AdjEndEarlyDecline
 }
 
+// digest identifies the request body (everything but the user, room and id).
+func (r AdjustRequest) digest() string {
+	b, _ := json.Marshal(struct {
+		K  Kind      `json:"k"`
+		V  string    `json:"v"`
+		S  *SlotRef  `json:"s"`
+		BV int64     `json:"bv"`
+		RA time.Time `json:"ra"`
+		O  []string  `json:"o"`
+	}{r.Kind, r.Vote, r.BasedOnSlot, r.BasedOnVersion, r.RequestedAt.UTC(), r.Order})
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:16])
+}
+
 // stamp is the server instant of an adjustment: the clock rounded UP to the
 // millisecond (the wire precision, so a client can echo requestedAt exactly;
 // rounding up never backdates).
@@ -132,13 +194,19 @@ func stamp(t time.Time) time.Time {
 	return r
 }
 
-// Adjust applies one adjustment: the only write path of the agenda. One
-// read-write transaction re-checks authority, reads the plan, the epoch's
-// gate, adjustment log and connection facts (every read before the write),
-// validates the adjustment against a fresh Compute at the server's stamp and
-// appends it with the next Seq. Concurrent conflicting adjustments are
-// serialised by the log document: exactly one wins, the others see a new
-// version (stale) or the core's refusal.
+// Adjust applies one adjustment: the only write path of the agenda.
+//
+// It validates against the agenda snapshot's connection facts (at most
+// CacheTTL old, m6) and, in one read-write transaction, re-checks
+// authority and reads only the epoch's gate (the pinned plan; the live plan
+// only while none is frozen) and the adjustment log: every read before the
+// write. It computes at the server's stamp and appends the adjustment with
+// the next Seq. Concurrent adjustments are serialised by the log document:
+// exactly one wins, the others see a stale view or the core's refusal. The
+// transaction never reads connection documents, so webhook and entry writes
+// never make it retry (the trade-off: evidence received less than CacheTTL
+// before the stamp is not yet seen; a later Compute with it may reject the
+// adjustment, which then shows in rejected[]).
 func (s *Service) Adjust(ctx context.Context, req AdjustRequest) (AdjustResult, error) {
 	if !req.valid() {
 		return AdjustResult{}, room4meetingus.ErrInvalidRequest
@@ -150,11 +218,17 @@ func (s *Service) Adjust(ctx context.Context, req AdjustRequest) (AdjustResult, 
 	if !ok {
 		return AdjustResult{Outcome: OutcomeRefused, Reason: string(c.ReasonNotFound), View: reasonView(c.ReasonNotFound)}, nil
 	}
+	snap, err := s.cache.get(ctx, req.Location, s.room.Now, CacheTTL, loadBound, func(ctx context.Context) (*snapshot, error) {
+		return s.load(ctx, b, req.Location)
+	})
+	if err != nil {
+		return AdjustResult{}, unavailable(err)
+	}
 	var res AdjustResult
 	wrote := false
-	err := facade.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+	err = facade.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		var err error
-		res, wrote, err = s.adjust(ctx, tx, b, req)
+		res, wrote, err = s.adjust(ctx, tx, b, req, snap)
 		return err
 	})
 	if errors.Is(err, room4meetingus.ErrInvalidRequest) {
@@ -169,7 +243,12 @@ func (s *Service) Adjust(ctx context.Context, req AdjustRequest) (AdjustResult, 
 	return res, nil
 }
 
-func (s *Service) adjust(ctx context.Context, tx dal.ReadwriteTransaction, b room4meetingus.ProductBinding, req AdjustRequest) (AdjustResult, bool, error) {
+func scheduleUnavailable() AdjustResult {
+	r := c.ReasonScheduleUnavailable
+	return AdjustResult{Outcome: OutcomeRefused, Reason: string(r), View: reasonView(r)}
+}
+
+func (s *Service) adjust(ctx context.Context, tx dal.ReadwriteTransaction, b room4meetingus.ProductBinding, req AdjustRequest, snap *snapshot) (AdjustResult, bool, error) {
 	loc := req.Location
 	m, ok, err := s.room.AuthorizeMember(ctx, tx, b, req.UserID, loc, s.room.Now())
 	if err != nil {
@@ -178,77 +257,104 @@ func (s *Service) adjust(ctx context.Context, tx dal.ReadwriteTransaction, b roo
 	if !ok {
 		return AdjustResult{Outcome: OutcomeRefused, Reason: string(c.ReasonNotFound), View: reasonView(c.ReasonNotFound)}, false, nil
 	}
-	at := stamp(s.room.Now()) // the adjustment's server instant; the evidence is read as of it
-	st, err := s.read(ctx, tx, b, loc, at)
-	if err != nil {
+	if snap.epoch < 1 { // nobody had entered the room at the snapshot: nobody is connected
+		if snap.reason != "" {
+			return scheduleUnavailable(), false, nil
+		}
+		return AdjustResult{Outcome: OutcomeRefused, Reason: string(agenda.ErrNotConnected), View: snap.view(m.ContactID)}, false, nil
+	}
+	at := stamp(s.room.Now()) // the adjustment's server instant
+	st := state{epoch: snap.epoch, conns: snap.conns}
+	if err := readEpoch(ctx, tx, loc, &st); err != nil {
+		return AdjustResult{}, false, err
+	}
+	if err := s.resolvePlan(ctx, tx, b, loc, &st, at, false); err != nil {
 		return AdjustResult{}, false, err
 	}
 	if s.afterReads != nil {
 		s.afterReads()
 	}
-	refuse := func(reason string, in agenda.Input, base agenda.Result) AdjustResult {
-		return AdjustResult{Outcome: OutcomeRefused, Reason: reason, View: view(in, base, m.ContactID)}
-	}
-	in, base, valid := st.compute(loc, at)
+	// No pin is frozen after the start: this adjustment pins the live plan
+	// (written with it, B1).
+	pinNow := !st.pinned && !at.Before(st.gate.StartsAt)
+	base, valid := st.compute(loc, at)
 	if !valid {
-		r := c.ReasonScheduleUnavailable
-		return AdjustResult{Outcome: OutcomeRefused, Reason: string(r), View: reasonView(r)}, false, nil
+		return scheduleUnavailable(), false, nil
+	}
+	refuse := func(reason string, wait time.Duration) AdjustResult {
+		return AdjustResult{Outcome: OutcomeRefused, Reason: reason, RetryAfter: wait, View: base.view(m.ContactID)}
 	}
 	if e, replay := st.log.find(req.UserID, req.RequestID); replay {
-		if e.Kind != req.core() {
-			return AdjustResult{}, false, room4meetingus.ErrInvalidRequest // one request id, two intents
+		if e.Digest != req.digest() {
+			return AdjustResult{}, false, room4meetingus.ErrInvalidRequest // one request id, two bodies (m2)
 		}
-		return AdjustResult{Outcome: OutcomeApplied, View: view(in, base, m.ContactID)}, false, nil
+		return AdjustResult{Outcome: OutcomeApplied, View: base.view(m.ContactID)}, false, nil
 	}
-	if st.epoch < 1 {
-		return refuse(string(agenda.ErrNotConnected), in, base), false, nil // nobody has entered the room
-	}
-	if len(st.log.Entries) >= MaxAdjustments {
-		return refuse(ReasonAdjustmentLimit, in, base), false, nil
+	if reason, wait := budget(base.in.Adjustments, m.ContactID, req.core(), at); reason != "" {
+		return refuse(reason, wait), false, nil
 	}
 	if last := st.log.lastAt(); last.After(at) {
-		r := refuse(ReasonRetry, in, base)
-		r.RetryAfter = last.Sub(at)
-		return r, false, nil
+		return refuse(ReasonRetry, last.Sub(at)), false, nil
 	}
-	if stale(req, base) {
-		return AdjustResult{Outcome: OutcomeStale, View: view(in, base, m.ContactID)}, false, nil
+	if stale(req, base.res, m.ContactID) {
+		return AdjustResult{Outcome: OutcomeStale, View: base.view(m.ContactID)}, false, nil
 	}
-	entry := LogEntry{Seq: st.log.Seq + 1, Kind: req.core(), At: at, By: m.ContactID, UserID: req.UserID, RequestID: req.RequestID, Order: req.Order}
+	entry := LogEntry{Seq: st.log.Seq + 1, Kind: req.core(), At: at, By: m.ContactID, UserID: req.UserID, RequestID: req.RequestID,
+		Order: req.Order, Digest: req.digest()}
 	adj := agenda.Adjustment{Seq: entry.Seq, Kind: entry.Kind, At: at, By: entry.By, Order: entry.Order}
-	inAfter, after, valid := st.compute(loc, at, adj)
+	st.pinned = st.pinned || pinNow
+	after, valid := st.compute(loc, at, adj)
 	if !valid {
-		return refuse(string(agenda.ErrInvalidPlan), in, base), false, nil
+		return refuse(string(agenda.ErrInvalidPlan), 0), false, nil // fail closed: the core refused the input
 	}
-	for _, r := range after.Rejected {
+	for _, r := range after.res.Rejected {
 		if r.Seq == entry.Seq {
-			return refuse(string(r.Err), in, base), false, nil
+			return refuse(string(r.Err), 0), false, nil
 		}
 	}
 	if at.Before(s.room.Now().Add(-Grace)) { // finding m4: never stamp older than now - Grace
-		r := refuse(ReasonRetry, in, base)
-		r.RetryAfter = time.Second
-		return r, false, nil
+		return refuse(ReasonRetry, time.Second), false, nil
 	}
 	st.log.Seq = entry.Seq
 	st.log.Entries = append(slices.Clone(st.log.Entries), entry)
-	if err := tx.Set(ctx, record.NewRecordWithData(LogKey(loc, st.epoch), &st.log)); err != nil {
+	writes := []record.Record{record.NewRecordWithData(LogKey(loc, st.epoch), &st.log)}
+	if pinNow {
+		st.gate.AgendaPlan = room4meetingus.PinPlan(st.plan, at)
+		writes = append(writes, st.gateRec)
+	}
+	if err := tx.SetMulti(ctx, writes); err != nil {
 		return AdjustResult{}, false, err
 	}
-	return AdjustResult{Outcome: OutcomeApplied, View: view(inAfter, after, m.ContactID)}, true, nil
+	return AdjustResult{Outcome: OutcomeApplied, View: after.view(m.ContactID)}, true, nil
 }
 
-// stale reports an adjustment made on an outdated view: any kind but a vote
-// must be based on the current timelineVersion; a vote must name the open
-// early-end request (a vote with no open request is the core's refusal).
-func stale(req AdjustRequest, base agenda.Result) bool {
-	if req.Kind != KindEarlyEndVote {
-		return req.BasedOnVersion != base.Version
-	}
-	for _, e := range base.EarlyEnds {
-		if e.Outcome == agenda.EarlyEndPending {
-			return !e.RequestedAt.Equal(req.RequestedAt)
+// stale reports an adjustment made on an outdated view of what it touches
+// (m1): the current slot attempt, the paused flag, the master seat, the
+// version (reorder, propose) or the open early-end request (a vote with no
+// open request is the core's refusal).
+func stale(req AdjustRequest, base agenda.Result, viewer string) bool {
+	switch req.Kind {
+	case KindExtend60, KindDone, KindSkip:
+		if base.CurrentIndex < 0 {
+			return true
 		}
+		cur := base.Slots[base.CurrentIndex]
+		return cur.ID != req.BasedOnSlot.ID || cur.Attempt != req.BasedOnSlot.Attempt
+	case KindPause:
+		return base.Paused
+	case KindResume:
+		return !base.Paused
+	case KindMasterSet:
+		return base.Master != ""
+	case KindMasterRelease:
+		return base.Master != viewer
+	case KindEarlyEndVote:
+		for _, e := range base.EarlyEnds {
+			if e.Outcome == agenda.EarlyEndPending {
+				return !e.RequestedAt.Equal(req.RequestedAt)
+			}
+		}
+		return false
 	}
-	return false
+	return req.BasedOnVersion != base.Version // reorder, early_end_propose
 }

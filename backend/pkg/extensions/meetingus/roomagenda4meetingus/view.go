@@ -10,34 +10,52 @@ import (
 	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
 )
 
-// Allowed are the adjustments the viewer could make at the view's instant:
-// each is a trial of that adjustment by the viewer through the agenda core
-// (so it reflects the master seat, the speaker, the voter set, an open
-// early-end request and the phase exactly as a write would see them).
+// Allowed are the adjustments the viewer could make at the view's instant.
+// The JSON keys are the request kinds (M2: one vocabulary). Each flag is
+// the agenda core's Check of that adjustment by the viewer on the
+// snapshot's one Compute (m5), and the room's own refusals: the
+// adjustment budget, the master_set cooldown, and no adjustments at all
+// after the start while the plan is not pinned.
 type Allowed struct {
-	Extend        bool `json:"extend"`
-	Done          bool `json:"done"`
-	Skip          bool `json:"skip"`
-	Pause         bool `json:"pause"`
-	Resume        bool `json:"resume"`
-	SetMaster     bool `json:"set_master"`
-	ReleaseMaster bool `json:"release_master"`
-	Reorder       bool `json:"reorder"`
-	ProposeEnd    bool `json:"propose_end"`
-	Vote          bool `json:"vote"`
+	Extend60        bool `json:"extend_60"`
+	Done            bool `json:"done"`
+	Skip            bool `json:"skip"`
+	Pause           bool `json:"pause"`
+	Resume          bool `json:"resume"`
+	MasterSet       bool `json:"master_set"`
+	MasterRelease   bool `json:"master_release"`
+	Reorder         bool `json:"reorder"`
+	EarlyEndPropose bool `json:"early_end_propose"`
+	EarlyEndVote    bool `json:"early_end_vote"`
+}
+
+// Viewer is who the view is for.
+type Viewer struct {
+	// ParticipantID is the viewer's contact id: the ids in the timeline are
+	// contact ids.
+	ParticipantID string `json:"participantId"`
 }
 
 // View is the agenda as one viewer sees it.
 type View struct {
+	// NotModified: the request's etag equals the current view's; only
+	// ServerNow is sent (the client keeps its view and re-anchors its clock
+	// readings at serverNow).
+	NotModified bool   `json:"notModified,omitempty"`
+	ServerNow   string `json:"serverNow,omitempty"`
 	// Reason is "" for a timeline, else why there is none: not_found
 	// (uniform for a non-member, an unknown room or a product without an
 	// agenda) or schedule_unavailable (the product's plan is invalid).
 	Reason c.Reason `json:"reason,omitempty"`
 	Class  c.Class  `json:"class,omitempty"`
-	// Viewer is the viewer's contact id (the ids in the timeline are contact ids).
-	Viewer   string           `json:"viewer,omitempty"`
-	Timeline *agenda.Timeline `json:"timeline,omitempty"`
-	Allowed  *Allowed         `json:"allowed,omitempty"`
+	Viewer *Viewer  `json:"viewer,omitempty"`
+	// PlanPinned: the timeline is computed from the plan pinned on the epoch
+	// (always so after the start once anyone entered). false before the
+	// start (the live plan, still editable) and, after the start, while no
+	// pin exists: then nothing is allowed (README B1).
+	PlanPinned *bool            `json:"planPinned,omitempty"`
+	Timeline   *agenda.Timeline `json:"timeline,omitempty"`
+	Allowed    *Allowed         `json:"allowed,omitempty"`
 	// ETag changes exactly when anything in the view other than the clock
 	// readings changes (see README "Version and ETag").
 	ETag string `json:"etag,omitempty"`
@@ -45,55 +63,65 @@ type View struct {
 
 func reasonView(r c.Reason) View { return View{Reason: r, Class: r.Class()} }
 
-// trial reports whether kind by viewer would be applied at in.Now.
-func trial(in agenda.Input, kind agenda.AdjustmentKind, viewer string, order []string) bool {
-	seq := 1
-	for _, a := range in.Adjustments {
-		seq = max(seq, a.Seq+1)
+// notModified is the answer to a request whose etag is current.
+func notModified(v View) View { return View{NotModified: true, ServerNow: v.Timeline.ServerNow} }
+
+// computed is one Compute of the agenda and what the room adds to it.
+type computed struct {
+	in  agenda.Input
+	res agenda.Result
+	// pinned: the plan is the epoch's pin; changed: the live plan differs.
+	pinned, changed bool
+}
+
+// allowed derives the viewer's flags from the one result (no Compute).
+func (cp computed) allowed(viewer string) Allowed {
+	if !cp.pinned && !cp.in.Now.Before(cp.in.Start) {
+		return Allowed{} // after the start an unpinned plan offers nothing (B1)
 	}
-	in.Adjustments = append(slices.Clone(in.Adjustments), agenda.Adjustment{Seq: seq, Kind: kind, At: in.Now, By: viewer, Order: order})
-	res, err := compute(in)
-	if err != nil {
-		return false
-	}
-	for _, r := range res.Rejected {
-		if r.Seq == seq {
+	res, adjs, now := cp.res, cp.in.Adjustments, cp.in.Now
+	ok := func(k agenda.AdjustmentKind, order []string) bool {
+		if reason, _ := budget(adjs, viewer, k, now); reason != "" {
 			return false
 		}
+		return res.Check(k, viewer, order) == ""
 	}
-	return true
+	q := res.QueuedTurns()
+	return Allowed{Extend60: ok(agenda.AdjExtend, nil), Done: ok(agenda.AdjDone, nil), Skip: ok(agenda.AdjSkip, nil),
+		Pause: ok(agenda.AdjPause, nil), Resume: ok(agenda.AdjResume, nil), MasterSet: ok(agenda.AdjMasterSet, nil),
+		MasterRelease: ok(agenda.AdjMasterRelease, nil), Reorder: len(q) > 1 && ok(agenda.AdjReorder, q),
+		EarlyEndPropose: ok(agenda.AdjEndEarlyRequest, nil), EarlyEndVote: ok(agenda.AdjEndEarlyApprove, nil)}
 }
 
-func allowed(in agenda.Input, res agenda.Result, viewer string) Allowed {
-	pending := make([]string, len(res.Pending))
-	for i, pt := range res.Pending {
-		pending[i] = pt.OwnerID
+// timeline is the result's wire timeline with the room's review reason.
+func (cp computed) timeline() agenda.Timeline {
+	tl := cp.res.Timeline()
+	if cp.changed {
+		tl.NeedsReview, tl.ReviewReasons = true, append(slices.Clone(tl.ReviewReasons), ReviewPlanChanged)
 	}
-	t := func(k agenda.AdjustmentKind) bool { return trial(in, k, viewer, nil) }
-	return Allowed{Extend: t(agenda.AdjExtend), Done: t(agenda.AdjDone), Skip: t(agenda.AdjSkip), Pause: t(agenda.AdjPause),
-		Resume: t(agenda.AdjResume), SetMaster: t(agenda.AdjMasterSet), ReleaseMaster: t(agenda.AdjMasterRelease),
-		Reorder:    len(pending) > 1 && trial(in, agenda.AdjReorder, viewer, pending),
-		ProposeEnd: t(agenda.AdjEndEarlyRequest), Vote: t(agenda.AdjEndEarlyApprove) || t(agenda.AdjEndEarlyDecline)}
+	return tl
 }
 
-// view builds the viewer's view of a computed result.
-func view(in agenda.Input, res agenda.Result, viewer string) View {
-	tl := res.Timeline()
-	al := allowed(in, res, viewer)
-	return View{Viewer: viewer, Timeline: &tl, Allowed: &al, ETag: etag(viewer, tl, al)}
+// view builds the viewer's view.
+func (cp computed) view(viewer string) View {
+	tl := cp.timeline()
+	al := cp.allowed(viewer)
+	pinned := cp.pinned
+	return View{Viewer: &Viewer{ParticipantID: viewer}, PlanPinned: &pinned, Timeline: &tl, Allowed: &al, ETag: etag(viewer, pinned, tl, al)}
 }
 
 // etag hashes the view without the fields that only tick with the clock
 // (serverNow, effectiveNow and the elapsed/remaining counters), so equal
 // etags mean equal views apart from those readings.
-func etag(viewer string, tl agenda.Timeline, al Allowed) string {
+func etag(viewer string, pinned bool, tl agenda.Timeline, al Allowed) string {
 	tl.ServerNow, tl.EffectiveNow = "", ""
 	tl.SlotElapsedMs, tl.SlotRemainingMs, tl.MeetingElapsedMs, tl.MeetingRemainingMs = 0, 0, 0, 0
 	b, _ := json.Marshal(struct { // only plain, always-encodable fields
 		V string          `json:"v"`
+		P bool            `json:"p"`
 		T agenda.Timeline `json:"t"`
 		A Allowed         `json:"a"`
-	}{viewer, tl, al})
+	}{viewer, pinned, tl, al})
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:16])
 }

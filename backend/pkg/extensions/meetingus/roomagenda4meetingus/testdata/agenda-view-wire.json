@@ -1,0 +1,182 @@
+{
+ "view": {
+  "viewer": {
+   "participantId": "c-u1"
+  },
+  "planPinned": true,
+  "timeline": {
+   "serverNow": "2027-01-15T09:01:01.000Z",
+   "effectiveNow": "2027-01-15T09:01:01.000Z",
+   "phase": "structured",
+   "provisional": true,
+   "timelineVersion": 12,
+   "needsReview": false,
+   "reviewReasons": [],
+   "paused": false,
+   "pausedAt": null,
+   "pauseEndsAt": null,
+   "master": "c-u1",
+   "currentIndex": 1,
+   "speaker": "c-u2",
+   "slotElapsedMs": 1000,
+   "slotRemainingMs": 239000,
+   "meetingElapsedMs": 61000,
+   "meetingRemainingMs": 1139000,
+   "informal": false,
+   "structuredEnd": "2027-01-15T09:15:00.000Z",
+   "structuredEndedBy": "plan",
+   "extensionEnd": "2027-01-15T09:30:00.000Z",
+   "scheduledEnd": "2027-01-15T09:20:00.000Z",
+   "next": {
+    "slotId": "turn-c-u1",
+    "ownerId": "c-u1"
+   },
+   "slots": [
+    {
+     "id": "opening",
+     "kind": "opening",
+     "ownerId": "",
+     "attempt": 1,
+     "late": false,
+     "plannedMs": 60000,
+     "extended": false,
+     "status": "done",
+     "start": "2027-01-15T09:00:00.000Z",
+     "end": "2027-01-15T09:01:00.000Z",
+     "truncated": false,
+     "skipReason": "",
+     "provisional": false,
+     "provisionalUntil": null,
+     "final": true
+    },
+    {
+     "id": "turn-c-u2",
+     "kind": "turn",
+     "ownerId": "c-u2",
+     "attempt": 1,
+     "late": false,
+     "plannedMs": 240000,
+     "extended": false,
+     "status": "current",
+     "start": "2027-01-15T09:01:00.000Z",
+     "end": "2027-01-15T09:05:00.000Z",
+     "truncated": false,
+     "skipReason": "",
+     "provisional": true,
+     "provisionalUntil": "2027-01-15T09:01:30.000Z",
+     "final": false
+    },
+    {
+     "id": "turn-c-u1",
+     "kind": "turn",
+     "ownerId": "c-u1",
+     "attempt": 1,
+     "late": false,
+     "plannedMs": 240000,
+     "extended": false,
+     "status": "pending",
+     "start": "2027-01-15T09:05:00.000Z",
+     "end": "2027-01-15T09:09:00.000Z",
+     "truncated": false,
+     "skipReason": "",
+     "provisional": false,
+     "provisionalUntil": null,
+     "final": false
+    },
+    {
+     "id": "turn-c-u3",
+     "kind": "turn",
+     "ownerId": "c-u3",
+     "attempt": 1,
+     "late": false,
+     "plannedMs": 240000,
+     "extended": false,
+     "status": "pending",
+     "start": "2027-01-15T09:09:00.000Z",
+     "end": "2027-01-15T09:13:00.000Z",
+     "truncated": false,
+     "skipReason": "",
+     "provisional": false,
+     "provisionalUntil": null,
+     "final": false
+    },
+    {
+     "id": "closing",
+     "kind": "closing",
+     "ownerId": "",
+     "attempt": 1,
+     "late": false,
+     "plannedMs": 120000,
+     "extended": false,
+     "status": "pending",
+     "start": "2027-01-15T09:13:00.000Z",
+     "end": "2027-01-15T09:15:00.000Z",
+     "truncated": false,
+     "skipReason": "",
+     "provisional": false,
+     "provisionalUntil": null,
+     "final": false
+    }
+   ],
+   "pending": [
+    {
+     "slotId": "turn-c-u1",
+     "ownerId": "c-u1"
+    },
+    {
+     "slotId": "turn-c-u3",
+     "ownerId": "c-u3"
+    }
+   ],
+   "earlyEnds": [],
+   "unscheduled": [],
+   "rejected": [],
+   "notYetEffective": [],
+   "waitingFor": [],
+   "waitingUntil": null,
+   "waitingReason": "",
+   "expected": [
+    {
+     "id": "c-u2",
+     "state": "connected"
+    },
+    {
+     "id": "c-u1",
+     "state": "connected"
+    },
+    {
+     "id": "c-u3",
+     "state": "connected"
+    }
+   ],
+   "observers": [
+    "c-mentor1"
+   ]
+  },
+  "allowed": {
+   "extend_60": true,
+   "done": false,
+   "skip": true,
+   "pause": true,
+   "resume": false,
+   "master_set": false,
+   "master_release": true,
+   "reorder": true,
+   "early_end_propose": true,
+   "early_end_vote": false
+  },
+  "etag": "bf2dd37715c78ea28d58b08e90f0245f"
+ },
+ "notModified": {
+  "notModified": true,
+  "serverNow": "2027-01-15T09:01:01.000Z"
+ },
+ "notFound": {
+  "reason": "not_found",
+  "class": "policy"
+ },
+ "scheduleUnavailable": {
+  "reason": "schedule_unavailable",
+  "class": "service"
+ }
+}
