@@ -47,7 +47,9 @@ import (
 // entry already in force appends nothing. An entry older than a "yes" the
 // person gave later in the same scope does not revoke that "yes": it is
 // kept as an audit record (recordingConsentHoldAudit) and changes nothing
-// (PR 81 round 2 m1).
+// (PR 81 round 2 m1). "Later" is the stream's order, never a clock: the
+// yes's (generation, Seq) is past the state the entry's attempt had read;
+// when that state is unknown the entry is applied (round 3 m1).
 
 const (
 	holdsCollection     = "recordingConsentHolds"

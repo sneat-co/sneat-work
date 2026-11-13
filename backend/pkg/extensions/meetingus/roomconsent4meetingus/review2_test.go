@@ -172,8 +172,9 @@ func TestR2HeldSeriesWithdrawalOtherMeeting(t *testing.T) {
 	}
 }
 
-// X2 (R2-m1): a held series withdrawal never revokes a yes the person gave
-// later in the series; it is kept as an audit record instead.
+// X2 (R2-m1, round 3 m1): a held series withdrawal stored before a later
+// yes leaves the yes in force; one whose stream state is unknown (the
+// schedule was down) is applied even after a later yes (fail closed).
 func TestR2HeldWithdrawalRevokesLaterYes(t *testing.T) {
 	for _, mode := range []string{"schedule", "store"} {
 		e, ms := twoMeetings(t)
@@ -207,17 +208,19 @@ func TestR2HeldWithdrawalRevokesLaterYes(t *testing.T) {
 		case mode == "schedule" && okB1:
 			t.Fatal("an entry of unknown scope (A's schedule was down) still blocks B until A stores it")
 		}
-		// later, u2 refuses only call A: A stores what it holds, which is
-		// older than the yes and does not revoke it
+		// later, u2 refuses only call A: A stores what it holds
 		e.answered("u2", NoCall)
 		okB2, _, err := e.mayRecordAt(locB)
-		if !okB2 || err != nil || e.mineAt(locB, "u2") != MineYesSeries || e.mineAt(loc, "u2") != MineSeriesExceptCall {
-			t.Fatal(mode, okB2, err, e.mineAt(locB, "u2"), e.mineAt(loc, "u2"))
+		switch {
+		case err != nil:
+			t.Fatal(err)
+		case mode == "store" && (!okB2 || e.mineAt(locB, "u2") != MineYesSeries || e.mineAt(loc, "u2") != MineSeriesExceptCall):
+			t.Fatal(mode, okB2, e.mineAt(locB, "u2"), e.mineAt(loc, "u2"))
+		case mode == "schedule" && (okB2 || e.mineAt(locB, "u2") != MineWithdrawn):
+			t.Fatal(mode, "an entry of unknown stream state is applied", okB2, e.mineAt(locB, "u2"))
 		}
-		var a HoldAuditRecord
-		if got := e.get(HoldAuditKey(loc, "u2", holdID(AnswerRequest{UserID: "u2", Location: loc, Choice: WithdrawSeries})), &a); got != (mode == "schedule") ||
-			got && (a.Entry.Choice != WithdrawSeries || a.LaterYesSeq == 0) {
-			t.Fatal(mode, "the unapplied entry is audited", got, a)
+		if e.get(HoldAuditKey(loc, "u2", holdID(AnswerRequest{UserID: "u2", Location: loc, Choice: WithdrawSeries})), &HoldAuditRecord{}) {
+			t.Fatal(mode, "nothing audited")
 		}
 		if e.get(HoldKey(loc, "u2"), &HoldRecord{}) {
 			t.Fatal(mode, "the hold is gone")
@@ -416,9 +419,9 @@ func TestHoldScopesAcrossMeetings(t *testing.T) {
 	e.inRoom(gateWith("u1", "u2", "u3"))
 	now := e.clk.Now()
 	e.put(HoldKey(loc, "u2"), &HoldRecord{Product: string(product), UserID: "u2", Entries: []HoldEntry{
-		{Scope: HoldSeries, Series: "series9", MeetingID: "elsewhere", CommandID: "h:other-series", Choice: WithdrawSeries, At: now},
-		{Scope: HoldCall, Series: series, MeetingID: meetingID, CommandID: "h:call", Choice: NoCall, At: now},
-		{Scope: HoldUnknown, MeetingID: "sess7", CommandID: "h:unknown-call", Choice: NoCall, At: now},
+		{Scope: HoldSeries, Series: "series9", MeetingID: "elsewhere", CommandID: "h:other-series", Choice: WithdrawSeries, At: now, BasedOnSeq: -1},
+		{Scope: HoldCall, Series: series, MeetingID: meetingID, CommandID: "h:call", Choice: NoCall, At: now, BasedOnSeq: -1},
+		{Scope: HoldUnknown, MeetingID: "sess7", CommandID: "h:unknown-call", Choice: NoCall, At: now, BasedOnSeq: -1},
 	}})
 	// no_call, not series_except_call: the unknown call counts as a series
 	// withdrawal, so the series yes is not in force in the view
@@ -441,7 +444,7 @@ func TestHoldScopesAcrossMeetings(t *testing.T) {
 	e.answered("u2", WithdrawSeries)
 	n = len(e.stream("u2"))
 	e.put(HoldKey(loc, "u2"), &HoldRecord{Product: string(product), UserID: "u2", Entries: []HoldEntry{
-		{Scope: HoldSeries, Series: series, MeetingID: meetingID, CommandID: "h:again", Choice: NoSeries, At: e.clk.Now()}}})
+		{Scope: HoldSeries, Series: series, MeetingID: meetingID, CommandID: "h:again", Choice: NoSeries, At: e.clk.Now(), BasedOnSeq: -1}}})
 	if res := e.answer(e.answerReq("u2", NoSeries)); res.Outcome != OutcomeReplayed || len(e.stream("u2")) != n || e.get(HoldKey(loc, "u2"), &h) {
 		t.Fatal(res, len(e.stream("u2")), n)
 	}
@@ -454,7 +457,7 @@ func TestHoldFailures(t *testing.T) {
 	e := allYes(t)
 	e.inRoom(gateWith("u1", "u2", "u3"))
 	e.put(HoldKey(loc, "u2"), &HoldRecord{Product: string(product), UserID: "u2", Entries: []HoldEntry{
-		{Scope: HoldSeries, Series: series, MeetingID: meetingID, CommandID: "bad id with spaces", Choice: NoSeries, At: e.clk.Now()}}})
+		{Scope: HoldSeries, Series: series, MeetingID: meetingID, CommandID: "bad id with spaces", Choice: NoSeries, At: e.clk.Now(), BasedOnSeq: -1}}})
 	var np *NotPersistedError
 	if _, err := e.cs.Answer(e.ctx, AnswerRequest{UserID: "u2", Location: loc, Choice: WithdrawCall}); !errors.As(err, &np) || !np.Held {
 		t.Fatal("a held entry the domain refuses fails the answer (and holds it)", err)
@@ -465,8 +468,8 @@ func TestHoldFailures(t *testing.T) {
 	e2 := allYes(t)
 	e2.inRoom(gateWith("u1", "u2", "u3"))
 	e2.put(HoldKey(loc, "u2"), &HoldRecord{Product: string(product), UserID: "u2", Entries: []HoldEntry{
-		{Scope: HoldCall, Series: series, MeetingID: meetingID, CommandID: "h:call", Choice: NoCall, At: e2.clk.Now()},
-		{Scope: HoldUnknown, MeetingID: "sess7", CommandID: "h:unknown", Choice: NoSeries, At: e2.clk.Now()}}})
+		{Scope: HoldCall, Series: series, MeetingID: meetingID, CommandID: "h:call", Choice: NoCall, At: e2.clk.Now(), BasedOnSeq: -1},
+		{Scope: HoldUnknown, MeetingID: "sess7", CommandID: "h:unknown", Choice: NoSeries, At: e2.clk.Now(), BasedOnSeq: -1}}})
 	e2.db.setFault(func(op, key string) error {
 		if op == "write" && strings.Contains(key, holdsCollection) || op == "read" && strings.Contains(key, "/epochs/") && strings.Contains(key, "sess1") {
 			return errors.New("down")
@@ -531,5 +534,70 @@ func TestYesRetryPastRecentWindow(t *testing.T) {
 	}
 	if res := e.answer(yes); res.Outcome != OutcomeReplayed || len(e.stream("u2")) != n {
 		t.Fatal(res)
+	}
+}
+
+// Round 3 m1: whether a yes came after a held entry is decided by the
+// stream's order, never by clocks. The reviewer's case: the yes is made on
+// an instance 60 s ahead, the withdrawal 10 s later on one 50 s behind (so
+// its clock says it is older), held on a store outage after reading the
+// yes; the client gives up, and an answer in B stores it: it revokes the
+// yes.
+func TestR3HeldWithdrawalOrderedBySequence(t *testing.T) {
+	e, _ := twoMeetings(t)
+	e.answered("u2", WithdrawSeries)
+	e.clk.Add(60 * time.Second) // the yes's instance runs ahead
+	e.answered("u2", YesSeries)
+	yesSeq := len(e.stream("u2"))
+	e.clk.Add(10*time.Second - 110*time.Second) // 10 s later, on an instance 50 s behind
+	e.db.setFault(func(op, key string) error {
+		if op == "write" && strings.Contains(key, "recordingConsents/") {
+			return errors.New("store write failed")
+		}
+		return nil
+	})
+	if _, err := e.cs.Answer(e.ctx, AnswerRequest{UserID: "u2", Location: loc, Choice: WithdrawSeries}); !StopsRecording(err) {
+		t.Fatal(err)
+	}
+	e.db.setFault(nil)
+	var h HoldRecord
+	if !e.get(HoldKey(loc, "u2"), &h) || h.Entries[0].BasedOnSeq != yesSeq || h.Entries[0].Scope != HoldSeries ||
+		!h.Entries[0].At.Before(e.stream("u2")[yesSeq-1].Event.ClaimedAt) {
+		t.Fatalf("precondition: a series entry based on the yes, its clock earlier: %+v", h.Entries)
+	}
+	e.clk.Add(2 * time.Minute)
+	e.answer(e.reqAt(locB, "u2", NoCall))
+	for _, l := range []room4meetingus.Location{loc, locB} {
+		if ok, _, err := e.mayRecordAt(l); ok || err != nil {
+			t.Fatal(l.MeetingID, "the withdrawal made after the yes revokes it", ok, err)
+		}
+	}
+	if e.get(HoldAuditKey(loc, "u2", h.Entries[0].CommandID), &HoldAuditRecord{}) || e.get(HoldKey(loc, "u2"), &h) {
+		t.Fatal("applied, not audited; the hold is gone")
+	}
+}
+
+// An entry based on a stream state before a yes is audited, not applied;
+// one based on the yes (or on an unknown state) is applied.
+func TestR3LaterYesBySequence(t *testing.T) {
+	for name, tc := range map[string]struct {
+		gen, seq int
+		audited  bool
+	}{
+		"before the yes":           {0, 0, true},
+		"the yes already read":     {0, 2, false},
+		"unknown":                  {0, -1, false},
+		"an earlier generation":    {-1, 5, true},
+		"a later generation (bad)": {1, 0, false},
+	} {
+		e, _ := twoMeetings(t) // u2: ask and yes_series, Seq 1 and 2
+		e.put(HoldKey(loc, "u2"), &HoldRecord{Product: string(product), UserID: "u2", Entries: []HoldEntry{{Scope: HoldSeries, Series: series,
+			MeetingID: meetingID, CommandID: "h:held", Choice: WithdrawSeries, At: e.clk.Now(), BasedOnGen: tc.gen, BasedOnSeq: tc.seq}}})
+		e.answer(e.reqAt(locB, "u2", NoCall))
+		ok, _, _ := e.mayRecordAt(loc)
+		var a HoldAuditRecord
+		if audited := e.get(HoldAuditKey(loc, "u2", "h:held"), &a); audited != tc.audited || ok != tc.audited || audited && a.LaterYesSeq != 2 {
+			t.Error(name, audited, ok, a)
+		}
 	}
 }

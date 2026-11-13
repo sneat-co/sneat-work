@@ -125,10 +125,20 @@ func (w *writer) inForce(seriesLevel bool, occ consent.OccurrenceID) bool {
 }
 
 // laterYes is the "yes" in force at the entry's level that the person gave
-// after the held entry was made (it must not be revoked by it; m1).
-func (w *writer) laterYes(seriesLevel bool, occ consent.OccurrenceID, at time.Time) *consent.Event {
+// after the held entry was made (it must not be revoked by it; m1). "After"
+// is decided by the stream's order, never by clocks (PR 81 round 3 m1:
+// instances' clocks may be skewed): the yes is later only if its position
+// (generation, Seq) is past the stream state the entry's failed attempt had
+// read (BasedOnGen, BasedOnSeq). When that state is unknown (BasedOnSeq -1:
+// the attempt failed before it read the stream) no yes counts as later and
+// the reduction is applied: fail closed (a lost withdrawal is worse than
+// asking again).
+func (w *writer) laterYes(seriesLevel bool, occ consent.OccurrenceID, e HoldEntry) *consent.Event {
 	d := w.decisive(seriesLevel, occ)
-	if d != nil && d.Type == consent.EventAnswered && d.Answer == consent.AnswerYes && d.ClaimedAt.After(at) {
+	if d == nil || d.Type != consent.EventAnswered || d.Answer != consent.AnswerYes || e.BasedOnSeq < 0 {
+		return nil
+	}
+	if g := w.gen(); g > e.BasedOnGen || g == e.BasedOnGen && d.Seq > e.BasedOnSeq {
 		return d
 	}
 	return nil
@@ -192,7 +202,7 @@ func (w *writer) held(st *state, all bool, now time.Time) (heldOutcome, error) {
 		if _, ok := w.seen(e.CommandID); ok {
 			continue // stored already
 		}
-		if y := w.laterYes(level, st.occ.ID, e.At); y != nil {
+		if y := w.laterYes(level, st.occ.ID, e); y != nil {
 			out.audits = append(out.audits, HoldAuditRecord{Product: string(st.key.Product), UserID: string(st.key.User), Series: st.series, Entry: e,
 				Gen: w.gen(), LaterYesSeq: y.Seq, DecidedAt: now})
 			continue

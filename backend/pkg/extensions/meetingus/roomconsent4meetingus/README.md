@@ -75,6 +75,13 @@ confirmation.
    by itself. A text digest is per locale, so it is not a fact (facts are
    shared by every locale); when given it must name every locale.
 
+   **Scheme name.** The call prompt's hashed structure gained `revision` in
+   PR 81 round 2, and the scheme stays `meetingus.consent-disclosure.v1`:
+   nothing was ever stored or shipped under the earlier structure (no
+   production stream, no released client), so no stored hash can be read
+   against the wrong structure. Any change to the hashed structure after
+   the first release bumps the scheme name (round 3 ruling).
+
    The golden vectors are in `testdata/disclosure-hash-vectors.json` (seven:
    series, call-scoped, text digest, and both). They were computed with
    node's `JSON.stringify` independently of the Go code.
@@ -169,7 +176,13 @@ confirmation.
      "yes" the person gave later in the same scope does not revoke it**
      (round 2 m1): it is written to `recordingConsentHoldAudit` (the entry,
      the generation and the Seq of the later yes) and changes nothing in
-     force. Entries of unknown scope of other meetings stay until an answer
+     force. "Later" is decided by the stream's order, never by clocks
+     (instances' clocks may be skewed; round 3 m1): the yes is later only if
+     its (generation, Seq) is past the stream state the entry's failed
+     attempt had read (`BasedOnGen`, `BasedOnSeq`). When that state is
+     unknown (`BasedOnSeq` −1: the authority or the schedule failed before
+     the stream was read) the entry is always applied: fail closed, a lost
+     withdrawal is worse than asking again. Entries of unknown scope of other meetings stay until an answer
      in their own meeting stores them (the client retries the same body
      there): until then they block every meeting of the space (fail closed).
    - The error is a `*NotPersistedError` (it wraps
@@ -366,6 +379,21 @@ what the consent service cannot do on its own (PR 81 round 2 m6):
 - The client must keep retrying a `not_persisted` body until it is stored,
   in the meeting it was made in (that is where an entry of unknown scope is
   stored).
+
+## Before F25 ships (PR 81 round 3 m2)
+
+Tracked, no code yet; both are availability problems, never a wrong yes:
+
+- **The view must match the gate for held entries.** A held entry that a
+  later yes will not be revoked by (or an entry of unknown scope from
+  another meeting) blocks the gate while the person's view can say they
+  agreed. The view must say what the gate does (for example "a refusal you
+  made in another call is still being stored: open it to retry").
+- **A repair path for unknown-scope holds whose meeting no longer exists
+  (or is cancelled).** Today such an entry is stored only by an answer in
+  its own meeting, so it blocks the person in every meeting of the space
+  for good. Resolve its series from the meeting record, or give operators
+  a repair command.
 
 ## Not here yet
 
