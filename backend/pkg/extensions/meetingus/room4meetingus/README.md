@@ -407,17 +407,25 @@ A product edit of the plan during a session (a turn length, a roster drop,
 a voter list) used to rewrite the past: final slots changed and
 `timelineVersion` went down. The plan is now pinned on the epoch's gate:
 
-- The entry transaction (tx1, both when it creates the epoch and when it
-  joins one) reads the product's plan before its writes and stores it as
-  `GateRecord.AgendaPlan`: the plan's exact JSON (UTC instants, so nil and
-  empty lists and every duration survive any store), its SHA-256 and the
-  pin instant. Before `StartsAt` every entry re-pins (latest wins). From
-  `StartsAt` an existing pin is frozen: the entry does not read the plan
-  again. With no pin at `StartsAt` (nobody entered before the start), the
-  first entry, or the first adjustment, at or after the start pins it.
-- A plan read error fails the entry (a failed transactional read is never
-  swallowed: Firestore would poison the commit anyway). A product without
-  an agenda (`ProductBinding.Agenda == nil`) pins nothing.
+- Every entry reads the product's plan in its own read-only transaction
+  BEFORE tx1 (R2-M1, 2026-11-13, pending founder confirmation): a failing or
+  absent plan source never blocks entry and never yields `refused_service`.
+  On an error the entry logs at ERROR, carries no plan, keeps the gate's
+  pin (or none) and is admitted as usual; the agenda then reports
+  `plan_unavailable` until a pin exists (roomagenda4meetingus).
+- tx1 (both when it creates the epoch and when it joins one) puts the read
+  on the gate as `GateRecord.AgendaPlan`: the plan's exact JSON (UTC
+  instants, so nil and empty lists and every duration survive any store),
+  its SHA-256 and `pinnedAt` = the instant the plan was read. Rules, checked
+  with the transaction's own clock read just before its writes (the commit
+  time, R2-m1):
+  - no pin yet: the read pins, whenever it commits (the first entry after
+    the start pins when nobody entered before it);
+  - a pin exists: the read replaces it only while the commit-time clock is
+    before `StartsAt` AND the read is newer than the pin (`pinnedAt`), so
+    the latest read before the start wins and an older or straddling read
+    never replaces it. From `StartsAt` the pin is frozen.
+- A product without an agenda (`ProductBinding.Agenda == nil`) pins nothing.
 - tx2, tx3 and every other gate writer read and write the whole record, so
   the pin survives them.
 

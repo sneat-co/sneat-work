@@ -1,6 +1,7 @@
 package room4meetingus
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -55,10 +56,9 @@ func TestEntryPinsTheAgendaPlan(t *testing.T) {
 	e.clk.t = tStart
 	edited.TurnDuration = 2 * time.Minute
 	plan.Set(edited, nil)
-	calls := plan.Calls()
 	e.mustAdmit("u1", 3)
-	if p, _ = pinned(t, e); p.TurnDuration != 3*time.Minute || plan.Calls() != calls {
-		t.Fatal("the pin is frozen from the start and the plan is not read again", p.TurnDuration)
+	if p, _ = pinned(t, e); p.TurnDuration != 3*time.Minute {
+		t.Fatal("the pin is frozen from the start", p.TurnDuration)
 	}
 }
 
@@ -76,7 +76,8 @@ func TestFirstEntryAfterStartPins(t *testing.T) {
 	}
 }
 
-// A product without an agenda pins nothing; a plan read error fails the entry (never swallowed).
+// A product without an agenda pins nothing. R2-M1: a failing plan source
+// never blocks entry: the entry is admitted and the existing pin is kept.
 func TestAgendaPinWithoutAgendaAndOnError(t *testing.T) {
 	e := newEnv(t)
 	e.mustAdmit("u1", 1)
@@ -85,16 +86,80 @@ func TestAgendaPinWithoutAgendaAndOnError(t *testing.T) {
 	}
 	e2, plan := agendaEnv(t)
 	plan.Set(c.AgendaPlan{}, errors.New("plan store down"))
-	res, err := e2.svc.Enter(e2.ctx, EnterRequest{UserID: "u1", Location: loc, RequestID: rid(1), Role: c.RoleParticipant})
-	if err == nil && res.Outcome == OutcomeAdmitted {
-		t.Fatalf("admitted without a plan: %+v", res)
+	e2.mustAdmit("u1", 1) // creates the epoch with no pin
+	if e2.gate(1).AgendaPlan != nil {
+		t.Fatal("pinned without a plan")
 	}
 	e3, plan3 := agendaEnv(t)
 	e3.mustAdmit("u1", 1)
+	_, pin := pinned(t, e3)
+	e3.clk.Add(4 * time.Minute) // T-1m
 	plan3.Set(c.AgendaPlan{}, errors.New("plan store down"))
-	res, err = e3.svc.Enter(e3.ctx, EnterRequest{UserID: "u2", Location: loc, RequestID: rid(2), Role: c.RoleParticipant})
-	if err == nil && res.Outcome == OutcomeAdmitted {
-		t.Fatalf("joined without a plan: %+v", res)
+	res := e3.mustAdmit("u2", 2)
+	if res.Attempt == AttemptRefusedService {
+		t.Fatal("refused_service from the plan path")
+	}
+	if _, kept := pinned(t, e3); *kept != *pin {
+		t.Fatalf("pin replaced: %+v", kept)
+	}
+	plan3.Set(pinPlan(), nil) // back: the next entry before the start re-pins
+	e3.mustAdmit("u1", 3)
+	if _, now := pinned(t, e3); !now.PinnedAt.After(pin.PinnedAt) {
+		t.Fatal("not re-pinned after recovery")
+	}
+}
+
+// laggingPlan returns the plan, then runs after (the clock moves on between
+// the plan read and tx1).
+type laggingPlan struct {
+	src   *roomtest.AgendaPlan
+	after func()
+}
+
+func (l laggingPlan) AgendaPlan(ctx context.Context, tx c.ReadTx, s c.Subject) (c.AgendaPlan, error) {
+	p, err := l.src.AgendaPlan(ctx, tx, s)
+	l.after()
+	return p, err
+}
+
+// R2-m1: a plan read before StartsAt whose transaction commits at or after
+// StartsAt never replaces the pin; with no pin it still pins.
+func TestEntryStraddlingTheStartKeepsThePin(t *testing.T) {
+	e, plan := agendaEnv(t)
+	e.mustAdmit("u1", 1)
+	_, pin := pinned(t, e)
+	e.clk.t = tStart.Add(-time.Millisecond)
+	edited := pinPlan()
+	edited.TurnDuration = time.Minute
+	plan.Set(edited, nil)
+	b := e.svc.cf.products[product]
+	b.Agenda = laggingPlan{src: plan, after: func() { e.clk.t = tStart }}
+	e.svc.cf.products[product] = b
+	e.mustAdmit("u2", 2)
+	if _, kept := pinned(t, e); *kept != *pin {
+		t.Fatalf("a straddling entry re-pinned: %+v", kept)
+	}
+	// no pin yet: the straddling entry pins
+	e2, plan2 := agendaEnv(t)
+	e2.clk.t = tStart.Add(-time.Millisecond)
+	b2 := e2.svc.cf.products[product]
+	b2.Agenda = laggingPlan{src: plan2, after: func() { e2.clk.t = tStart }}
+	e2.svc.cf.products[product] = b2
+	e2.mustAdmit("u1", 1)
+	if _, p := pinned(t, e2); !p.PinnedAt.Equal(tStart.Add(-time.Millisecond)) {
+		t.Fatalf("%+v", p)
+	}
+	// an older read never replaces a newer pin
+	e3, _ := agendaEnv(t)
+	e3.mustAdmit("u1", 1)
+	g := e3.gate(1)
+	newer := *g.AgendaPlan
+	newer.PinnedAt = e3.clk.Now().Add(time.Minute)
+	g.AgendaPlan = &newer
+	e3.put(EpochKey(loc, 1), &g)
+	e3.mustAdmit("u2", 2)
+	if _, p := pinned(t, e3); !p.PinnedAt.Equal(newer.PinnedAt) {
+		t.Fatal("an older read replaced a newer pin")
 	}
 }
 

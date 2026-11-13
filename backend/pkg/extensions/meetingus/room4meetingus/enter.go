@@ -91,6 +91,8 @@ type entry struct {
 	// snap is the room presence snapshot this entry's slot decision uses
 	// (taken or reused after tx1 when every slot looked busy).
 	snap *presenceSnapshot
+	// plan is the agenda plan read before tx1 (nil: none or unavailable).
+	plan *PinnedPlan
 }
 
 type budgetDecision struct {
@@ -293,6 +295,7 @@ func (e *entry) conclude(ctx context.Context, r c.Reason) EnterResult {
 }
 
 func (e *entry) run(ctx context.Context) EnterResult {
+	e.readAgendaPlan(ctx)
 	s1, err := e.tx1(ctx)
 	if err != nil {
 		return e.conclude(ctx, serviceReason(err))
@@ -449,9 +452,7 @@ func (e *entry) createEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st
 		ClosesAt: closesAt(v.sched), Provider: ProviderRecord{State: ProviderNone, UpdatedAt: now},
 		Participants: []ParticipantEntry{}, Credentials: []CredentialEntry{}, Connections: []ConnectionEntry{},
 		OpenAdmissions: []OpenAdmissionEntry{{AdmissionID: adm.ID, UserID: adm.UserID, Deadline: adm.Deadline}}, Seq: 1, CreatedAt: now}
-	if err := e.pinAgenda(ctx, tx, gate, now); err != nil {
-		return err
-	}
+	e.pinAgenda(gate)
 	*loc = LocatorRecord{Account: cf.account, Mode: string(cf.mode), RoomName: name, Product: string(e.loc.Product),
 		SpaceID: string(e.loc.SpaceID), MeetingID: e.loc.MeetingID, Epoch: epoch, CreatedAt: now}
 	room := &RoomRecord{Product: string(e.loc.Product), SpaceID: string(e.loc.SpaceID), MeetingID: e.loc.MeetingID,
@@ -522,9 +523,7 @@ func (e *entry) joinEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st *
 		st.res.RetryAfter = wait
 		return putAttempt(ctx, tx, att, attRec, attemptStateFor(r), r, now)
 	}
-	if err := e.pinAgenda(ctx, tx, gate, now); err != nil {
-		return err
-	}
+	e.pinAgenda(gate)
 	*adm = e.newAdmission(v, epoch, now)
 	gate.OpenAdmissions = append(gate.OpenAdmissions, OpenAdmissionEntry{AdmissionID: adm.ID, UserID: adm.UserID, Deadline: adm.Deadline})
 	if err := tx.SetMulti(ctx, append(w.records(e.loc, now), admRec)); err != nil {

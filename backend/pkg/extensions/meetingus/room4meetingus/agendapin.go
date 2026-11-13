@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/strongo/logus"
 
 	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
 )
@@ -57,19 +58,40 @@ func (p *PinnedPlan) Frozen(startsAt, now time.Time) bool {
 	return p != nil && !now.Before(startsAt)
 }
 
-// pinAgenda pins the product's plan on gate when the binding has an agenda:
-// before the start every entry re-pins (latest wins); from the start an
-// existing pin is frozen and only a missing one is written. It only reads
-// (through tx) and must run before the entry's writes. A plan read error
-// fails the entry (a failed transactional read is never swallowed).
-func (e *entry) pinAgenda(ctx context.Context, tx dal.ReadTransaction, gate *GateRecord, now time.Time) error {
-	if e.b.Agenda == nil || gate.AgendaPlan.Frozen(gate.StartsAt, now) {
-		return nil
+// readAgendaPlan reads the product's plan for this entry in its own
+// read-only transaction BEFORE tx1 (PR 79 R2-M1): a failing plan source
+// never blocks entry. On an error (logged) or without an agenda the entry
+// carries no plan and tx1 keeps whatever pin the gate has.
+func (e *entry) readAgendaPlan(ctx context.Context) {
+	if e.b.Agenda == nil {
+		return
 	}
-	p, err := e.b.Agenda.AgendaPlan(ctx, ReadOnly(tx), c.Subject{Product: e.loc.Product, SpaceID: e.loc.SpaceID, MeetingID: e.loc.MeetingID})
-	if err != nil {
+	at := e.s.now()
+	var p c.AgendaPlan
+	err := e.s.ro(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		var err error
+		p, err = e.b.Agenda.AgendaPlan(ctx, ReadOnly(tx), c.Subject{Product: e.loc.Product, SpaceID: e.loc.SpaceID, MeetingID: e.loc.MeetingID})
 		return err
+	})
+	if err != nil {
+		logus.Errorf(ctx, "meetingus room: agenda plan unavailable at entry, pin kept: session=%s attempt=%s: %v", e.loc.MeetingID, e.id, err)
+		return
 	}
-	gate.AgendaPlan = PinPlan(p, now)
-	return nil
+	e.plan = PinPlan(p, at)
+}
+
+// pinAgenda puts the entry's plan read on gate, inside tx1 just before its
+// writes: only while the transaction's own clock (re-read here, at commit
+// time) is before StartsAt, and only when the read is newer than the gate's
+// pin; with no pin at all the first entry pins whenever it commits. A
+// transaction that commits at or after StartsAt never replaces a pin
+// (R2-m1). No read: nothing here can fail.
+func (e *entry) pinAgenda(gate *GateRecord) {
+	switch {
+	case e.plan == nil:
+	case gate.AgendaPlan == nil:
+		gate.AgendaPlan = e.plan
+	case e.s.now().Before(gate.StartsAt) && e.plan.PinnedAt.After(gate.AgendaPlan.PinnedAt):
+		gate.AgendaPlan = e.plan
+	}
 }
