@@ -285,7 +285,7 @@ func (s *Service) view(ctx context.Context, tx dal.ReadTransaction, loc room4mee
 		if err != nil {
 			return View{}, err
 		}
-		if !ok || unsafe {
+		if !ok || unsafe || st.sched.Cancelled { // MayRecordNow's answer: a cancelled meeting never records
 			v.Recording = RecordingWaiting
 		}
 	}

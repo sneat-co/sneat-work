@@ -181,7 +181,10 @@ type heldOutcome struct {
 // transaction cannot store (a call of a meeting of unknown series) counts
 // as a series withdrawal (it blocks everything). An entry already stored,
 // already in force, or older than a "yes" in its scope given later, adds
-// nothing.
+// nothing when stored. A view (all) applies every relevant entry, the
+// audited and the stored ones included: while an entry is held it blocks
+// MayRecordNow, so the viewer's own state is the reduction, never the yes
+// it may later leave in force (the view matches the gate).
 func (w *writer) held(st *state, all bool, now time.Time) (heldOutcome, error) {
 	var out heldOutcome
 	for _, e := range st.hold.Entries {
@@ -200,10 +203,12 @@ func (w *writer) held(st *state, all bool, now time.Time) (heldOutcome, error) {
 			out.stored++
 		}
 		level := choice == NoSeries || choice == WithdrawSeries
-		if _, ok := w.seen(e.CommandID); ok {
+		id := e.CommandID
+		if all {
+			id = w.unique(id) // a view applies it even when stored already
+		} else if _, ok := w.seen(id); ok {
 			continue // stored already
-		}
-		if y := w.laterYes(level, st.occ.ID, e); y != nil {
+		} else if y := w.laterYes(level, st.occ.ID, e); y != nil {
 			out.audits = append(out.audits, HoldAuditRecord{Product: string(st.key.Product), UserID: string(st.key.User), Series: st.series, Entry: e,
 				Gen: w.gen(), LaterYesSeq: y.Seq, DecidedAt: now})
 			continue
@@ -211,7 +216,7 @@ func (w *writer) held(st *state, all bool, now time.Time) (heldOutcome, error) {
 		if w.inForce(level, st.occ.ID) {
 			continue
 		}
-		if _, _, err := w.apply(reductionCommand(e.CommandID, choice, w.user, st.occ, e.At, consent.Disclosure{}),
+		if _, _, err := w.apply(reductionCommand(id, choice, w.user, st.occ, e.At, consent.Disclosure{}),
 			consentstore4meetingus.Annex{Choice: string(e.Choice), Held: true}); err != nil {
 			return heldOutcome{}, err
 		}

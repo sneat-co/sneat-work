@@ -234,8 +234,15 @@ confirmation.
     - A participant's view of a room where someone refused is byte-identical
       to the view where they did not answer (tested).
     - `recording` is `waiting` exactly when a request is open and the room
-      may not record now. Otherwise it is `off`. An empty safety set (a room
-      not open yet) never records, so it shows `waiting`.
+      may not record now (`MayRecordNow`'s answer: a cancelled meeting, a
+      held entry or an unsafe gate included). Otherwise it is `off`. An
+      empty safety set (a room not open yet) never records, so it shows
+      `waiting`.
+    - **The view matches the gate for held entries** (follow-up, 2026-11-13).
+      While a held entry blocks the meeting (decision 7), the person's own
+      `mine` is that reduction, never the yes it may later leave in force:
+      the view applies every relevant held entry, the ones that will be
+      audited and ones already stored included.
 11. **The safety set (`MayRecordNow`).** It covers:
     - every unretired credential, superseded ones included;
     - every open admission;
@@ -389,11 +396,7 @@ what the consent service cannot do on its own (PR 81 round 2 m6):
 
 Tracked, no code yet; both are availability problems, never a wrong yes:
 
-- **The view must match the gate for held entries.** A held entry that a
-  later yes will not be revoked by (or an entry of unknown scope from
-  another meeting) blocks the gate while the person's view can say they
-  agreed. The view must say what the gate does (for example "a refusal you
-  made in another call is still being stored: open it to retry").
+- ~~The view must match the gate for held entries.~~ Done (decision 10).
 - **A repair path for unknown-scope holds whose meeting no longer exists
   (or is cancelled).** Today such an entry is stored only by an answer in
   its own meeting, so it blocks the person in every meeting of the space
