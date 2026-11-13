@@ -140,7 +140,10 @@ type IntentFailure struct {
 	SpaceID   coretypes.SpaceID
 	MeetingID string
 	AttemptID string
-	At        time.Time
+	// At is the press: the room's clock when Enter began, before the intent
+	// write (not when that write failed, up to the work timeout later).
+	// SettleIntentFailure judges the press at this instant.
+	At time.Time
 	// RequesterVerified is false whenever the authority has not confirmed the
 	// requester. The intent write is the first step of an entry, so this core
 	// always reports false; recovery for an unverified requester must never
@@ -163,6 +166,8 @@ type IntentFailure struct {
 // verified (plan R4.1 ruling 2: an unverified requester never forces review).
 // RecoverIntent must only enqueue: it runs on the failing request, while
 // storage is down, so it must never call SettleIntentFailure synchronously.
+// The IntentFailure is not signed: the task handler must not be reachable by
+// clients, and its payload must come only from this hook.
 type IntentRecovery interface {
 	RecoverIntent(ctx context.Context, f IntentFailure) error
 }

@@ -8,6 +8,8 @@ package room4meetingus
 
 import (
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -263,7 +265,7 @@ func TestSettleIntentFailurePolicyOutcomes(t *testing.T) {
 		d := allow("u1", tStart)
 		d.SpaceID = "space2"
 		e.auth.Set(d, nil)
-		if res, err := e.svc.SettleIntentFailure(e.ctx, f); err != nil || res.Reason != c.ReasonNotFound || !e.attempt("u1", 1).ReviewExcluded {
+		if res, err := e.svc.SettleIntentFailure(e.ctx, f); err != nil || res.Reason != c.ReasonNotFound || e.attempt("u1", 1).ReviewExcluded {
 			t.Fatalf("%+v %v", res, err)
 		}
 	})
@@ -276,7 +278,7 @@ func TestSettleIntentFailurePolicyOutcomes(t *testing.T) {
 		if err != nil || res.Reason != c.ReasonOpensLater || !res.OpensAt.Equal(baseSchedule().OpensAt) {
 			t.Fatalf("%+v %v", res, err)
 		}
-		if a := e.attempt("u1", 1); !a.ReviewExcluded || a.OpensAt == nil {
+		if a := e.attempt("u1", 1); a.ReviewExcluded || a.OpensAt == nil || a.State != AttemptRefusedPolicy {
 			t.Fatalf("%+v", a)
 		}
 	})
@@ -286,7 +288,7 @@ func TestSettleIntentFailurePolicyOutcomes(t *testing.T) {
 		e.clk.Set(end.Add(-10 * time.Second))
 		f := failIntent(t, e, "u1", 1)
 		e.clk.Set(end.Add(time.Hour))
-		if res, err := e.svc.SettleIntentFailure(e.ctx, f); err != nil || res.Reason != c.ReasonEnded || !e.attempt("u1", 1).ReviewExcluded {
+		if res, err := e.svc.SettleIntentFailure(e.ctx, f); err != nil || res.Reason != c.ReasonEnded || e.attempt("u1", 1).State != AttemptRefusedPolicy {
 			t.Fatalf("%+v %v", res, err)
 		}
 	})
@@ -298,7 +300,7 @@ func TestSettleIntentFailurePolicyOutcomes(t *testing.T) {
 		bad.MeetingID = "other"
 		e.sched.Set(bad, nil)
 		if res, err := e.svc.SettleIntentFailure(e.ctx, f); err != nil || res.Attempt != AttemptRefusedService ||
-			res.Reason != c.ReasonStorageUnavailable || e.attempt("u1", 1).ReviewExcluded {
+			res.Reason != c.ReasonScheduleUnavailable || e.attempt("u1", 1).ReviewExcluded {
 			t.Fatalf("%+v %v", res, err)
 		}
 	})
@@ -354,18 +356,40 @@ func TestSettleIntentFailureExistingIntent(t *testing.T) {
 	e := newEnv(t)
 	e.clk.Set(tStart)
 	f := failIntent(t, e, "u1", 1)
+	// the failed write committed after all: an unbound received intent
 	e.put(AttemptKey(f.AttemptID), &AttemptRecord{UserID: "u1", Product: string(product), SpaceID: string(space), MeetingID: meetingID,
 		Role: c.RoleParticipant, State: AttemptReceived, ReceivedAt: f.At, UpdatedAt: f.At})
 	asked := len(e.auth.Queries())
+	// it may still be in flight: retry later, nothing written, nobody asked
+	if _, err := e.svc.SettleIntentFailure(e.ctx, f); !errors.Is(err, ErrServiceUnavailable) || len(e.auth.Queries()) != asked ||
+		e.attempt("u1", 1).State != AttemptReceived {
+		t.Fatal(err)
+	}
+	// past the work and settle timeouts nothing can still run it: settled as a fresh one, in the same record
+	e.clk.Add(e.svc.cf.work + e.svc.cf.settle)
 	res, err := e.svc.SettleIntentFailure(e.ctx, f)
-	if err != nil || res.Attempt != AttemptReceived || len(e.auth.Queries()) != asked || e.attempt("u1", 1).State != AttemptReceived {
+	if a := e.attempt("u1", 1); err != nil || res.Attempt != AttemptRefusedService || res.Reason != c.ReasonStorageUnavailable ||
+		!a.ReceivedAt.Equal(f.At) || a.State != AttemptRefusedService {
+		t.Fatalf("%+v %v %+v", res, err, a)
+	}
+	if q := e.auth.Queries(); len(q) != asked+1 || !q[asked].At.Equal(f.At) {
+		t.Fatalf("%+v", q)
+	}
+	// one bound to an admission is the later reconciliation's: reported as received
+	e2 := newEnv(t)
+	e2.clk.Set(tStart)
+	g := failIntent(t, e2, "u1", 1)
+	e2.put(AttemptKey(g.AttemptID), &AttemptRecord{UserID: "u1", Product: string(product), SpaceID: string(space), MeetingID: meetingID,
+		Role: c.RoleParticipant, State: AttemptReceived, Epoch: 1, AdmissionID: g.AttemptID, ReceivedAt: g.At, UpdatedAt: g.At})
+	e2.clk.Add(e2.svc.cf.work + e2.svc.cf.settle)
+	if res, err := e2.svc.SettleIntentFailure(e2.ctx, g); err != nil || res.Attempt != AttemptReceived || e2.attempt("u1", 1).State != AttemptReceived {
 		t.Fatalf("%+v %v", res, err)
 	}
-	// an admitted one too
+	// an admitted one is returned as it is
 	e.mustAdmit("u1", 2)
-	g := failIntent(t, e, "u1", 3)
-	g.AttemptID = AttemptID("u1", rid(2))
-	if res, err := e.svc.SettleIntentFailure(e.ctx, g); err != nil || res.Attempt != AttemptAdmitted {
+	h := failIntent(t, e, "u1", 3)
+	h.AttemptID = AttemptID("u1", rid(2))
+	if res, err := e.svc.SettleIntentFailure(e.ctx, h); err != nil || res.Attempt != AttemptAdmitted {
 		t.Fatalf("%+v %v", res, err)
 	}
 	// the same request id for another room is invalid, nothing written
@@ -373,6 +397,57 @@ func TestSettleIntentFailureExistingIntent(t *testing.T) {
 	other.MeetingID = "other"
 	if _, err := e.svc.SettleIntentFailure(e.ctx, other); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatal(err)
+	}
+}
+
+// m3: the failure carries the press, not the (later) failure of the write.
+func TestIntentFailureAtIsThePress(t *testing.T) {
+	e := newEnv(t)
+	e.clk.Set(tStart)
+	pressed := e.clk.Now()
+	e.db.failRW = func(int) error { e.clk.Add(10 * time.Second); return errors.New("storage down") }
+	if _, err := e.svc.Enter(e.ctx, EnterRequest{UserID: "u1", Location: loc, RequestID: rid(1), Role: c.RoleParticipant}); !errors.Is(err, ErrServiceUnavailable) {
+		t.Fatal(err)
+	}
+	e.db.failRW = nil
+	if f := e.rec.calls[0]; !f.At.Equal(pressed) || e.clk.Now().Equal(pressed) {
+		t.Fatalf("%v, pressed %v", f.At, pressed)
+	}
+	if _, err := e.svc.SettleIntentFailure(e.ctx, e.rec.calls[0]); err != nil || !e.attempt("u1", 1).ReceivedAt.Equal(pressed) {
+		t.Fatal(err)
+	}
+}
+
+// m7: a press slightly ahead of this instance's clock is retried, not dropped.
+func TestSettleIntentFailureClockSkew(t *testing.T) {
+	e := newEnv(t)
+	e.clk.Set(tStart)
+	f := failIntent(t, e, "u1", 1)
+	f.At = e.clk.Now().Add(MaxRecoverySkew)
+	if _, err := e.svc.SettleIntentFailure(e.ctx, f); !errors.Is(err, ErrServiceUnavailable) || e.has(AttemptKey(f.AttemptID)) {
+		t.Fatal(err)
+	}
+	e.clk.Add(MaxRecoverySkew)
+	if res, err := e.svc.SettleIntentFailure(e.ctx, f); err != nil || res.Attempt != AttemptRefusedService {
+		t.Fatalf("%+v %v", res, err)
+	}
+}
+
+// Two copies of one task (at-least-once delivery) store one outcome.
+func TestSettleIntentFailureDuplicateTasks(t *testing.T) {
+	e := newEnv(t)
+	e.clk.Set(tStart)
+	f := failIntent(t, e, "u1", 1)
+	var wg sync.WaitGroup
+	results := make([]StatusResult, 2)
+	errs := make([]error, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func() { defer wg.Done(); results[i], errs[i] = e.svc.SettleIntentFailure(e.ctx, f) }()
+	}
+	wg.Wait()
+	if errs[0] != nil || errs[1] != nil || results[0] != results[1] || results[0].Attempt != AttemptRefusedService {
+		t.Fatal(results, errs)
 	}
 }
 
@@ -391,7 +466,7 @@ func TestSettleIntentFailureInvalid(t *testing.T) {
 		"watching":         func(f *IntentFailure) { f.Role = c.RoleWatching },
 		"no role":          func(f *IntentFailure) { f.Role = "" },
 		"no instant":       func(f *IntentFailure) { f.At = time.Time{} },
-		"future instant":   func(f *IntentFailure) { f.At = e.clk.Now().Add(time.Second) },
+		"far future":       func(f *IntentFailure) { f.At = e.clk.Now().Add(MaxRecoverySkew + time.Second) },
 		"verified claimed": func(f *IntentFailure) { f.RequesterVerified = true },
 	} {
 		f := good
@@ -402,5 +477,163 @@ func TestSettleIntentFailureInvalid(t *testing.T) {
 	}
 	if e.has(AttemptKey(good.AttemptID)) {
 		t.Fatal("an invalid failure recorded an outcome")
+	}
+}
+
+// ---- step 1 and recovery decide alike (review of PR 85, M1) ----------------
+
+// outcome is the class of a press's first-step decision: "admissible" (step
+// 1 admitted it to the epoch; recovery stores storage_unavailable),
+// "unverified" (nothing verified the requester), or the stored refusal
+// (state, reason, review flag).
+func outcome(a AttemptRecord) string {
+	switch {
+	case a.Epoch > 0, a.State == AttemptRefusedService && a.Reason == c.ReasonStorageUnavailable && !a.ReviewExcluded:
+		return "admissible"
+	case a.Reason == c.ReasonAuthorityUnavailable:
+		return "unverified"
+	}
+	return fmt.Sprintf("%s/%s/excluded=%v", a.State, a.Reason, a.ReviewExcluded)
+}
+
+// TestFirstStepParity runs each press through Enter (step 1) and through a
+// failed intent settled by SettleIntentFailure a minute later, and requires
+// the same outcome class.
+func TestFirstStepParity(t *testing.T) {
+	inRoom := func(e *env, uid string) { e.clk.Set(tStart); e.mustAdmit(uid, 9) }
+	for _, tc := range []struct {
+		name  string
+		want  string
+		setup func(e *env) // sets the clock to the press
+	}{
+		{"admissible", "admissible", func(e *env) { e.clk.Set(tStart) }},
+		{"not booked", "refused_policy/not_booked/excluded=true", func(e *env) {
+			e.clk.Set(tStart)
+			e.auth.Set(c.EntryDecision{Reason: c.ReasonNotBooked}, nil)
+		}},
+		{"another space", "refused_policy/not_found/excluded=false", func(e *env) {
+			e.clk.Set(tStart)
+			e.auth.Decide(func(q c.EntryQuery) (c.EntryDecision, error) {
+				d := allow(q.UserID, q.At)
+				d.SpaceID = "space2"
+				return d, nil
+			})
+		}},
+		{"before opening", "refused_policy/opens_later/excluded=false", func(e *env) { e.clk.Set(tStart.Add(-time.Hour)) }},
+		{"short decision mid-session", "unverified", func(e *env) {
+			e.clk.Set(tStart)
+			e.auth.Decide(func(q c.EntryQuery) (c.EntryDecision, error) {
+				d := allow(q.UserID, q.At)
+				d.ValidUntil = q.At.Add(10 * time.Second)
+				return d, nil
+			})
+		}},
+		{"exactly 60 s before the end", "admissible", func(e *env) { e.clk.Set(boundAtEnd(e).Add(-c.MinDecisionHorizon)) }},
+		{"final seconds", "refused_policy/ended/excluded=false", func(e *env) { e.clk.Set(boundAtEnd(e).Add(-10 * time.Second)) }},
+		{"broken schedule", "refused_service/schedule_unavailable/excluded=false", func(e *env) {
+			e.clk.Set(tStart)
+			bad := baseSchedule()
+			bad.MeetingID = "other"
+			e.sched.Set(bad, nil)
+		}},
+		{"revoked", "refused_policy/revoked_misconduct/excluded=true", func(e *env) {
+			e.clk.Set(tStart)
+			e.put(RevocationKey(loc, "u1"), &RevocationRecord{UserID: "u1", Reason: c.ReasonRevokedMisconduct, RevokedAt: tStart})
+		}},
+		{"extension, nobody ever entered", "refused_policy/ended/excluded=false", func(e *env) { e.clk.Set(tStart.Add(22 * time.Minute)) }},
+		{"extension, never entered this epoch", "refused_policy/ended/excluded=false", func(e *env) {
+			inRoom(e, "u2")
+			e.clk.Set(tStart.Add(22 * time.Minute))
+		}},
+		{"extension, a reconnect", "admissible", func(e *env) {
+			inRoom(e, "u1")
+			e.clk.Set(tStart.Add(22 * time.Minute))
+		}},
+		{"gate cancelled before the press", "refused_policy/cancelled/excluded=false", func(e *env) {
+			inRoom(e, "u2")
+			e.editGate(func(g *GateRecord) { g.beginClose(CloseCancelled, tStart.Add(time.Minute)) })
+			e.clk.Set(tStart.Add(2 * time.Minute))
+		}},
+		{"gate emptied before the press", "refused_policy/ended/excluded=false", func(e *env) {
+			inRoom(e, "u1")
+			e.editGate(func(g *GateRecord) { g.beginClose(CloseEmptied, tStart.Add(21*time.Minute)) })
+			e.clk.Set(tStart.Add(22 * time.Minute))
+		}},
+		{"epoch past its deadline", "refused_policy/ended/excluded=false", func(e *env) {
+			inRoom(e, "u1")
+			e.editGate(func(g *GateRecord) { g.ClosesAt = tStart.Add(time.Minute) })
+			e.clk.Set(tStart.Add(2 * time.Minute))
+		}},
+		{"another provider account", "refused_service/provider_unavailable/excluded=false", func(e *env) {
+			inRoom(e, "u2")
+			e.editGate(func(g *GateRecord) { g.Account = "other" })
+			e.clk.Set(tStart.Add(time.Minute))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			tc.setup(e)
+			e.enter("u1", 1)
+			if got := outcome(e.attempt("u1", 1)); got != tc.want {
+				t.Fatalf("step 1: %s, want %s", got, tc.want)
+			}
+			r := newEnv(t)
+			tc.setup(r)
+			pressed := r.clk.Now()
+			f := failIntent(t, r, "u1", 1)
+			r.clk.Add(time.Minute)
+			_, err := r.svc.SettleIntentFailure(r.ctx, f)
+			got := "unverified"
+			if err == nil {
+				a := r.attempt("u1", 1)
+				got = outcome(a)
+				if !a.ReceivedAt.Equal(pressed) {
+					t.Fatalf("received %v, pressed %v", a.ReceivedAt, pressed)
+				}
+			} else if !errors.Is(err, ErrServiceUnavailable) || r.has(AttemptKey(f.AttemptID)) {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Fatalf("recovery: %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// A gate that closed AFTER the press does not refuse it: the press was
+// admissible (the review counts the failure).
+func TestSettleIntentFailureGateClosedAfterThePress(t *testing.T) {
+	e := newEnv(t)
+	e.clk.Set(tStart)
+	e.mustAdmit("u2", 9)
+	e.clk.Set(tStart.Add(time.Minute))
+	f := failIntent(t, e, "u1", 1)
+	e.editGate(func(g *GateRecord) { g.beginClose(CloseCancelled, tStart.Add(2*time.Minute)) })
+	e.clk.Set(tStart.Add(3 * time.Minute))
+	if res, err := e.svc.SettleIntentFailure(e.ctx, f); err != nil || res.Reason != c.ReasonStorageUnavailable {
+		t.Fatalf("%+v %v", res, err)
+	}
+}
+
+// The room and its gate are read in the recovery transaction: a failed read
+// (or a room without its gate) records nothing.
+func TestSettleIntentFailureRoomUnreadable(t *testing.T) {
+	e := newEnv(t)
+	e.clk.Set(tStart)
+	e.mustAdmit("u2", 9)
+	f := failIntent(t, e, "u1", 1)
+	for name, set := range map[string]func(){
+		"room read": func() { e.db.fault = failNth("read", "~"+meetingID+"$", 2) },
+		"gate read": func() { e.db.fault = failNth("read", "epochs/1$", 2) },
+	} {
+		set()
+		if _, err := e.svc.SettleIntentFailure(e.ctx, f); !errors.Is(err, ErrServiceUnavailable) || e.has(AttemptKey(f.AttemptID)) {
+			t.Fatalf("%s: %v", name, err)
+		}
+		e.db.fault = nil
+	}
+	e.deleteDoc(EpochKey(loc, 1))
+	if _, err := e.svc.SettleIntentFailure(e.ctx, f); !errors.Is(err, ErrServiceUnavailable) || e.has(AttemptKey(f.AttemptID)) {
+		t.Fatal(err)
 	}
 }
