@@ -641,8 +641,7 @@ func TestJoinEpochRefusals(t *testing.T) {
 		edit func(g *GateRecord, e *env)
 		want c.Reason
 	}{
-		"closed epoch":         {func(g *GateRecord, _ *env) { g.State = GateClosed }, c.ReasonEnded},
-		"failed provider room": {func(g *GateRecord, _ *env) { g.Provider.State = ProviderFailed }, c.ReasonProviderUnavailable},
+		"closed epoch": {func(g *GateRecord, _ *env) { g.State = GateClosed }, c.ReasonEnded},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t)

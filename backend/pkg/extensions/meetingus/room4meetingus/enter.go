@@ -552,8 +552,9 @@ func (e *entry) joinEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st *
 	pe, known := gate.participant(e.req.UserID)
 	var lazy []record.Record // a lifecycle transition this entry found due (F11)
 	if roll := gate.rollsOver(v.sched); roll != "" {
-		// the occurrence moved: the old epoch closes (moved) and, outside the
-		// extension, this entry opens the next epoch under a new room name
+		// the occurrence moved or the provider room failed: the old epoch
+		// closes and, outside the extension, this entry opens the next epoch
+		// under a new room name
 		if gate.beginClose(roll, now) {
 			lazy = append(w.records(e.loc, now), sweepRecord(e.loc, epoch, now))
 		}
@@ -570,8 +571,6 @@ func (e *entry) joinEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st *
 	case r != "":
 	case gate.State != GateOpen:
 		r = gate.closedRefusal()
-	case gate.Provider.State == ProviderFailed:
-		r = c.ReasonProviderUnavailable
 	case !now.Before(gate.ClosesAt):
 		// the epoch's own deadline (read when it was created) has passed
 		gate.beginClose(CloseEnded, now)

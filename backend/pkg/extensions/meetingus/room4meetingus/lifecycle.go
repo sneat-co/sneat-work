@@ -94,11 +94,17 @@ func (g *GateRecord) closedRefusal() c.Reason {
 }
 
 // rollsOver is the close reason that sends an entry to a new epoch: the
-// occurrence revision changed (moved), or the epoch was closed for a move.
-// "" for none.
+// occurrence revision changed or the epoch was closed for a move (moved), or
+// its provider room failed (provider_failed: a different room under its
+// name, README decision 11). "" for none: a room that ended, emptied or was
+// cancelled is never entered again.
 func (g *GateRecord) rollsOver(sched c.Schedule) CloseReason {
-	if g.OccurrenceRevision != sched.OccurrenceRevision || g.State != GateOpen && g.CloseReason == CloseMoved {
+	closed := g.State != GateOpen
+	switch {
+	case g.OccurrenceRevision != sched.OccurrenceRevision, closed && g.CloseReason == CloseMoved:
 		return CloseMoved
+	case g.Provider.State == ProviderFailed, closed && g.CloseReason == CloseProviderFailed:
+		return CloseProviderFailed
 	}
 	return ""
 }

@@ -118,8 +118,9 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
     under the same name. Unknown outcome -> `unknown`, re-ensured under the
     same name; definitely not applied -> `none`; a different room under the
     name (`ErrMismatch`) -> `failed`, and the epoch refuses all entries.
-    **Launch-gate item "epoch rollover":** a failed epoch stays blocked until
-    rollover exists. A non-ready result never overwrites a claim another
+    **Epoch rollover (F11 item 5):** the entry that finds a failed epoch
+    closes it (`provider_failed`) and opens the next epoch under a new name
+    (see "Lifecycle"). A non-ready result never overwrites a claim another
     entrant took over. Waiters poll the gate with read-only reads and open a
     read-write claim transaction only when the gate looks claimable.
 12. **Re-check at tx2 and tx3** (authority and schedule again, in the
@@ -565,6 +566,17 @@ reason and the instant).
   concurrent ticks, sweeps and entries agree on exactly one `closing` and one
   `closed` event (tested with `-count=30`).
 
+- **Epoch rollover and reconnect (item 5).** An entry rolls the room over
+  to epoch N+1 (new provider room name, same `RoomRecord`) when the current
+  epoch's occurrence moved, or its provider room failed (a different room
+  under its name); the old epoch closes (`moved`, `provider_failed`) in the
+  same transaction and its cleanup is queued due now. A room that ended,
+  emptied or was cancelled never rolls over. Rollover is refused in the
+  extension (`ended`) and past `MaxEpochs` (`provider_unavailable`). A
+  reconnect (a dropped device, a network loss, a rollover) always goes back
+  through entry and gets a new token; a token never outlives the decision's
+  `validUntil` nor the epoch's `ClosesAt` (decision 14), so no credential
+  survives a close or a lapsed decision for longer than the room allows.
 - **Device slots (item 4, `pg-two-devices`).** A person enters on up to
   `maxDevices` devices (the product's decision; 2 for a group member), each
   on its own slot. A further device is refused `too_many_devices` (policy)
