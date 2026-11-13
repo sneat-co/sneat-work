@@ -59,6 +59,7 @@ type vSlot struct {
 	Kind        SlotKind `json:"kind"`
 	DurationSec float64  `json:"durationSec"`
 	Owner       string   `json:"owner"`
+	Title       string   `json:"title"`
 }
 type vPlan struct {
 	Slots               []vSlot `json:"slots"`
@@ -118,7 +119,7 @@ func (v vInput) toInput(plans map[string]vPlan, now float64) Input {
 	in.Expected = v.Expected
 	in.Voters, in.MasterEligible = v.Voters, v.MasterEligible
 	for _, s := range p.Slots {
-		in.Plan.Slots = append(in.Plan.Slots, PlanSlot{ID: s.ID, Kind: s.Kind, Duration: dur(s.DurationSec), OwnerID: s.Owner})
+		in.Plan.Slots = append(in.Plan.Slots, PlanSlot{ID: s.ID, Kind: s.Kind, Duration: dur(s.DurationSec), OwnerID: s.Owner, Title: s.Title})
 	}
 	in.Connections = map[string][]Interval{}
 	if v.Connections == nil && len(v.AllConnected) == 0 {
@@ -698,6 +699,7 @@ func randomInput(r *rand.Rand) Input {
 		in.Plan.Slots = append(in.Plan.Slots, PlanSlot{ID: "t" + id, Kind: KindTurn, Duration: dur(float64(30 + r.Intn(200))), OwnerID: id})
 	}
 	in.Plan.Slots = append(in.Plan.Slots, PlanSlot{ID: "close", Kind: KindClosing, Duration: dur(60)})
+	in.Plan.Slots = withTopics(r, in.Plan.Slots, func() time.Duration { return dur(float64(30 + r.Intn(200))) })
 	in.Connections = map[string][]Interval{}
 	for _, id := range append(ids, "E") {
 		for k := r.Intn(3); k > 0; k-- {
@@ -710,7 +712,7 @@ func randomInput(r *rand.Rand) Input {
 			in.Connections[id] = append(in.Connections[id], iv)
 		}
 	}
-	kinds := []AdjustmentKind{AdjMasterSet, AdjMasterRelease, AdjPause, AdjResume, AdjSkip, AdjExtend, AdjReorder, AdjEndEarlyRequest, AdjEndEarlyApprove, "bogus"}
+	kinds := []AdjustmentKind{AdjMasterSet, AdjMasterRelease, AdjPause, AdjResume, AdjSkip, AdjExtend, AdjReorder, AdjEndEarlyRequest, AdjEndEarlyApprove, AdjDone, "bogus"}
 	for i := r.Intn(12); i > 0; i-- {
 		a := Adjustment{Seq: len(in.Adjustments) + 1, Kind: kinds[r.Intn(len(kinds))], At: at(float64(r.Intn(1300) - 50)), By: append(ids, "E", "Q")[r.Intn(6)]}
 		if a.Kind == AdjReorder {

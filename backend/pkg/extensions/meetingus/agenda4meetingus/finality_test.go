@@ -4,14 +4,37 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand"
+	"slices"
 	"testing"
 	"time"
 )
 
+// topicOwners: no owner, turn owners, an observer (F) or late joiner (E), and an id without evidence (T).
+var topicOwners = []string{"", "A", "D", "E", "F", "T"}
+
+// withTopics (T1) leaves the plan as it is, mixes 1-3 topics into the turns at random plan positions,
+// or replaces the turns by topics (a plan with zero turns). The first and the last slot stay in place.
+func withTopics(r *rand.Rand, slots []PlanSlot, duration func() time.Duration) []PlanSlot {
+	mode := r.Intn(3)
+	if mode == 0 {
+		return slots
+	}
+	body := slices.Clone(slots[1 : len(slots)-1])
+	if mode == 2 {
+		body = nil
+	}
+	for k := 1 + r.Intn(3); k > 0; k-- {
+		tp := PlanSlot{ID: fmt.Sprintf("k%d", k), Kind: KindTopic, Duration: duration(), OwnerID: topicOwners[r.Intn(len(topicOwners))], Title: fmt.Sprintf("Topic %d", k)}
+		body = slices.Insert(body, r.Intn(len(body)+1), tp)
+	}
+	return append(append([]PlanSlot{slots[0]}, body...), slots[len(slots)-1])
+}
+
 // advInput is the adversarial generator for the finality properties: a coarse 30 s grid (many equal
 // timestamps), received times equal to, 30 s before, or up to 720 s after the provider time, leaves
-// received before joins, duplicate sessions, observers, and random adjustments (pause, resume, skip,
-// extend, reorder, early end, master changes).
+// received before joins, duplicate sessions, observers, random adjustments (pause, resume, skip,
+// extend, reorder, early end, master changes) and topics (T1: none, mixed with the turns, or a
+// topics-only plan; owners empty, a turn owner, an observer or an unknown id).
 func advInput(r *rand.Rand) Input {
 	grid := func(n int) float64 { return float64(r.Intn(n)) * 30 }
 	ids := []string{"A", "B", "C", "D"}
@@ -24,6 +47,7 @@ func advInput(r *rand.Rand) Input {
 		in.Plan.Slots = append(in.Plan.Slots, PlanSlot{ID: "t" + id, Kind: KindTurn, Duration: dur(float64(60 + 30*r.Intn(8))), OwnerID: id})
 	}
 	in.Plan.Slots = append(in.Plan.Slots, PlanSlot{ID: "close", Kind: KindClosing, Duration: dur(120)})
+	in.Plan.Slots = withTopics(r, in.Plan.Slots, func() time.Duration { return dur(float64(60 + 30*r.Intn(8))) })
 	in.Connections = map[string][]Interval{}
 	all := append(ids, "E", "F")
 	for _, id := range all {
@@ -55,7 +79,7 @@ func advInput(r *rand.Rand) Input {
 			}
 		}
 	}
-	kinds := []AdjustmentKind{AdjMasterSet, AdjMasterRelease, AdjPause, AdjResume, AdjSkip, AdjExtend, AdjReorder, AdjEndEarlyRequest, AdjEndEarlyApprove}
+	kinds := []AdjustmentKind{AdjMasterSet, AdjMasterRelease, AdjPause, AdjResume, AdjSkip, AdjExtend, AdjReorder, AdjEndEarlyRequest, AdjEndEarlyApprove, AdjDone}
 	for i := r.Intn(10); i > 0; i-- {
 		a := Adjustment{Seq: len(in.Adjustments) + 1, Kind: kinds[r.Intn(len(kinds))], At: at(grid(40)), By: all[r.Intn(6)]}
 		if a.Kind == AdjReorder {
@@ -207,7 +231,8 @@ func TestProjectionsAreNeverFinal(t *testing.T) {
 	}
 }
 
-// TestLongConnectedGetsTurn: a member connected all along gets a turn when the plan fits.
+// TestLongConnectedGetsTurn: a member connected all along gets a turn when the plan fits (topics in
+// the plan included; a topics-only plan has only the late joiner E).
 func TestLongConnectedGetsTurn(t *testing.T) {
 	r := rand.New(rand.NewSource(31337))
 	for n := 0; n < 3000; n++ {
@@ -223,7 +248,13 @@ func TestLongConnectedGetsTurn(t *testing.T) {
 		if total > in.End.Sub(in.Start) || in.Plan.LateTurnDuration == 0 {
 			continue
 		}
-		id := []string{"A", "B", "C", "D", "E"}[r.Intn(5)]
+		members := slices.Clone(in.Expected)
+		for _, p := range in.Plan.Slots {
+			if p.Kind == KindTurn {
+				members = append(members, p.OwnerID)
+			}
+		}
+		id := members[r.Intn(len(members))]
 		in.Connections[id] = []Interval{{Start: at(-60), End: atp(1250)}}
 		res, _ := Compute(in)
 		got := false

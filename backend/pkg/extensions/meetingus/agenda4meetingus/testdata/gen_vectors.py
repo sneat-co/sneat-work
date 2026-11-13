@@ -262,4 +262,107 @@ vec("decline-ends-the-request",inp(ref="P1",allc=ALL4,adj=[ad("end_early_request
  cp(125,phase="structured",earlyEnds=[{"outcome":"declined","declinedBy":"C","declinedAtSec":110,"approvals":["A","B"]},{"outcome":"pending","requestedBy":"B","approvals":["B"]}],
     rejected=[{"index":3,"err":"no_end_early_request"}])],
  "a decline ends the request at once (it can no longer be unanimous); a new request may follow")
+# ---- T1 (2026-11-13): topics (KindTopic: a timeboxed item, optional owner, title) -----------------
+# Rulings pending founder confirmation: a topic never waits for or skips an absent owner; skip / extend
+# (once) by the master as for turns; done by the owner, or by the master when the topic has no owner
+# or the owner is not connected; MinTurn / no_time as for turns; pending = turns only, next = turns and
+# topics; late joiners and re-queued turns go after every plan turn and topic.
+def topic(id,dur,owner=None,title=None):
+    d={"id":id,"kind":"topic","durationSec":dur}
+    if owner: d["owner"]=owner
+    if title: d["title"]=title
+    return d
+def nx(id,owner="",title=None,kind="topic"):
+    d={"slotId":id,"ownerId":owner}
+    if kind: d["kind"]=kind
+    if title: d["title"]=title
+    return d
+TP=lambda: {"slots":[op(60),topic("k1",300,"M","Budget"),topic("k2",240,None,"Hiring"),topic("k3",200,"N","AOB"),cl(120)]}
+vec("topics-only-plan-runs-at-cumulative-offsets",inp(plan=TP(),allc=["M","N","P"],expected=[]),[
+ cp(0,phase="structured",currentSlot="open#1",pendingIds=[],next=nx("k1","M","Budget"),observers=["M","N","P"],
+    slots=[sl("open","current",0,60),sl("k1","pending",60,360,kind="topic",title="Budget",ownerId="M"),sl("k2","pending",360,600,kind="topic",title="Hiring",ownerId=""),
+           sl("k3","pending",600,800,kind="topic",title="AOB"),sl("close","pending",800,920)]),
+ cp(100,currentSlot="k1#1",speaker="M",slotElapsedMs=40000,slotRemainingMs=260000,provisional=False,pendingIds=[],next=nx("k2","","Hiring")),
+ cp(700,currentSlot="k3#1",speaker="N",slotElapsedMs=100000,slotRemainingMs=100000,next=None),
+ cp(850,currentSlot="close#1",speaker="",next=None),
+ cp(1000,phase="informal",currentSlot="",structuredEndedBy="plan",structuredEndSec=920,next=None,
+    slots=[sl("open","done",0,60),sl("k1","done",60,360),sl("k2","done",360,600),sl("k3","done",600,800),sl("close","done",800,920)])],
+ "T1: a plan with zero turns; topics start exactly at the cumulative planned offsets; the closing starts early when nothing is left; pending lists turns only, next lists topics")
+MX=lambda: {"slots":[op(60),turn("tA","A",200),topic("k1",150,"A","Roadmap"),turn("tB","B",200),topic("k2",100,None,"Wrap"),cl(120)]}
+vec("mixed-turns-and-topics-run-in-plan-order",inp(plan=MX(),allc=["A","B"]),[
+ cp(100,currentSlot="tA#1",speaker="A",pendingIds=["tB"],next=nx("k1","A","Roadmap"),
+    slots=[sl("open","done",0,60),sl("tA","current",60,260),sl("k1","pending",260,410,kind="topic"),sl("tB","pending",410,610),sl("k2","pending",610,710,kind="topic"),sl("close","pending",710,830)]),
+ cp(300,currentSlot="k1#1",speaker="A",pendingIds=["tB"],next={"slotId":"tB","ownerId":"B"}),
+ cp(650,currentSlot="k2#1",speaker="",pendingIds=[],next=None),
+ cp(750,currentSlot="close#1")],
+ "T1: mixed plans run strictly in plan order")
+vec("reorder-permutes-turns-and-keeps-topics-in-place",inp(plan={"slots":[op(60),turn("tA","A",100),turn("tB","B",100),topic("k1",100,None,"Mid"),turn("tC","C",100),cl(120)]},allc=["A","B","C"],
+     adj=[ad("master_set",10,"B"),ad("reorder",70,"B",order=["C","B"]),ad("reorder",80,"B",order=["C","B","k1"])]),[
+ cp(100,currentSlot="tA#1",pendingIds=["tC","tB"],next={"slotId":"tC","ownerId":"C"},rejected=[{"index":2,"err":"reorder_mismatch"}],
+    slots=[sl("open"),sl("tA",None,60,160),sl("tC",None,160,260),sl("k1",None,260,360),sl("tB",None,360,460),sl("close",None,460,580)])],
+ "T1: reorder is a permutation of the pending turn owners only; the topic keeps its plan position")
+vec("topic-owner-absent-runs-anyway",inp(plan={"slots":[op(60),topic("k1",300,"M","Budget"),topic("k2",300,"N","Ops"),cl(120)]},conns={"N":[J(-60,300,endRecvSec=370)]},expected=["M","N"]),[
+ cp(60,phase="structured",currentSlot="k1#1",speaker="M",waitingFor=[],waitingReason="",provisional=True,
+    expected=[{"id":"M","state":"absent"},{"id":"N","state":"connected"}],slotsPartial=[sl("k1","current",60,360,provisional=True,provisionalUntilSec=90)]),
+ cp(100,currentSlot="k1#1",slotElapsedMs=40000,slotRemainingMs=260000,provisional=False,slotsPartial=[sl("k1","current",60,360,final=True)]),
+ cp(395,currentSlot="k2#1",speaker="N",expected=[{"id":"M","state":"absent"},{"id":"N","state":"left"}],slotsPartial=[sl("k1","done",60,360,truncated=False),sl("k2","current",360,660,attempt=1)]),
+ cp(420,currentSlot="k2#1",speaker="N",slotElapsedMs=60000,provisional=False,slotsPartial=[sl("k2","current",360,660,final=True,skipReason="")]),
+ cp(700,currentSlot="close#1",slotsPartial=[sl("k2","done",360,660),sl("close","current",660,780)])],
+ "T1 ruling: the owner presents, they are not a gate: M never connected; N left at 300 and the leave is received at 370, within Grace of the boundary 360 (a turn would be replaced at 390); neither topic waits, skips or is replaced")
+vec("topics-run-without-any-evidence",inp(plan={"slots":[op(60),topic("k1",300,"M"),cl(120)]},conns={}),[
+ cp(100,phase="structured",currentSlot="k1#1",speaker="M",needsReview=True,reviewReasons=["no_connection_evidence"],next=None)],
+ "T1: nobody connected never blocks a topic (the evidence is still flagged for review)")
+vec("master-extends-a-topic-once",inp(plan={"slots":[op(60),topic("k1",300,"M","Budget"),topic("k2",200),cl(120)]},allc=["M","N"],expected=[],
+     adj=[ad("master_set",10,"N"),ad("extend",100,"N"),ad("extend",110,"N"),ad("extend",115,"M")]),[
+ cp(120,currentSlot="k1#1",slotElapsedMs=60000,slotRemainingMs=300000,rejected=[{"index":2,"err":"already_extended"},{"index":3,"err":"not_master"}],
+    slots=[sl("open","done",0,60),sl("k1","current",60,420,extended=True,plannedMs=300000),sl("k2","pending",420,620,extended=False),sl("close","pending",620,740)])],
+ "T1: extend_60 once per topic by the master")
+vec("master-skips-a-topic-to-the-end-once",inp(plan={"slots":[op(60),topic("k1",200,"M","A1"),topic("k2",200,None,"A2"),cl(120)]},allc=["M","N"],expected=[],
+     adj=[ad("master_set",10,"N"),ad("skip",100,"N"),ad("skip",350,"N")]),[
+ cp(120,currentSlot="k2#1",pendingIds=[],next=nx("k1","M","A1"),notYetEffective=[2],
+    slots=[sl("open","done",0,60),sl("k1","skipped",60,100,attempt=1,skipReason="master"),sl("k2","current",100,300),sl("k1","pending",300,500,attempt=2,title="A1"),sl("close","pending",500,620)]),
+ cp(400,currentSlot="close#1",next=None,slotsPartial=[sl("k1","dropped",300,350,attempt=2,skipReason="master"),sl("close","current",350,470)])],
+ "T1: a master skip moves the topic to the end once (attempt 2); a second skip drops it")
+vec("topic-owner-done",inp(plan={"slots":[op(60),topic("k1",300,"M"),topic("k2",300,"N"),cl(120)]},allc=["M","N","P"],expected=[],
+     adj=[ad("done",100,"N"),ad("done",120,"M"),ad("master_set",130,"P"),ad("done",140,"P")]),[
+ cp(150,currentSlot="k2#1",speaker="N",rejected=[{"index":0,"err":"not_speaker"},{"index":3,"err":"not_speaker"}],
+    slotsPartial=[sl("k1","done",60,120,truncated=True),sl("k2","current",120,420),sl("close","pending",420,540)])],
+ "T1: a connected owner closes their own topic; nobody else may, not even the master")
+vec("master-done-on-ownerless-or-absent-owner-topic",inp(plan={"slots":[op(60),topic("k1",300,None,"Ops"),topic("k2",300,"M","Budget"),topic("k3",200),cl(120)]},
+     conns={"P":[J(-60)],"Q":[J(-60)],"M":[J(-60,150)]},expected=[],
+     adj=[ad("done",100,"Q"),ad("master_set",110,"P"),ad("done",120,"P"),ad("done",200,"Q"),ad("done",210,"P")]),[
+ cp(220,currentSlot="k3#1",speaker="",rejected=[{"index":0,"err":"not_master"},{"index":3,"err":"not_master"}],
+    slotsPartial=[sl("k1","done",60,120,truncated=True),sl("k2","done",120,210,truncated=True),sl("k3","current",210,410),sl("close","pending",410,530)])],
+ "T1: a topic without an owner, or whose owner is not connected (M left at 150), is closed by the master only")
+vec("topic-truncated-at-the-closing-and-next-dropped-no-time",inp(plan={"slots":[op(60),topic("k1",600),topic("k2",450),topic("k3",300,None,"Carry"),cl(120)]},allc=["M"],expected=[]),[
+ cp(1000,currentSlot="k2#1",slotElapsedMs=340000,slotRemainingMs=80000,next=None,
+    slotsPartial=[sl("k2","current",660,1080,truncated=True),sl("k3","dropped",1080,1080,skipReason="no_time",title="Carry")]),
+ cp(1100,currentSlot="close#1",slotsPartial=[sl("k2","done",660,1080,truncated=True),sl("k3","dropped",1080,1080,skipReason="no_time"),sl("close","current",1080,1200)])],
+ "T1: a running topic is truncated at the closing anchor; a pending one is dropped no_time (a product can carry it over)")
+vec("topic-without-min-turn-waits-no-fit-then-dropped",inp(plan={"slots":[op(60),topic("k1",600),topic("k2",400),topic("k3",300,None,"Carry"),cl(120)]},allc=["M"],expected=[],minTurnSec=60),[
+ cp(1070,phase="waiting",currentSlot="",waitingReason="no_fit",waitingFor=[],waitingUntilSec=1080,next=None,
+    slotsPartial=[sl("k2","done",660,1060,truncated=False),sl("k3","dropped",1080,1080,skipReason="no_time"),sl("close","pending",1080,1200)]),
+ cp(1100,currentSlot="close#1",slotsPartial=[sl("k3","dropped",1080,1080,skipReason="no_time")])],
+ "T1: 20 s remain before the closing < MinTurn 60 s: the topic does not start, the room waits (no_fit, for nobody) and drops it no_time at the anchor")
+vec("late-joiner-after-all-turns-and-topics",inp(plan={"lateTurnDurationSec":100,"slots":[op(60),turn("tA","A",200),turn("tB","B",100),topic("k1",100,None,"Item"),topic("k2",100),cl(120)]},allc=["A","B"],conns={"D":[J(100)]}),[
+ cp(300,currentSlot="tB#1",pendingIds=["late-D"],next=nx("k1","","Item"),
+    slots=[sl("open","done",0,60),sl("tA","done",60,260),sl("tB","current",260,360),sl("k1","pending",360,460),sl("k2","pending",460,560),sl("late-D","pending",560,660,late=True),sl("close","pending",660,780)]),
+ cp(600,currentSlot="late-D#1",speaker="D",next=None)],
+ "T1: D joins at 100 and is discovered at the boundary 260 while tB, k1 and k2 are queued; the late turn is placed after every plan turn and topic, before the closing")
+vec("requeued-turn-goes-after-the-topics",inp(plan={"slots":[op(60),turn("tA","A",100),turn("tB","B",100),topic("k1",100,None,"Item"),cl(120)]},allc=["A","B","C"],adj=[ad("master_set",10,"C"),ad("skip",70,"C")]),[
+ cp(100,currentSlot="tB#1",pendingIds=["tA"],next=nx("k1","","Item"),
+    slots=[sl("open","done",0,60),sl("tA","skipped",60,70,attempt=1,skipReason="master"),sl("tB","current",70,170),sl("k1","pending",170,270),sl("tA","pending",270,370,attempt=2),sl("close","pending",370,490)])],
+ "T1: skip-once moves the turn to the end of the speaking order, after the topics still queued (strict plan order otherwise)")
+PZ=lambda adj: inp(plan={"slots":[op(60),topic("k1",200,"M"),topic("k2",200,"N"),cl(120)]},allc=["M","N","P"],expected=[],adj=adj)
+vec("pause-across-a-topic-boundary",PZ([ad("master_set",10,"P"),ad("pause",200,"P"),ad("resume",300,"P")]),[
+ cp(250,paused=True,pausedAtSec=200,effectiveNowSec=200,currentSlot="k1#1",slotElapsedMs=140000,slotRemainingMs=60000,
+    slotsPartial=[sl("k1","current",60,260),sl("k2","pending",260,460),sl("close","pending",460,580)]),
+ cp(280,paused=True,currentSlot="k1#1",slotsPartial=[sl("k1","current",60,260),sl("k2","pending",260,460)]),
+ cp(310,paused=False,currentSlot="k1#1",slotElapsedMs=150000,slotRemainingMs=50000,slotsPartial=[sl("k1","current",60,360),sl("k2","pending",360,560),sl("close","pending",560,680)]),
+ cp(400,currentSlot="k2#1",speaker="N",slotsPartial=[sl("k1","done",60,360)])],
+ "T1: the planned boundary 260 passes while paused; projections stay frozen and shift once on resume (300): k1 ends 360")
+vec("done-while-paused-next-topic-starts-paused",PZ([ad("master_set",10,"P"),ad("pause",100,"P"),ad("done",120,"M")]),[
+ cp(150,paused=True,pausedAtSec=120,currentSlot="k2#1",speaker="N",slotElapsedMs=0,slotRemainingMs=200000,
+    slotsPartial=[sl("k1","done",60,120,truncated=True),sl("k2","current",120,320)])],
+ "T1: the pause stays with the meeting: the next topic starts paused")
 json.dump({"schema":"agenda4meetingus golden vectors v2 (see ../README.md 'Golden vectors').","epoch":"2026-11-12T19:00:00Z","plans":{"P1":P1},"vectors":V},open(OUT,"w"),indent=1)
