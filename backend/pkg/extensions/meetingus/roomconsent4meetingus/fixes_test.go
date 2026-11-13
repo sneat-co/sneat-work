@@ -193,8 +193,8 @@ func TestCallPromptHash(t *testing.T) {
 		t.Fatal("a call prompt has its own hash", v.Request)
 	}
 	canon, _, err := CanonicalOf(CanonicalInput{WordingID: wordingV1, Locale: "en", Version: 1, Kind: c.SessionGroup, Facts: facts(),
-		Occurrence: &Occurrence{ID: meetingID, Start: tStart}})
-	if err != nil || Hash(canon) != v.Request.Disclosure.Hash || !strings.Contains(canon, `"occurrence":{"id":"sess1","start":"2027-01-15T09:00:00.000000Z"}`) {
+		Occurrence: &Occurrence{ID: meetingID, Revision: "rev1", Start: tStart}})
+	if err != nil || Hash(canon) != v.Request.Disclosure.Hash || !strings.Contains(canon, `"occurrence":{"id":"sess1","revision":"rev1","start":"2027-01-15T09:00:00.000000Z"}`) {
 		t.Fatal(canon, err)
 	}
 	// the series hash given to a call request is stale
@@ -235,7 +235,8 @@ func TestTextDigests(t *testing.T) {
 			t.Fatal(name, err)
 		}
 	}
-	for name, o := range map[string]*Occurrence{"bad id": {ID: "a/b", Start: tStart}, "no start": {ID: meetingID}} {
+	for name, o := range map[string]*Occurrence{"bad id": {ID: "a/b", Revision: "r", Start: tStart}, "no start": {ID: meetingID, Revision: "r"},
+		"no revision": {ID: meetingID, Start: tStart}, "long revision": {ID: meetingID, Revision: strings.Repeat("r", 129), Start: tStart}} {
 		if _, _, err := CanonicalOf(CanonicalInput{WordingID: wordingV1, Locale: "en", Version: 1, Kind: c.SessionGroup, Occurrence: o}); !errors.Is(err, ErrInvalidDisclosure) {
 			t.Fatal(name, err)
 		}
@@ -247,16 +248,16 @@ func TestTextDigests(t *testing.T) {
 }
 
 // A hold's edge cases: corrupt holds block and fail closed; the newest
-// MaxHoldEntries are kept; a hold that cannot be read fails the read.
+// entry wins within its key; a hold that cannot be read fails the read.
 func TestHoldEdges(t *testing.T) {
 	e := allYes(t)
 	e.inRoom(gateWith("u1", "u2", "u3"))
-	e.put(HoldKey(loc, "u2"), &HoldRecord{Product: string(product), MeetingID: meetingID, UserID: "someone-else"})
+	e.put(HoldKey(loc, "u2"), &HoldRecord{Product: string(product), UserID: "someone-else"})
 	if _, err := e.cs.Consent(e.ctx, Request{UserID: "u2", Location: loc}); err == nil {
 		t.Fatal("a hold of someone else")
 	}
 	if ok, blocking, _, err := e.mayRecord(); ok || blocking != 1 || err != nil {
-		t.Fatal("any hold blocks", ok, blocking, err)
+		t.Fatal("a corrupt hold blocks", ok, blocking, err)
 	}
 	// the holder writes over a corrupt hold: refused, not held
 	e.sched.Set(baseSchedule(), errors.New("down"))
@@ -264,15 +265,16 @@ func TestHoldEdges(t *testing.T) {
 	if _, err := e.cs.Answer(e.ctx, AnswerRequest{UserID: "u2", Location: loc, Choice: NoSeries}); !errors.As(err, &np) || np.Held {
 		t.Fatal(err)
 	}
-	e.put(HoldKey(loc, "u2"), &HoldRecord{Product: string(product), MeetingID: meetingID, UserID: "u2"})
-	for i := range MaxHoldEntries + 2 {
-		if _, err := e.cs.Answer(e.ctx, AnswerRequest{UserID: "u2", Location: loc, Choice: NoSeries, BasedOnSeq: i}); !errors.As(err, &np) || !np.Held {
+	e.put(HoldKey(loc, "u2"), &HoldRecord{Product: string(product), UserID: "u2"})
+	for i, ch := range []Choice{NoSeries, WithdrawSeries, NoCall, NoSeries} {
+		if _, err := e.cs.Answer(e.ctx, AnswerRequest{UserID: "u2", Location: loc, Choice: ch, BasedOnSeq: i}); !errors.As(err, &np) || !np.Held {
 			t.Fatal(err)
 		}
 	}
 	var h HoldRecord
-	if e.get(HoldKey(loc, "u2"), &h); len(h.Entries) != MaxHoldEntries {
-		t.Fatal(len(h.Entries))
+	if e.get(HoldKey(loc, "u2"), &h); len(h.Entries) != 2 || h.Entries[0].Choice != NoCall || h.Entries[1].Choice != NoSeries ||
+		h.Entries[1].Scope != HoldUnknown || h.Entries[1].BasedOnSeq != -1 {
+		t.Fatalf("the newest wins within a key (the schedule is down: unknown scope): %+v", h.Entries)
 	}
 	if !strings.Contains(np.Error(), "held: true") {
 		t.Fatal(np.Error())
@@ -292,112 +294,162 @@ func TestHoldEdges(t *testing.T) {
 		t.Fatal(ok, err)
 	}
 	e.db.setFault(nil)
-	// materialised: sixteen withdrawals-equivalents, then the hold is gone
+	// stored by the next answer, then the hold is gone (the withdrawal of
+	// the call is then in force already: replayed)
 	n := len(e.stream("u2"))
-	e.answered("u2", WithdrawCall)
-	if got := len(e.stream("u2")); got <= n || e.get(HoldKey(loc, "u2"), &h) {
-		t.Fatal(got, n)
+	if res := e.answer(e.answerReq("u2", WithdrawCall)); res.Outcome != OutcomeReplayed {
+		t.Fatal(res)
+	}
+	if st := e.stream("u2"); len(st) != n+2 || !st[n].Annex.Held || st[n].Event.Scope.Kind != consent.ScopeCall || e.get(HoldKey(loc, "u2"), &h) {
+		t.Fatal(st[n:])
 	}
 }
 
-// A held reduction on an invalid stream fails the answer (fail closed:
-// the hold stays and blocks).
+// with: one entry per key, the newest wins; series entries and entries of
+// unknown scope are never evicted; call entries past MaxCallHoldEntries
+// evict the oldest call entry (round 2 m3).
+func TestHoldWith(t *testing.T) {
+	h := HoldRecord{Product: string(product), UserID: "u2"}
+	h = h.with(HoldEntry{Scope: HoldSeries, Series: "s1", CommandID: "a", Choice: WithdrawSeries})
+	h = h.with(HoldEntry{Scope: HoldUnknown, MeetingID: "m0", CommandID: "u", Choice: NoSeries})
+	h = h.with(HoldEntry{Scope: HoldUnknown, MeetingID: "m0", CommandID: "v", Choice: NoCall})
+	for i := range MaxCallHoldEntries + 3 {
+		h = h.with(HoldEntry{Scope: HoldCall, Series: "s1", MeetingID: fmt.Sprintf("m%d", i), CommandID: fmt.Sprint(i), Choice: NoCall})
+	}
+	h = h.with(HoldEntry{Scope: HoldCall, Series: "s1", MeetingID: "m5", CommandID: "newer", Choice: WithdrawCall})
+	calls, kept := 0, map[string]bool{}
+	for _, e := range h.Entries {
+		kept[e.CommandID] = true
+		if e.Scope == HoldCall {
+			calls++
+		}
+	}
+	if calls != MaxCallHoldEntries || !kept["a"] || !kept["u"] || !kept["v"] || kept["0"] || kept["5"] || !kept["newer"] || !kept["18"] {
+		t.Fatal(calls, kept)
+	}
+	h = h.with(HoldEntry{Scope: HoldSeries, Series: "s1", CommandID: "b", Choice: NoSeries})
+	if kept := h.Entries[len(h.Entries)-1]; kept.CommandID != "b" || len(h.Entries) != MaxCallHoldEntries+3 {
+		t.Fatal(h.Entries)
+	}
+	// relevance: a series entry blocks its series, a call entry its call,
+	// an entry of unknown scope everything
+	for name, tc := range map[string]struct {
+		e      HoldEntry
+		blocks bool
+	}{
+		"series":       {HoldEntry{Scope: HoldSeries, Series: "s1"}, true},
+		"other series": {HoldEntry{Scope: HoldSeries, Series: "s2"}, false},
+		"call":         {HoldEntry{Scope: HoldCall, Series: "s1", MeetingID: "m1"}, true},
+		"other call":   {HoldEntry{Scope: HoldCall, Series: "s1", MeetingID: "m2"}, false},
+		"unknown":      {HoldEntry{Scope: HoldUnknown, MeetingID: "elsewhere"}, true},
+	} {
+		if r := (&HoldRecord{Entries: []HoldEntry{tc.e}}).blocks("s1", "m1"); r != tc.blocks {
+			t.Error(name, r)
+		}
+	}
+}
+
+// A held reduction on an invalid generation: the next answer starts a new
+// generation with it (nothing earlier in force), and an invalid summary
+// fails closed in the view.
 func TestHoldOnInvalidStream(t *testing.T) {
 	e := asked(t, ScopeSeries)
 	e.invalidStream("u2")
-	e.put(HoldKey(loc, "u2"), &HoldRecord{Product: string(product), MeetingID: meetingID, UserID: "u2",
-		Entries: []HoldEntry{{CommandID: "h:x", Choice: NoCall, At: tStart}}})
-	var np *NotPersistedError
-	if _, err := e.cs.Answer(e.ctx, AnswerRequest{UserID: "u2", Location: loc, Choice: WithdrawSeries}); !errors.As(err, &np) || !np.Held {
-		t.Fatal(err)
-	}
 	if v := e.view("u2"); v.Mine != MineNone {
 		t.Fatal(v.Mine)
 	}
-	// withHolds on an invalid summary fails closed in the view
-	st := &state{key: streamKey(loc, series, "u2"), occ: consent.Occurrence{ID: meetingID, Start: tStart},
+	e.put(HoldKey(loc, "u2"), &HoldRecord{Product: string(product), UserID: "u2",
+		Entries: []HoldEntry{{Scope: HoldCall, Series: series, MeetingID: meetingID, CommandID: "h:x", Choice: NoCall, At: e.clk.Now()}}})
+	if res := e.answer(AnswerRequest{UserID: "u2", Location: loc, Choice: WithdrawSeries}); res.Outcome != OutcomeRecorded {
+		t.Fatal(res)
+	}
+	if st := e.stream("u2"); len(st) != 2 || st[0].Event.CommandID != "h:x" || st[1].Event.Type != consent.EventWithdrawn {
+		t.Fatal(st)
+	}
+	if v := e.view("u2"); v.Mine != MineNoCall {
+		t.Fatal(v.Mine)
+	}
+	st := &state{key: streamKey(loc, series, "u2"), series: series, occ: consent.Occurrence{ID: meetingID, Start: tStart},
 		own:  consentstore4meetingus.Summary{Seq: 1, Series: []consent.Event{{Seq: 3}}},
-		hold: HoldRecord{Entries: []HoldEntry{{CommandID: "h:x", Choice: NoCall, At: tStart}}}}
-	if _, _, ok := own(st); ok {
+		hold: HoldRecord{Entries: []HoldEntry{{Scope: HoldCall, MeetingID: meetingID, CommandID: "h:x", Choice: NoCall, At: tStart}}}}
+	if _, _, ok := own(st, tStart); ok {
 		t.Fatal("an invalid summary")
 	}
 }
 
-// The reduction short-circuit compares meaning, not ids.
-func TestSameReduction(t *testing.T) {
-	occ := consent.Occurrence{ID: meetingID, Start: tStart}
-	last := consent.Event{Type: consent.EventAnswered, Answer: consent.AnswerNo, Scope: consent.Scope{Kind: consent.ScopeCall, Occurrence: meetingID},
-		OccurrenceStart: tStart}
-	if !sameReduction(&last, reductionCommand("x", NoCall, "u2", occ, tStart, consent.Disclosure{})) {
-		t.Fatal("the same call no")
+// The writer's no-op rule and its unique command ids.
+func TestWriterInForceAndUnique(t *testing.T) {
+	ev := func(seq int, typ consent.EventType, answer consent.Answer, kind consent.ScopeKind, occ consent.OccurrenceID) consent.Event {
+		return consent.Event{Seq: seq, CommandID: fmt.Sprintf("c%d", seq), Type: typ, Answer: answer, Scope: consent.Scope{Kind: kind, Occurrence: occ}}
 	}
-	moved := occ
-	moved.Start = tStart.Add(time.Hour)
-	for _, cmd := range []consent.Command{reductionCommand("x", NoCall, "u2", moved, tStart, consent.Disclosure{}),
-		reductionCommand("x", NoSeries, "u2", occ, tStart, consent.Disclosure{}), reductionCommand("x", WithdrawCall, "u2", occ, tStart, consent.Disclosure{})} {
-		if sameReduction(&last, cmd) {
-			t.Fatal(cmd)
-		}
+	no := ev(3, consent.EventAnswered, consent.AnswerNo, consent.ScopeNone, "")
+	callYes := ev(4, consent.EventAnswered, consent.AnswerYes, consent.ScopeCall, "m1")
+	w := &writer{known: []consent.Event{no}}
+	if !w.inForce(true, "m1") || w.inForce(false, "m1") {
+		t.Fatal("a series no is in force; no call event")
 	}
-	if sameReduction(nil, reductionCommand("x", NoCall, "u2", occ, tStart, consent.Disclosure{})) {
-		t.Fatal("an empty stream")
+	w = &writer{known: []consent.Event{no, callYes}, lastYes: &callYes}
+	if w.inForce(true, "m1") {
+		t.Fatal("a later call yes: a series reduction changes it")
 	}
-	w := consent.Event{Type: consent.EventWithdrawn, Scope: consent.Scope{Kind: consent.ScopeSeries}}
-	if !sameReduction(&w, reductionCommand("x", WithdrawSeries, "u2", occ, tStart, consent.Disclosure{})) {
-		t.Fatal("the same withdrawal")
+	callNo := ev(5, consent.EventWithdrawn, "", consent.ScopeCall, "m1")
+	w = &writer{known: []consent.Event{no, callYes, callNo}, lastYes: &callYes}
+	if !w.inForce(false, "m1") || w.inForce(false, "m2") {
+		t.Fatal("a call withdrawal is in force for its call only")
 	}
-}
-
-// reductionID: the same body after a later yes is a new refusal under a
-// suffixed id; without one it replays.
-func TestReductionID(t *testing.T) {
-	evs := []consent.Event{{Seq: 1, CommandID: "n:x"}}
-	if id, replay := reductionID(evs, "n:x"); id != "n:x" || !replay {
-		t.Fatal(id, replay)
+	// ids: a known id, or a generation past the recent window, is suffixed
+	w = &writer{sum: consentstore4meetingus.Summary{Gen: 2}, first: 5, known: []consent.Event{no}}
+	if w.unique("x") != "x" || w.unique("c3") != "c3:2.5" {
+		t.Fatal(w.unique("x"), w.unique("c3"))
 	}
-	evs = append(evs, consent.Event{Seq: 2, Type: consent.EventAnswered, Answer: consent.AnswerYes}, consent.Event{Seq: 3, CommandID: "n:x:2"})
-	if id, replay := reductionID(evs[:2], "n:x"); id != "n:x:2" || replay {
-		t.Fatal(id, replay)
+	w.first = consentstore4meetingus.RecentIDs
+	if got := w.unique("x"); got != fmt.Sprintf("x:2.%d", consentstore4meetingus.RecentIDs) {
+		t.Fatal(got)
 	}
-	if id, replay := reductionID(evs, "n:x"); id != "n:x:3" || replay {
-		t.Fatal("the suffixed id exists with no yes after: base again with the stream length", id, replay)
+	if f := (&writer{fresh: true, sum: consentstore4meetingus.Summary{Gen: 2}}); f.gen() != 3 || f.full() {
+		t.Fatal("a fresh writer appends to the next generation and is never full")
 	}
 }
 
-// A yes on a stream that a pending hold would take past the yes cap.
+// A yes on a generation two events would take past its bound starts a new
+// one, with the held reductions first (round 2 M3c).
 func TestYesNearTheCap(t *testing.T) {
 	e := asked(t, ScopeSeries)
-	e.fillStream("u2", consentstore4meetingus.YesCap-2)
-	if res := e.answer(e.answerReq("u2", YesSeries)); res.Outcome != OutcomeRecorded || res.View.Mine != MineYesSeries {
+	e.fillStream("u2", consentstore4meetingus.MaxEvents-2)
+	if res := e.answer(e.answerReq("u2", YesSeries)); res.Outcome != OutcomeRecorded || res.View.Mine != MineYesSeries ||
+		len(e.stream("u2")) != consentstore4meetingus.MaxEvents {
 		t.Fatal("two events fit, and the yes counts", res)
 	}
 	e2 := asked(t, ScopeSeries)
-	e2.fillStream("u2", consentstore4meetingus.YesCap-2)
-	e2.put(HoldKey(loc, "u2"), &HoldRecord{Product: string(product), MeetingID: meetingID, UserID: "u2",
-		Entries: []HoldEntry{{CommandID: "h:x", Choice: NoSeries, At: tStart}}})
-	if res := e2.answer(e2.answerReq("u2", YesSeries)); res.Reason != ReasonConsentUnavailable {
-		t.Fatal("with the hold they do not", res)
+	e2.fillStream("u2", consentstore4meetingus.MaxEvents-2)
+	e2.put(HoldKey(loc, "u2"), &HoldRecord{Product: string(product), UserID: "u2",
+		Entries: []HoldEntry{{Scope: HoldSeries, Series: series, MeetingID: meetingID, CommandID: "h:x", Choice: NoSeries, At: e2.clk.Now()}}})
+	if res := e2.answer(e2.answerReq("u2", YesSeries)); res.Outcome != OutcomeRecorded || res.View.Mine != MineYesSeries {
+		t.Fatal("with the hold they do not: a new generation", res)
+	}
+	if st := e2.stream("u2"); len(st) != 3 || st[0].Event.CommandID != "h:x" {
+		t.Fatal(st)
 	}
 }
 
-// The full-stream acknowledgement of a reduction materialises no hold
-// (there is no room) and deletes it.
+// A reduction on a full generation with a hold already in force: the hold
+// is stored in a new generation and deleted, the reduction adds nothing.
 func TestFullStreamDropsHold(t *testing.T) {
 	e := asked(t, ScopeSeries)
-	e.fillStream("u2", consentstore4meetingus.HardMaxEvents)
-	e.put(HoldKey(loc, "u2"), &HoldRecord{Product: string(product), MeetingID: meetingID, UserID: "u2",
-		Entries: []HoldEntry{{CommandID: "h:x", Choice: WithdrawSeries, At: tStart}}})
-	if res := e.answer(AnswerRequest{UserID: "u2", Location: loc, Choice: NoSeries}); res.Outcome != OutcomeRecorded {
+	e.fillStream("u2", consentstore4meetingus.MaxEvents)
+	e.put(HoldKey(loc, "u2"), &HoldRecord{Product: string(product), UserID: "u2",
+		Entries: []HoldEntry{{Scope: HoldSeries, Series: series, MeetingID: meetingID, CommandID: "h:x", Choice: WithdrawSeries, At: e.clk.Now()}}})
+	if res := e.answer(AnswerRequest{UserID: "u2", Location: loc, Choice: NoSeries}); res.Outcome != OutcomeReplayed {
 		t.Fatal(res)
 	}
-	if e.get(HoldKey(loc, "u2"), &HoldRecord{}) {
-		t.Fatal("the hold of a closed stream is dropped")
+	if e.get(HoldKey(loc, "u2"), &HoldRecord{}) || len(e.stream("u2")) != 1 {
+		t.Fatal("the hold is stored in the new generation")
 	}
 	_ = facade.RunReadwriteTransaction
 }
 
 // The same refusal body again, when it is not the latest event, replays
-// by its command id.
+// (it is in force: nothing to add).
 func TestReductionReplayByID(t *testing.T) {
 	e := asked(t, ScopeSeries)
 	no := e.answerReq("u2", NoSeries)
@@ -409,18 +461,26 @@ func TestReductionReplayByID(t *testing.T) {
 	}
 }
 
-// The whole stream cannot be read in an answer transaction: held.
-func TestAnswerFullLoadFails(t *testing.T) {
+// An answer never reads an event document (round 2 M3b): with every event
+// read refused, yeses, refusals and withdrawals all work.
+func TestAnswerReadsNoEvents(t *testing.T) {
 	e := asked(t, ScopeSeries)
-	e.answered("u2", YesSeries)
 	e.db.setFault(func(op, key string) error {
 		if op == "read" && strings.Contains(key, "/events/") {
 			return errors.New("events down")
 		}
 		return nil
 	})
-	var np *NotPersistedError
-	if _, err := e.cs.Answer(e.ctx, e.answerReq("u2", WithdrawSeries)); !errors.As(err, &np) || !np.Held {
+	for _, ch := range []Choice{YesSeries, NoCall, WithdrawSeries, NoSeries} {
+		if res := e.answer(e.answerReq("u2", ch)); res.Outcome == OutcomeRefused {
+			t.Fatal(ch, res)
+		}
+	}
+	if st := e.stream("u2"); len(st) != 4 {
+		t.Fatal(len(st))
+	}
+	if err := e.cs.Withdraw(e.ctx, c.ConsentWithdrawal{Product: product, SpaceID: space, SeriesID: series, UserID: "u3",
+		RequestID: "membership-end-0002"}); err != nil {
 		t.Fatal(err)
 	}
 	e.db.setFault(nil)
@@ -432,7 +492,7 @@ func TestAnswerFullLoadFails(t *testing.T) {
 // A call the hash cannot name (the room's schedule check refuses one
 // without a start before this): the disclosure is invalid.
 func TestValidateBadOccurrence(t *testing.T) {
-	if _, err := validate(baseDisclosure(), c.SessionGroup, Occurrence{ID: meetingID}); !errors.Is(err, ErrInvalidDisclosure) {
+	if _, err := validate(baseDisclosure(), c.SessionGroup, Occurrence{ID: meetingID, Revision: "rev1"}); !errors.Is(err, ErrInvalidDisclosure) {
 		t.Fatal(err)
 	}
 }

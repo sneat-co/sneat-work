@@ -74,8 +74,9 @@ type ConsentDisclosureRef struct {
 
 // ConsentOccurrenceRef is the view's occurrence, echoed unchanged.
 type ConsentOccurrenceRef struct {
-	ID    string `json:"id"`
-	Start string `json:"start"`
+	ID       string `json:"id"`
+	Revision string `json:"revision"`
+	Start    string `json:"start"`
 }
 
 // RoomConsentAnswerRequest is the room_consent_answer body. RequestID is
@@ -126,6 +127,7 @@ func roomConsentAnswer(svc ConsentService) http.HandlerFunc {
 		d := req.Disclosure
 		return svc.Answer(ctx, roomconsent4meetingus.AnswerRequest{UserID: userID, Location: req.location(), RequestID: req.RequestID,
 			Choice: roomconsent4meetingus.Choice(req.Choice), WordingID: d.WordingID, Locale: d.Locale, Version: d.Version, Hash: d.Hash,
-			Kind: d.Kind, BasedOnSeq: req.BasedOnSeq, OccurrenceID: req.Occurrence.ID, OccurrenceStart: req.Occurrence.Start})
+			Kind: d.Kind, BasedOnSeq: req.BasedOnSeq, OccurrenceID: req.Occurrence.ID, OccurrenceRevision: req.Occurrence.Revision,
+			OccurrenceStart: req.Occurrence.Start})
 	})
 }

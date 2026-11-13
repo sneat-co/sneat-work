@@ -33,36 +33,40 @@ func notPersisted(err error) error {
 // WithdrawInTx implements contract4meetingus.ConsentWithdrawer: a system
 // withdrawal (membership_ended) of the person's series consent, appended
 // through the caller's transaction (call it before the caller's writes).
-// The same RequestID again replays. Every failure wraps
-// consent4meetingus.ErrBlockingNotPersisted. A stream past its hard bound
-// is closed (nobody on it counts as consenting): the withdrawal is then
-// acknowledged without an event.
+// It reads the stream's head summary only. The same RequestID again
+// replays, and a withdrawal that changes nothing in force appends nothing.
+// A full or invalid generation is followed by a new one that starts with
+// the withdrawal. Every failure wraps consent4meetingus.ErrBlockingNotPersisted.
 func (s *Service) WithdrawInTx(ctx context.Context, tx dal.ReadwriteTransaction, w c.ConsentWithdrawal) error {
 	key, ok := withdrawalKey(w)
 	if !ok {
 		return notPersisted(room4meetingus.ErrInvalidRequest)
 	}
 	rw := consentstore4meetingus.On(tx)
-	stored, err := rw.LoadStored(ctx, key)
+	sum, err := rw.HeadSummary(ctx, key)
 	if err != nil {
 		return notPersisted(err)
-	}
-	evs := make([]consent.Event, len(stored))
-	for i, st := range stored {
-		evs[i] = st.Event
 	}
 	now := s.room.Now()
-	cmd := consent.Command{ID: "m:" + digest(w.RequestID)[:40], Type: consent.CmdWithdraw, User: key.User, Scope: consent.Scope{Kind: consent.ScopeSeries},
-		At: now, Cause: consent.Cause{Kind: consent.CauseSystem, Code: consent.CodeMembershipEnded}}
-	out, err := consent.Apply(evs, cmd)
+	run := func(wr *writer) error {
+		if wr.inForce(true, "") {
+			return nil
+		}
+		cmd := consent.Command{ID: wr.unique("m:" + digest(w.RequestID)[:40]), Type: consent.CmdWithdraw, User: key.User,
+			Scope: consent.Scope{Kind: consent.ScopeSeries}, At: now, Cause: consent.Cause{Kind: consent.CauseSystem, Code: consent.CodeMembershipEnded}}
+		_, _, err := wr.apply(cmd, consentstore4meetingus.Annex{RequestID: w.RequestID, Choice: string(WithdrawSeries)})
+		return err
+	}
+	wr := newWriter(sum, key.User, sum.Closed())
+	err = run(wr)
+	if err == nil && wr.full() {
+		wr = newWriter(sum, key.User, true)
+		err = run(wr)
+	}
+	if err == nil && len(wr.out) > 0 {
+		err = wr.store(ctx, rw, key, now)
+	}
 	if err != nil {
-		return notPersisted(err)
-	}
-	if consent.Replayed(evs, out) {
-		return nil
-	}
-	err = rw.AppendStored(ctx, key, len(evs), out, []consentstore4meetingus.Annex{{RequestID: w.RequestID, Choice: string(WithdrawSeries)}}, now)
-	if err != nil && !errors.Is(err, consentstore4meetingus.ErrStreamFull) {
 		return notPersisted(err)
 	}
 	return nil

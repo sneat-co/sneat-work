@@ -44,11 +44,14 @@ type Ask struct {
 	Scope           Scope     `json:"scope" firestore:"scope"`
 	MeetingID       string    `json:"meetingID" firestore:"meetingID"`
 	OccurrenceStart time.Time `json:"occurrenceStart" firestore:"occurrenceStart"`
-	AskedBy         string    `json:"askedBy" firestore:"askedBy"`
-	AskedByContact  string    `json:"askedByContact" firestore:"askedByContact"`
-	ClientRequestID string    `json:"clientRequestID" firestore:"clientRequestID"`
-	AskedAt         time.Time `json:"askedAt" firestore:"askedAt"`
-	LapsesAt        time.Time `json:"lapsesAt" firestore:"lapsesAt"`
+	// OccurrenceRevision is the call's revision a call ask was made for (a
+	// call moved and moved back is a new call: its ask has lapsed).
+	OccurrenceRevision string    `json:"occurrenceRevision,omitempty" firestore:"occurrenceRevision,omitempty"`
+	AskedBy            string    `json:"askedBy" firestore:"askedBy"`
+	AskedByContact     string    `json:"askedByContact" firestore:"askedByContact"`
+	ClientRequestID    string    `json:"clientRequestID" firestore:"clientRequestID"`
+	AskedAt            time.Time `json:"askedAt" firestore:"askedAt"`
+	LapsesAt           time.Time `json:"lapsesAt" firestore:"lapsesAt"`
 }
 
 func (a *Ask) open(now time.Time) bool { return a != nil && now.Before(a.LapsesAt) }
@@ -74,27 +77,29 @@ func (r *RequestsRecord) callAsk(meetingID string) *Ask {
 }
 
 // live: a call ask is open and still about its call as scheduled now (a
-// rescheduled call's ask lapses: its prompt named the old date and time).
-func (a *Ask) live(start, now time.Time) bool {
-	return a.open(now) && (a.Scope != ScopeCall || a.OccurrenceStart.Equal(start))
+// rescheduled call's ask lapses: its prompt named the old date and time;
+// a call moved and moved back has another revision, so its ask stays
+// lapsed: the person is asked again, PR 81 round 2).
+func (a *Ask) live(occ Occurrence, now time.Time) bool {
+	return a.open(now) && (a.Scope != ScopeCall || a.OccurrenceStart.Equal(occ.Start) && a.OccurrenceRevision == occ.Revision)
 }
 
-// open is the request a viewer of meetingID (scheduled at start) sees at
-// now: the series ask when open, else the meeting's call ask when live.
-func (r *RequestsRecord) open(meetingID string, start, now time.Time) *Ask {
+// open is the request a viewer of occ's meeting sees at now: the series ask
+// when open, else the meeting's call ask when live.
+func (r *RequestsRecord) open(occ Occurrence, now time.Time) *Ask {
 	if r.SeriesAsk.open(now) {
 		return r.SeriesAsk
 	}
-	if a := r.callAsk(meetingID); a.live(start, now) {
+	if a := r.callAsk(occ.ID); a.live(occ, now) {
 		return a
 	}
 	return nil
 }
 
 // byID is the open ask with id at now (series, or the meeting's live call ask).
-func (r *RequestsRecord) byID(id, meetingID string, start, now time.Time) *Ask {
+func (r *RequestsRecord) byID(id, meetingID string, occ Occurrence, now time.Time) *Ask {
 	for _, a := range []*Ask{r.SeriesAsk, r.callAsk(meetingID)} {
-		if a.live(start, now) && a.ID == id {
+		if a.live(occ, now) && a.ID == id {
 			return a
 		}
 	}

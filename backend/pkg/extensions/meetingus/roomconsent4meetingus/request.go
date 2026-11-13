@@ -70,7 +70,7 @@ type AskResult struct {
 // in the same scope by someone else is request_open; the asker may replace
 // their own at most once per RequestCooldown (rate_limited).
 func (s *Service) Ask(ctx context.Context, req AskRequest) (AskResult, error) {
-	if !room4meetingus.ValidID(req.UserID) || !req.Valid() || !room4meetingus.ValidRequestID(req.RequestID) ||
+	if !room4meetingus.ValidID(req.UserID) || !validLocation(req.Location) || !room4meetingus.ValidRequestID(req.RequestID) ||
 		req.Scope != ScopeSeries && req.Scope != ScopeCall || len(req.Locale) > 35 {
 		return AskResult{}, room4meetingus.ErrInvalidRequest
 	}
@@ -137,7 +137,7 @@ func decideAsk(st *state, req AskRequest, now time.Time) (string, *RequestsRecor
 			return ReasonRequestConflict, nil, nil
 		}
 	}
-	if slot.live(st.occ.Start, now) {
+	if slot.live(st.occurrence(), now) {
 		switch {
 		case slot.AskedBy != req.UserID:
 			return ReasonRequestOpen, nil, nil
@@ -155,7 +155,8 @@ func decideAsk(st *state, req AskRequest, now time.Time) (string, *RequestsRecor
 		}
 	}
 	ask := Ask{ID: digest("ask", string(req.Product), st.series, req.UserID, req.RequestID, now.UTC().Format(time.RFC3339Nano))[:32],
-		Scope: req.Scope, MeetingID: req.MeetingID, OccurrenceStart: st.occ.Start, AskedBy: req.UserID, AskedByContact: st.member.ContactID,
+		Scope: req.Scope, MeetingID: req.MeetingID, OccurrenceStart: st.occ.Start, OccurrenceRevision: st.sched.OccurrenceRevision,
+		AskedBy: req.UserID, AskedByContact: st.member.ContactID,
 		ClientRequestID: req.RequestID, AskedAt: now, LapsesAt: lapses}
 	out := RequestsRecord{Product: string(req.Product), Series: st.series, SeriesAsk: reqs.SeriesAsk, CallAsks: []Ask{}}
 	if !out.SeriesAsk.open(now) {

@@ -279,15 +279,19 @@ func TestConcurrentRefusals(t *testing.T) {
 	}
 }
 
-// An invalid (but loadable) stream refuses every Apply: a no fails typed.
+// An invalid generation counts as nobody consenting; the next answer
+// starts a new generation (nothing earlier in force) with it.
 func TestInvalidStreamRefusesAndBlocks(t *testing.T) {
 	e := asked(t, ScopeSeries)
 	e.invalidStream("u2")
-	if _, err := e.cs.Answer(e.ctx, AnswerRequest{UserID: "u2", Location: loc, Choice: NoSeries}); !errors.Is(err, consent.ErrBlockingNotPersisted) {
-		t.Fatal(err)
-	}
 	if v := e.view("u2"); v.Mine != MineNone || v.Recording != RecordingWaiting {
 		t.Fatal(v)
+	}
+	if res := e.answer(AnswerRequest{UserID: "u2", Location: loc, Choice: NoSeries}); res.Outcome != OutcomeRecorded || res.View.Mine != MineNoSeries {
+		t.Fatal(res)
+	}
+	if st := e.stream("u2"); len(st) != 1 || st[0].Event.Answer != consent.AnswerNo {
+		t.Fatal(st)
 	}
 }
 
@@ -381,11 +385,23 @@ func TestMembershipEndWithdrawal(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.db.setFault(nil)
-	// an invalid stream: Apply refuses, typed
+	// an invalid generation: a new one starts with the withdrawal
 	e.invalidStream("u9")
 	w9 := w
 	w9.UserID = "u9"
-	if err := e.cs.Withdraw(e.ctx, w9); !errors.Is(err, consent.ErrBlockingNotPersisted) {
+	if err := e.cs.Withdraw(e.ctx, w9); err != nil {
+		t.Fatal(err)
+	}
+	if st := e.stream("u9"); len(st) != 1 || st[0].Event.Cause.Code != consent.CodeMembershipEnded {
+		t.Fatal(st)
+	}
+	// a summary that cannot be appended to (its base is invalid): typed
+	put := consentstore4meetingus.HeadRecord{Product: string(product), Series: series, UserID: "u8", Seq: 1, V: consentstore4meetingus.SummaryVersion,
+		Last: &consentstore4meetingus.EventRecord{Seq: 1, UserID: "u8"}}
+	e.put(consentstore4meetingus.HeadKey(streamKey(loc, series, "u8")), &put)
+	w8 := w
+	w8.UserID = "u8"
+	if err := e.cs.Withdraw(e.ctx, w8); !errors.Is(err, consent.ErrBlockingNotPersisted) {
 		t.Fatal(err)
 	}
 }

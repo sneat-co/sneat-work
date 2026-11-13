@@ -40,7 +40,7 @@ func answerBody(req AnswerRequest) map[string]any {
 	return map[string]any{"product": string(req.Product), "spaceID": string(req.SpaceID), "meetingID": req.MeetingID,
 		"requestId": req.RequestID, "choice": string(req.Choice), "basedOnSeq": req.BasedOnSeq,
 		"disclosure": map[string]any{"wordingId": req.WordingID, "locale": req.Locale, "version": req.Version, "hash": req.Hash, "kind": req.Kind},
-		"occurrence": map[string]any{"id": req.OccurrenceID, "start": req.OccurrenceStart}}
+		"occurrence": map[string]any{"id": req.OccurrenceID, "revision": req.OccurrenceRevision, "start": req.OccurrenceStart}}
 }
 
 // TestWireGoldens pins the room_consent, room_consent_request and

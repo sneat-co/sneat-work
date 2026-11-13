@@ -23,6 +23,7 @@
   ],
   "occurrence": {
    "id": "sess1",
+   "revision": "rev1",
    "start": "2027-01-15T09:00:00.000000Z"
   },
   "request": null,
@@ -31,7 +32,7 @@
   "recording": "off",
   "canRequest": true,
   "canControlRecording": true,
-  "etag": "9fb1072d77609c3dc6b0d162a4f3a90a"
+  "etag": "c4db22eccd5f9b415963574ea250959f"
  },
  "open": {
   "disclosure": {
@@ -57,6 +58,7 @@
   ],
   "occurrence": {
    "id": "sess1",
+   "revision": "rev1",
    "start": "2027-01-15T09:00:00.000000Z"
   },
   "request": {
@@ -87,7 +89,7 @@
   "recording": "waiting",
   "canRequest": true,
   "canControlRecording": true,
-  "etag": "5816b77b07edffb80f239d3d6d262a32"
+  "etag": "1da26e0186b907b5620b32b1ff7e661b"
  },
  "notModified": {
   "notModified": true
@@ -102,6 +104,7 @@
   ],
   "occurrence": {
    "id": "sess1",
+   "revision": "rev1",
    "start": "2027-01-15T09:00:00.000000Z"
   },
   "request": {
@@ -117,7 +120,7 @@
   "recording": "waiting",
   "canRequest": true,
   "canControlRecording": true,
-  "etag": "92f73bcfbcf51d74b01f307ad746ac96"
+  "etag": "19652e0e51462d4a4f11a10d0ca029bd"
  },
  "notFound": {
   "reason": "not_found"
@@ -158,6 +161,7 @@
    ],
    "occurrence": {
     "id": "sess1",
+    "revision": "rev1",
     "start": "2027-01-15T09:00:00.000000Z"
    },
    "request": {
@@ -188,7 +192,7 @@
    "recording": "waiting",
    "canRequest": true,
    "canControlRecording": true,
-   "etag": "5816b77b07edffb80f239d3d6d262a32"
+   "etag": "1da26e0186b907b5620b32b1ff7e661b"
   }
  },
  "requestRefused": {
@@ -218,6 +222,7 @@
    ],
    "occurrence": {
     "id": "sess1",
+    "revision": "rev1",
     "start": "2027-01-15T09:00:00.000000Z"
    },
    "request": {
@@ -248,7 +253,7 @@
    "recording": "waiting",
    "canRequest": true,
    "canControlRecording": true,
-   "etag": "5816b77b07edffb80f239d3d6d262a32"
+   "etag": "1da26e0186b907b5620b32b1ff7e661b"
   }
  },
  "callRequest": {
@@ -275,6 +280,7 @@
   ],
   "occurrence": {
    "id": "sess1",
+   "revision": "rev1",
    "start": "2027-01-15T09:00:00.000000Z"
   },
   "request": {
@@ -287,7 +293,7 @@
     "wordingId": "cm-recording-consent-v1-draft",
     "locale": "en",
     "version": 1,
-    "hash": "9567fdef962389dbb9b6e539b7437204d54d881bd8371a8286dd0e2a238ea4a3",
+    "hash": "200ffa29497d1a590ca082f529ccfdd06dae9f762aa7347f14a9a4032dc665bd",
     "kind": "group",
     "facts": {
      "approver": "mentor",
@@ -305,6 +311,6 @@
   "recording": "waiting",
   "canRequest": true,
   "canControlRecording": true,
-  "etag": "28794eb5dcbb6362cbe9b391de7333d2"
+  "etag": "6be7e97f90c509566e60c29444350d7e"
  }
 }

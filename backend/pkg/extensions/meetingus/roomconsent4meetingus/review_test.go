@@ -116,39 +116,69 @@ func (e *env) fillStream(uid string, n int) {
 	}
 }
 
-// R3 (M2): a stream at its bound never counts as consenting, a yes on it
-// is refused well before the bound, and a withdrawal is always accepted.
+// R3 (M2, round 2 M3c): no permanent lockout. A generation at its bound
+// still counts; the next append that does not fit starts a new generation
+// in which nothing earlier is in force (every yes void), and the person can
+// consent again in it.
 func TestReviewFullStream(t *testing.T) {
 	e := allYes(t)
 	e.inRoom(gateWith("u1", "u2", "u3"))
-	if ok, _, _, err := e.mayRecord(); !ok || err != nil {
-		t.Fatal("precondition: recordable", ok, err)
-	}
 	n := len(e.stream("u2"))
-	e.fillStream("u2", consentstore4meetingus.YesCap-n+1) // one past the yes cap
-	if ok, _, _, err := e.mayRecord(); ok || err != nil {
-		t.Fatal("a stream past the yes cap must not count", ok, err)
+	e.fillStream("u2", consentstore4meetingus.MaxEvents-n)
+	if ok, _, _, err := e.mayRecord(); !ok || err != nil {
+		t.Fatal("a full generation still counts", ok, err)
 	}
-	if v := e.view("u2"); v.Mine != MineNone {
+	// a yes that does not fit: a new generation of [ask, yes]
+	e.ask("u1", ScopeCall)
+	if res := e.answered("u2", YesCall); res.View.Mine != MineYesCall {
+		t.Fatal(res.View.Mine)
+	}
+	if st := e.stream("u2"); len(st) != 2 || st[1].Event.Seq != 2 || st[1].Event.Scope.Kind != consent.ScopeCall {
+		t.Fatal(st)
+	}
+	// the series yes of the earlier generation is void: the call yes alone counts
+	if v := e.view("u2"); v.Mine != MineYesCall {
 		t.Fatal(v.Mine)
 	}
-	if res := e.answer(e.answerReq("u2", YesSeries)); res.Reason != ReasonConsentUnavailable {
-		t.Fatal("a yes on a closed stream", res)
-	}
-	if res := e.answer(e.answerReq("u2", NoSeries)); res.Outcome != OutcomeRecorded {
+	// a reduction that does not fit: a new generation that starts with it
+	e.fillStream("u2", consentstore4meetingus.MaxEvents-2)
+	if res := e.answer(AnswerRequest{UserID: "u2", Location: loc, Choice: NoSeries}); res.Outcome != OutcomeRecorded {
 		t.Fatal(res)
 	}
-	// at the hard bound a withdrawal is acknowledged without an event
-	e.fillStream("u2", consentstore4meetingus.HardMaxEvents-len(e.stream("u2")))
-	if res := e.answer(e.answerReq("u2", WithdrawSeries)); res.Outcome != OutcomeRecorded || len(e.stream("u2")) != consentstore4meetingus.HardMaxEvents {
-		t.Fatal(res)
+	if st := e.stream("u2"); len(st) != 1 || st[0].Event.Answer != consent.AnswerNo {
+		t.Fatal("a reduction during rollover is never lost", st)
+	}
+	if ok, _, _, err := e.mayRecord(); ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	// alternating reductions that change nothing append nothing (M3a)
+	for i := range 20 {
+		ch := []Choice{WithdrawSeries, NoSeries}[i%2]
+		if res := e.answer(AnswerRequest{UserID: "u2", Location: loc, Choice: ch, BasedOnSeq: i}); res.Outcome != OutcomeReplayed {
+			t.Fatal(i, res)
+		}
+	}
+	if len(e.stream("u2")) != 1 {
+		t.Fatal(len(e.stream("u2")))
+	}
+	// the system withdrawal rolls over too
+	e.fillStream("u2", consentstore4meetingus.MaxEvents-3)
+	if res := e.answered("u2", YesSeries); res.View.Mine != MineYesSeries || len(e.stream("u2")) != consentstore4meetingus.MaxEvents {
+		t.Fatal(res.View.Mine, len(e.stream("u2")))
 	}
 	w := c.ConsentWithdrawal{Product: product, SpaceID: space, SeriesID: series, UserID: "u2", RequestID: "membership-end-0001"}
 	if err := e.cs.Withdraw(e.ctx, w); err != nil {
 		t.Fatal(err)
 	}
+	if st := e.stream("u2"); len(st) != 1 || st[0].Event.Type != consent.EventWithdrawn {
+		t.Fatal(st)
+	}
 	if ok, _, _, err := e.mayRecord(); ok || err != nil {
 		t.Fatal(ok, err)
+	}
+	// the same withdrawal again appends nothing
+	if err := e.cs.Withdraw(e.ctx, w); err != nil || len(e.stream("u2")) != 1 {
+		t.Fatal(err)
 	}
 }
 
@@ -216,8 +246,8 @@ func TestReviewNoWhileScheduleDown(t *testing.T) {
 		t.Fatal(ok, err)
 	}
 	// a held reduction that the stream already has is not stored twice
-	e.put(HoldKey(loc, "u2"), &HoldRecord{Product: string(product), MeetingID: meetingID, UserID: "u2", Entries: []HoldEntry{
-		{CommandID: st[n].Event.CommandID, Choice: WithdrawSeries, At: tStart}}})
+	e.put(HoldKey(loc, "u2"), &HoldRecord{Product: string(product), UserID: "u2", Entries: []HoldEntry{
+		{Scope: HoldSeries, Series: series, MeetingID: meetingID, CommandID: st[n].Event.CommandID, Choice: WithdrawSeries, At: tStart}}})
 	if res := e.answered("u2", NoCall); len(e.stream("u2")) != n+4 || e.get(HoldKey(loc, "u2"), &h) {
 		t.Fatal(res)
 	}

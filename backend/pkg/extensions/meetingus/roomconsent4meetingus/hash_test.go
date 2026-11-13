@@ -24,8 +24,9 @@ type hashVectors struct {
 		// TextDigest and Occurrence (a call prompt's) are optional inputs.
 		TextDigest string `json:"textDigest"`
 		Occurrence *struct {
-			ID    string `json:"id"`
-			Start string `json:"start"`
+			ID       string `json:"id"`
+			Revision string `json:"revision"`
+			Start    string `json:"start"`
 		} `json:"occurrence"`
 		Canonical string `json:"canonical"`
 		Hash      string `json:"hash"`
@@ -49,7 +50,7 @@ func TestHashVectors(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			in.Occurrence = &Occurrence{ID: o.ID, Start: start}
+			in.Occurrence = &Occurrence{ID: o.ID, Revision: o.Revision, Start: start}
 		}
 		can, facts, err := CanonicalOf(in)
 		if err != nil || can != v.Canonical || Hash(can) != v.Hash || !strings.Contains(can, `"facts":`+facts+`,`) {
@@ -171,4 +172,4 @@ func TestValidateDisclosure(t *testing.T) {
 	}
 }
 
-var testOcc = Occurrence{ID: meetingID, Start: tStart}
+var testOcc = Occurrence{ID: meetingID, Revision: "rev1", Start: tStart}

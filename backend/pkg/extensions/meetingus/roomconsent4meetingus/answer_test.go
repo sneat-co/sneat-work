@@ -349,22 +349,26 @@ func TestBlockingNotPersisted(t *testing.T) {
 // decideBlocking widens a call refusal without a call to a series refusal
 // (the domain's rule) and reports it.
 func TestRecordedAsWidening(t *testing.T) {
-	st := &state{key: streamKey(loc, series, "u2"), occ: consent.Occurrence{Start: tStart}, // no known call
-		events: []consent.Event{}}
+	st := &state{key: streamKey(loc, series, "u2"), occ: consent.Occurrence{Start: tStart}} // no known call
 	req := AnswerRequest{UserID: "u2", Location: room4meetingus.Location{Product: product, SpaceID: space}, Choice: NoCall}
-	d, evs, _, err := decideBlocking(st, st.events, req, tStart)
-	if err != nil || d.recordedAs != NoSeries || evs[0].Scope.Kind != consent.ScopeNone {
-		t.Fatal(d, evs, err)
+	w := newWriter(consentstore4meetingus.Summary{}, "u2", false)
+	d, err := decideBlocking(st, w, req, tStart)
+	if err != nil || d.recordedAs != NoSeries || w.out[0].Scope.Kind != consent.ScopeNone || w.annexes[0].RecordedAs != string(NoSeries) {
+		t.Fatal(d, w.out, err)
 	}
 	req.Choice = WithdrawCall
-	if d, _, _, _ := decideBlocking(st, st.events, req, tStart); d.recordedAs != WithdrawSeries {
+	if d, _ := decideBlocking(st, newWriter(consentstore4meetingus.Summary{}, "u2", false), req, tStart); d.recordedAs != WithdrawSeries {
 		t.Fatal(d)
 	}
-	// an Apply failure of a yes is an error
-	if _, _, _, err := decideYes(&state{cur: &current{version: 1, byLocale: map[string]string{"en": "h"}, kind: c.SessionGroup, wordingID: "w"},
-		reqs: RequestsRecord{SeriesAsk: &Ask{ID: "q", Scope: ScopeSeries, LapsesAt: tStart.Add(time.Hour)}}, key: st.key, occ: st.occ,
-		events: []consent.Event{{Seq: 1}}}, []consent.Event{{Seq: 1}}, AnswerRequest{UserID: "u2", Location: loc, RequestID: "q", Choice: YesSeries,
-		WordingID: "w", Locale: "en", Version: 1, Hash: "h", Kind: "group"}, tStart); err == nil {
+	// an Apply failure of a refusal or a yes is an error
+	bad := &writer{user: "u2", base: []consent.Event{{Seq: 1}}}
+	if _, err := decideBlocking(st, bad, req, tStart); err == nil {
+		t.Fatal("a corrupt base")
+	}
+	if _, err := decideYes(&state{cur: &current{version: 1, byLocale: map[string]string{"en": "h"}, kind: c.SessionGroup, wordingID: "w"},
+		reqs: RequestsRecord{SeriesAsk: &Ask{ID: "q", Scope: ScopeSeries, LapsesAt: tStart.Add(time.Hour)}}, key: st.key, occ: st.occ},
+		bad, AnswerRequest{UserID: "u2", Location: loc, RequestID: "q", Choice: YesSeries,
+			WordingID: "w", Locale: "en", Version: 1, Hash: "h", Kind: "group"}, tStart); err == nil {
 		t.Fatal("a corrupt stream")
 	}
 }

@@ -55,11 +55,17 @@ func NormalizeLocale(s string) (string, bool) {
 // 3339, UTC, microseconds (consent4meetingus.Normalize's precision).
 const OccurrenceTime = "2006-01-02T15:04:05.000000Z"
 
+// maxRevisionLen bounds an occurrence revision (room4meetingus's bound).
+const maxRevisionLen = 128
+
 // Occurrence is one call as a consent prompt names it: its id (the meeting
-// id) and its scheduled start.
+// id), its revision (the schedule's OccurrenceRevision, which changes on
+// every move: a call moved and moved back is a new prompt, PR 81 round 2)
+// and its scheduled start.
 type Occurrence struct {
-	ID    string
-	Start time.Time
+	ID       string
+	Revision string
+	Start    time.Time
 }
 
 // startString is the start in OccurrenceTime.
@@ -90,7 +96,7 @@ func Canonical(wordingID, locale string, version int, kind c.SessionKind, facts 
 
 // CanonicalOf is the canonical encoding of one prompt's disclosure: a JSON
 // object with the keys facts, kind, locale, occurrence (call prompts only:
-// {"id", "start"} with the start in OccurrenceTime), scheme, textDigest
+// {"id", "revision", "start"} with the start in OccurrenceTime), scheme, textDigest
 // (only when given), version and wordingId; every object's keys in byte
 // order, no whitespace; strings NFC-normalised and escaped as
 // JSON.stringify does (", \, \b, \f, \n, \r, \t, other controls as \u00xx
@@ -119,7 +125,7 @@ func CanonicalOf(in CanonicalInput) (canonical, factsJSON string, err error) {
 	if in.TextDigest != "" && !digestPattern.MatchString(in.TextDigest) {
 		return "", "", fmt.Errorf("%w: text digest %q", ErrInvalidDisclosure, in.TextDigest)
 	}
-	if o := in.Occurrence; o != nil && (!room4meetingus.ValidID(o.ID) || o.Start.IsZero()) {
+	if o := in.Occurrence; o != nil && (!room4meetingus.ValidID(o.ID) || o.Revision == "" || len(o.Revision) > maxRevisionLen || o.Start.IsZero()) {
 		return "", "", fmt.Errorf("%w: occurrence %+v", ErrInvalidDisclosure, *o)
 	}
 	if factsJSON, err = canonicalFacts(in.Facts, in.Kind); err != nil {
@@ -135,6 +141,8 @@ func CanonicalOf(in CanonicalInput) (canonical, factsJSON string, err error) {
 	if o := in.Occurrence; o != nil {
 		b.WriteString(`,"occurrence":{"id":`)
 		writeString(&b, o.ID)
+		b.WriteString(`,"revision":`)
+		writeString(&b, o.Revision)
 		b.WriteString(`,"start":`)
 		writeString(&b, o.startString())
 		b.WriteString(`}`)

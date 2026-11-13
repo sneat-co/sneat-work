@@ -98,11 +98,13 @@ type DisclosureDTO struct {
 	Facts     json.RawMessage `json:"facts"`
 }
 
-// OccurrenceDTO is the room's call: its id and scheduled start (RFC 3339,
-// UTC, microseconds, OccurrenceTime). A yes_call echoes it unchanged.
+// OccurrenceDTO is the room's call: its id, its revision (it changes on
+// every move) and its scheduled start (RFC 3339, UTC, microseconds,
+// OccurrenceTime). A yes_call echoes it unchanged.
 type OccurrenceDTO struct {
-	ID    string `json:"id"`
-	Start string `json:"start"`
+	ID       string `json:"id"`
+	Revision string `json:"revision"`
+	Start    string `json:"start"`
 }
 
 // RequestDTO is the open request a viewer sees. Disclosure is the prompt's
@@ -184,20 +186,25 @@ func (cur *current) locale(asked string) (string, bool) {
 const probeOccurrence consent.OccurrenceID = "series.probe"
 
 // own is the viewer's stream as the room decides it: the summary for the
-// room's call and for no call (the series alone), with the held reductions
-// applied; ok is false for a closed or invalid stream.
-func own(st *state) (forCall, seriesOnly []consent.Event, ok bool) {
+// room's call and for no call (the series alone), with every held
+// reduction that blocks this meeting applied as the next answer would
+// store it (one of a call of unknown series as a series withdrawal); ok is
+// false for a closed or invalid stream.
+func own(st *state, now time.Time) (forCall, seriesOnly []consent.Event, ok bool) {
 	if st.own.Closed() {
 		return nil, nil, false
 	}
-	forCall, _, err1 := withHolds(st.own.Events(), st.hold, st.key.User, st.occ)
-	seriesOnly, _, err2 := withHolds(consent.Decisive(st.own.Series, nil), st.hold, st.key.User, st.occ)
-	return forCall, seriesOnly, err1 == nil && err2 == nil
+	series := st.own
+	series.Call = nil
+	w1, w2 := newWriter(st.own, st.key.User, false), newWriter(series, st.key.User, false)
+	_, err1 := w1.held(st, true, now)
+	_, err2 := w2.held(st, true, now)
+	return w1.base, w2.base, err1 == nil && err2 == nil
 }
 
 // mine maps the viewer's effective consent to the view's state.
 func mine(st *state, cur *current, open bool, now time.Time) Mine {
-	forCall, seriesOnly, ok := own(st)
+	forCall, seriesOnly, ok := own(st, now)
 	if !ok {
 		return MineNone // a closed or invalid stream: fail closed, never a yes
 	}
@@ -228,9 +235,24 @@ func mine(st *state, cur *current, open bool, now time.Time) Mine {
 	return MineNone // no answer and nothing asked
 }
 
-// basedOn is the viewer's consent state a yes must echo: the stream head
-// plus the reductions the room holds (stored first by the next answer).
-func basedOn(st *state) int { return st.own.Seq + len(st.hold.Entries) }
+// genStride separates the generations' states in basedOnSeq.
+const genStride = 1_000_000
+
+// maxBasedOn bounds an answer's basedOnSeq (exact in a JSON number).
+const maxBasedOn = 1 << 50
+
+// basedOn is the viewer's consent state a yes must echo (opaque to the
+// client): the stream's generation and head plus the held reductions that
+// block this meeting (stored first by the next answer).
+func basedOn(st *state) int {
+	n := 0
+	for _, e := range st.hold.Entries {
+		if e.relevant(st.series, string(st.occ.ID)) {
+			n++
+		}
+	}
+	return st.own.Gen*genStride + st.own.Seq + n
+}
 
 // view computes the viewer's view from st (reads the safety set's
 // summaries through tx when a request is open).
@@ -240,9 +262,9 @@ func (s *Service) view(ctx context.Context, tx dal.ReadTransaction, loc room4mee
 	}
 	cur := st.cur
 	locale, supported := cur.locale(asked)
-	ask := st.reqs.open(loc.MeetingID, st.occ.Start, now)
 	occ := st.occurrence()
-	v := View{Locales: cur.locales, Occurrence: &OccurrenceDTO{ID: occ.ID, Start: occ.startString()}, Mine: mine(st, cur, ask != nil, now),
+	ask := st.reqs.open(occ, now)
+	v := View{Locales: cur.locales, Occurrence: &OccurrenceDTO{ID: occ.ID, Revision: occ.Revision, Start: occ.startString()}, Mine: mine(st, cur, ask != nil, now),
 		BasedOnSeq: basedOn(st), Recording: RecordingOff, CanRequest: st.rights.CanRequest, CanControlRecording: st.rights.CanControl}
 	if supported {
 		v.Disclosure = cur.dto(locale, false)
@@ -255,11 +277,15 @@ func (s *Service) view(ctx context.Context, tx dal.ReadTransaction, loc room4mee
 		if supported {
 			v.Request.Disclosure = cur.dto(locale, ask.Scope == ScopeCall)
 		}
-		ok, _, _, err := mayRecord(ctx, tx, st.rw, loc, st.series, st.gate, st.occ, cur, now)
+		users, unsafe, holds, err := gateHolds(ctx, tx, loc, st.gate)
 		if err != nil {
 			return View{}, err
 		}
-		if !ok {
+		ok, _, err := mayRecord(ctx, st.rw, loc, st.series, users, holds, st.occ, cur, now)
+		if err != nil {
+			return View{}, err
+		}
+		if !ok || unsafe {
 			v.Recording = RecordingWaiting
 		}
 	}
@@ -279,7 +305,7 @@ func etag(v View) string {
 // on every request; a non-member, an unknown product and a product without
 // a disclosure source are one not_found.
 func (s *Service) Consent(ctx context.Context, req Request) (View, error) {
-	if !room4meetingus.ValidID(req.UserID) || !req.Valid() || len(req.Locale) > 35 || len(req.ETag) > 64 {
+	if !room4meetingus.ValidID(req.UserID) || !validLocation(req.Location) || len(req.Locale) > 35 || len(req.ETag) > 64 {
 		return View{}, room4meetingus.ErrInvalidRequest
 	}
 	if err := s.room.LimitUser(ctx, room4meetingus.OpConsent, req.UserID); err != nil {

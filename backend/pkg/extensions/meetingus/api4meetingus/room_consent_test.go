@@ -146,7 +146,7 @@ func TestRoomConsentAnswerEndpoint(t *testing.T) {
 		t.Fatalf("%d %+v", rec.Code, a)
 	}
 	if rec = call(t, h, bodies[2]); rec.Code != http.StatusOK || f.gotA.Choice != roomconsent4meetingus.YesCall || f.gotA.OccurrenceID != "sess1" ||
-		f.gotA.OccurrenceStart != "2027-01-15T09:00:00.000000Z" {
+		f.gotA.OccurrenceStart != "2027-01-15T09:00:00.000000Z" || f.gotA.OccurrenceRevision != "rev1" {
 		t.Fatalf("the occurrence echo: %d %+v", rec.Code, f.gotA)
 	}
 	if !json.Valid(rec.Body.Bytes()) || rec.Body.String()[:40] != `{"outcome":"recorded","mismatch":true,"v` {

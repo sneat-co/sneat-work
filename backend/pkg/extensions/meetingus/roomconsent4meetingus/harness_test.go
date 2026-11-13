@@ -487,7 +487,7 @@ func (e *env) answerReq(uid string, choice Choice) AnswerRequest {
 		req.WordingID, req.Locale, req.Version, req.Hash, req.Kind = d.WordingID, d.Locale, d.Version, d.Hash, d.Kind
 	}
 	if o := v.Occurrence; o != nil {
-		req.OccurrenceID, req.OccurrenceStart = o.ID, o.Start
+		req.OccurrenceID, req.OccurrenceRevision, req.OccurrenceStart = o.ID, o.Revision, o.Start
 	}
 	return req
 }

@@ -54,18 +54,22 @@ func TestEffective(t *testing.T) {
 		{"zero current version", []c.Event{yesSeries(1, "h1", 1)}, occA, c.Disclosure{Hash: "h1", Kind: c.KindGroup}, c.ReasonStaleDisclosure, 1},
 		{"A to B to A without superseded never revives", []c.Event{yesSeries(1, "hA", 1)}, occA, discV(3, "hA"), c.ReasonStaleDisclosure, 1},
 		{"superseded does not revive on revert", []c.Event{yesSeries(1, "hA", 1), superseded(2, discV(2, "hB"), 2)}, occA, discV(1, "hA"), c.ReasonStaleDisclosure, 1},
-		{"superseded same disclosure keeps consent", []c.Event{yesSeries(1, "h1", 1), superseded(2, disc("h1"), 2)}, occA, disc("h1"), c.ReasonConsentedSeries, 1},
+		{"any later supersede lapses a yes (round 2: fail closed)", []c.Event{yesSeries(1, "h1", 1), superseded(2, disc("h1"), 2)}, occA, disc("h1"), c.ReasonStaleDisclosure, 1},
 		{"re-ask under new version", []c.Event{yesSeries(1, "h1", 1), superseded(2, discV(2, "h2"), 2), ev(3, c.EventAnswered, c.Scope{Kind: c.ScopeSeries}, c.AnswerYes, discV(2, "h2"), 3)}, occA, discV(2, "h2"), c.ReasonConsentedSeries, 3},
 		{"refusal survives disclosure change", []c.Event{noCall(1, callA, "h1", 1)}, occA, discV(9, "h9"), c.ReasonRefusedCall, 1},
 		{"refusal stands until answer", []c.Event{noSeries(1, "h1", 1), superseded(2, discV(2, "h2"), 2)}, occA, discV(2, "h2"), c.ReasonRefusedSeries, 1},
 		{"superseded with no consent", []c.Event{superseded(1, disc("h2"), 1)}, occA, disc("h2"), c.ReasonNoAnswer, 0},
 		{"asked only", []c.Event{askSeriesEv(1, callA, "h1", 1)}, occA, disc("h1"), c.ReasonNoAnswer, 0},
 		// reschedule
-		{"call yes lapses on reschedule", []c.Event{yesCall(1, callA, "h1", 1)}, moved, disc("h1"), c.ReasonNoAnswer, 0},
+		{"call yes lapses on reschedule", []c.Event{yesCall(1, callA, "h1", 1)}, moved, disc("h1"), c.ReasonStaleDisclosure, 1},
 		{"call refusal persists across reschedule", []c.Event{noCall(1, callA, "h1", 1)}, moved, disc("h1"), c.ReasonRefusedCall, 1},
 		{"call withdrawal persists across reschedule", []c.Event{wdCall(1, callA, 1)}, moved, disc("h1"), c.ReasonWithdrawn, 1},
 		{"series yes survives reschedule", []c.Event{yesSeries(1, "h1", 1)}, moved, disc("h1"), c.ReasonConsentedSeries, 1},
-		{"lapsed call yes does not unblock a refusal", []c.Event{noCall(1, callA, "h1", 1), yesCall(2, callA, "h1", 2)}, moved, disc("h1"), c.ReasonRefusedCall, 1},
+		{"lapsed call yes does not unblock a refusal", []c.Event{noCall(1, callA, "h1", 1), yesCall(2, callA, "h1", 2)}, moved, disc("h1"), c.ReasonStaleDisclosure, 2},
+		{"a lapsed call yes does not uncover a series yes (round 2 M2)", []c.Event{yesSeries(1, "h1", 1), yesCall(2, callA, "h1", 2)}, moved, disc("h1"),
+			c.ReasonStaleDisclosure, 2},
+		{"a later series yes decides over an older call yes", []c.Event{yesCall(1, callA, "h1", 1), yesSeries(2, "h1", 2)}, moved, disc("h1"),
+			c.ReasonConsentedSeries, 2},
 		// invalid requests
 		{"empty occurrence id", []c.Event{yesSeries(1, "h1", 1)}, c.Occurrence{Start: startA}, disc("h1"), c.ReasonInvalidRequest, 0},
 		{"zero occurrence start", []c.Event{yesSeries(1, "h1", 1)}, c.Occurrence{ID: callA}, disc("h1"), c.ReasonInvalidRequest, 0},
@@ -97,7 +101,7 @@ func TestEffective_AtLimitsOnlyYes(t *testing.T) {
 	}
 	// A yes dated after at must not clear an earlier call refusal.
 	both := []c.Event{noCall(1, callA, "h1", 1), yesCall(2, callA, "h1", 30)}
-	if d := c.Effective(both, occA, disc("h1"), at(20)); d.Reason != c.ReasonRefusedCall {
+	if d := c.Effective(both, occA, disc("h1"), at(20)); d.Consented || d.Reason != c.ReasonNoAnswer {
 		t.Errorf("%+v", d)
 	}
 	// A refusal and a supersede dated after at still count.

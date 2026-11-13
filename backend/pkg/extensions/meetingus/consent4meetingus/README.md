@@ -64,6 +64,34 @@ disclosure back can never revive a consent.
 builds and `Effective*` the occurrence start it is given; a retry whose
 instants differ only below a microsecond is a replay.
 
+## The decision rule (PR 81 round 2 M2)
+
+`Effective` decides from what a bounded summary can keep, so a summary
+(`SeriesDecisive` + `CallDecisive`, merged by `Decisive`) decides EXACTLY as
+the whole stream does, in every case:
+
+- **S**, the last series-level event (series "yes", series "no", series
+  withdrawal); **C**, the last call-level event for the occurrence;
+- the highest disclosure version issued to the stream (asks, supersedes,
+  yeses);
+- whether a supersede follows the deciding event.
+
+A call "no" or withdrawal as C always blocks the call; otherwise the later
+of S and C decides. A deciding "yes" that does not count (stale disclosure,
+moved call, recorded after `at`, superseded, version rolled back) is NOT
+consent, and **nothing older is consulted instead**: the person is asked
+again. In particular a lapsed call "yes" never uncovers an older series
+"yes" (the round-2 fail-open case), and a "yes" recorded after `at` never
+uncovers an older state. Where the earlier fold-based rule granted and this
+one does not, this one was chosen: fail closed (ruling of round 2).
+
+`TestSummaryDifferential` is the permanent property test: random streams
+(half built through `Apply`, half raw, supersedes included), several
+current disclosures (locales, text-digest changes), moved and moved-back
+calls, instants around `at`; the summary must agree with the whole stream
+on consent AND reason in every case. The default run does 30k cases; the
+`slow` build tag does 300k (`go test -tags slow -run TestSummaryDifferential`).
+
 ## Occurrences and rescheduling
 
 `OccurrenceID` is an OPAQUE, stable, immutable id (e.g. the meeting/session
@@ -71,6 +99,14 @@ id), never a date or time string. Call-level asks and answers record the
 call's scheduled start (`OccurrenceStart`). `Effective` takes the current
 `Occurrence{ID, Start}`: a call-level yes counts only while the start is
 unchanged; a call-level refusal or withdrawal persists across reschedules.
+
+**A call moved away and back does not revive** a lapsed call request or a
+call "yes" (round 2 ruling): the person is asked again. The domain sees only
+the start, so the room binds a call prompt to the schedule's
+`OccurrenceRevision` too (it changes on every move): the call prompt's hash
+covers `{id, revision, start}`, so after a move and a move back the old call
+"yes" carries a hash that is no longer current (`stale_disclosure`), and the
+old call ask has lapsed (see roomconsent4meetingus).
 
 ## Disclosure Version
 

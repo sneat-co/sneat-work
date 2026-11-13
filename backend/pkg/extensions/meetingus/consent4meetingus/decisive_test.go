@@ -9,33 +9,10 @@ import (
 	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/consent4meetingus"
 )
 
-// exactFor: every stored call "yes" for occ was given for its current start
-// (the case where the summary is exact, not only fail-closed).
-func exactFor(evs []c.Event, occ c.Occurrence) bool {
-	for _, e := range evs {
-		if e.Type == c.EventAnswered && e.Answer == c.AnswerYes && e.Scope.Kind == c.ScopeCall && e.Scope.Occurrence == occ.ID &&
-			!e.OccurrenceStart.Equal(occ.Start) {
-			return false
-		}
-	}
-	return true
-}
-
-func lastAt(evs []c.Event) time.Time {
-	t := base
-	for _, e := range evs {
-		if e.At.After(t) {
-			t = e.At
-		}
-	}
-	return t
-}
-
-// The summary never consents where the whole stream does not, and is exact
-// in the documented case (PR 81 m5).
+// The summary decides exactly as the whole stream does (PR 81 round 2 M2).
 func TestDecisiveSummaryAgainstWholeStream(t *testing.T) {
 	r := rand.New(rand.NewSource(81))
-	exact, consented := 0, 0
+	consented := 0
 	for i := 0; i < 20000; i++ {
 		w := newWorld(r)
 		evs := w.genStream("u")
@@ -44,22 +21,18 @@ func TestDecisiveSummaryAgainstWholeStream(t *testing.T) {
 		}
 		series := c.SeriesDecisive(evs)
 		for _, o := range w.occs {
-			occ := c.Occurrence{ID: o, Start: w.starts[o]}
 			sum := c.Decisive(series, c.CallDecisive(evs, o))
 			if !c.ValidStream(sum, "u") {
 				t.Fatalf("a summary of a valid stream is valid: %+v", sum)
 			}
-			for _, now := range []time.Time{lastAt(evs), at(r.Intn(30) - 5)} {
-				for _, cur := range []c.Disclosure{w.cur, discV(1, "hA"), discV(w.cur.Version, "hB")} {
-					full := c.EffectiveFor(evs, "u", occ, cur, now)
-					part := c.EffectiveFor(sum, "u", occ, cur, now)
-					if part.Consented && !full.Consented {
-						t.Fatalf("the summary consents where the stream does not:\nstream %+v\nsummary %+v\nocc %+v cur %+v at %v", evs, sum, occ, cur, now)
-					}
-					if !now.Before(lastAt(evs)) && exactFor(evs, occ) {
-						exact++
+			for _, start := range []time.Time{w.starts[o], startA, startB} {
+				occ := c.Occurrence{ID: o, Start: start}
+				for _, now := range []time.Time{at(30), at(r.Intn(30) - 5)} {
+					for _, cur := range []c.Disclosure{w.cur, discV(1, "hA"), discV(w.cur.Version, "hB")} {
+						full := c.EffectiveFor(evs, "u", occ, cur, now)
+						part := c.EffectiveFor(sum, "u", occ, cur, now)
 						if part.Consented != full.Consented || part.Reason != full.Reason {
-							t.Fatalf("not exact: %+v vs %+v\nstream %+v\nsummary %+v\nocc %+v cur %+v", part, full, evs, sum, occ, cur)
+							t.Fatalf("not exact: %+v vs %+v\nstream %+v\nsummary %+v\nocc %+v cur %+v at %v", part, full, evs, sum, occ, cur, now)
 						}
 						if full.Consented {
 							consented++
@@ -69,8 +42,8 @@ func TestDecisiveSummaryAgainstWholeStream(t *testing.T) {
 			}
 		}
 	}
-	if exact < 10000 || consented < 1000 {
-		t.Fatal("too few exact or consenting cases", exact, consented)
+	if consented < 1000 {
+		t.Fatal("too few consenting cases", consented)
 	}
 }
 
@@ -95,11 +68,9 @@ func TestDecisiveSummaryIsIncremental(t *testing.T) {
 }
 
 func TestDecisiveShapes(t *testing.T) {
-	// a call "yes" after a call "no" keeps the "no" (a rescheduled call's
-	// stale "yes" must not uncover a series "yes")
+	// the last call-level event alone
 	evs := forUser("u", askSeriesEv(1, callA, "h", 0), yesSeries(2, "h", 1), noCall(3, callA, "h", 2), yesCall(4, callA, "h", 3), wdCall(5, callB, 4))
-	call := c.CallDecisive(evs, callA)
-	if len(call) != 2 || call[0].Seq != 3 || call[1].Seq != 4 {
+	if call := c.CallDecisive(evs, callA); len(call) != 1 || call[0].Seq != 4 {
 		t.Fatalf("%+v", call)
 	}
 	if got := c.CallDecisive(evs, callB); len(got) != 1 || got[0].Seq != 5 {
@@ -109,21 +80,18 @@ func TestDecisiveShapes(t *testing.T) {
 	if len(series) != 2 || series[0].Seq != 2 || series[1].Seq != 4 {
 		t.Fatalf("the series yes and the highest version (the latest of equals: the call yes): %+v", series)
 	}
-	sum := c.Decisive(series, call)
-	if len(sum) != 3 || sum[2].Seq != 3 || !c.ValidStream(sum, "u") {
+	if sum := c.Decisive(series, c.CallDecisive(evs, callA)); len(sum) != 2 || !c.ValidStream(sum, "u") {
 		t.Fatalf("%+v", sum)
 	}
-	// a series yes after a series no keeps the no
-	evs = forUser("u", noSeries(1, "h", 0), yesSeries(2, "h", 1), yesSeries(3, "h", 2))
-	if got := c.SeriesDecisive(evs); len(got) != 2 || got[0].Seq != 1 || got[1].Seq != 3 {
-		t.Fatalf("%+v", got)
-	}
-	// a supersede after the last series event is kept, one before it is not
-	evs = forUser("u", superseded(1, discV(2, "h2"), 0), yesSeries(2, "h2", 1), superseded(3, discV(3, "h3"), 2))
-	if got := c.SeriesDecisive(evs); len(got) != 2 || got[0].Seq != 2 || got[1].Seq != 3 {
+	// the last supersede is kept, earlier ones are not
+	evs = forUser("u", superseded(1, discV(2, "h2"), 0), yesSeries(2, "h2", 1), superseded(3, discV(2, "h2"), 2), superseded(4, discV(1, "h1"), 3))
+	if got := c.SeriesDecisive(evs); len(got) != 3 || got[0].Seq != 2 || got[1].Seq != 3 || got[2].Seq != 4 {
 		t.Fatalf("%+v", got)
 	}
 	if c.ValidStream(forUser("u", yesSeries(2, "h", 0)), "u") || len(c.SeriesDecisive(nil)) != 0 || len(c.CallDecisive(nil, callA)) != 0 {
 		t.Fatal("a gapped stream is invalid; nothing summarises to nothing")
+	}
+	if !c.SeriesLevel(evs[1]) || c.CallLevel(evs[1], callA) || c.Reduction(evs[1]) || !c.ValidEvent(evs[1], "u") || c.ValidEvent(evs[1], "x") {
+		t.Fatal("exported predicates")
 	}
 }
