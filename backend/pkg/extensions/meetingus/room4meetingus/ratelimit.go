@@ -15,6 +15,10 @@ const (
 	OpEnter  Op = "enter"
 	OpStatus Op = "status"
 	OpState  Op = "state"
+	// OpAgenda / OpAgendaAdjust: the agenda read and write (F16b,
+	// roomagenda4meetingus), per user only.
+	OpAgenda       Op = "agenda"
+	OpAgendaAdjust Op = "agenda_adjust"
 )
 
 // RateLimiter is the room's request-rate port, in two scopes.
@@ -47,11 +51,16 @@ type RateLimit struct {
 
 // DefaultRateLimits: per user enter 10/min, status 60/min, state 30/min; per
 // room, for allowed requesters only, enter 120/min and state 300/min (room
-// values are this task's choice, for confirmation).
+// values are this task's choice, for confirmation). F16b adds, per user,
+// agenda 60/min (a client polls every 5 s: 12/min, with room for refetches)
+// and agenda_adjust 30/min. A host-injected RateLimiter that has no limit for
+// these ops refuses them (fail closed).
 var DefaultRateLimits = map[Op]RateLimit{
-	OpEnter:  {PerUser: 10, PerRoom: 120, Window: time.Minute},
-	OpStatus: {PerUser: 60, Window: time.Minute},
-	OpState:  {PerUser: 30, PerRoom: 300, Window: time.Minute},
+	OpEnter:        {PerUser: 10, PerRoom: 120, Window: time.Minute},
+	OpStatus:       {PerUser: 60, Window: time.Minute},
+	OpState:        {PerUser: 30, PerRoom: 300, Window: time.Minute},
+	OpAgenda:       {PerUser: 60, Window: time.Minute},
+	OpAgendaAdjust: {PerUser: 30, Window: time.Minute},
 }
 
 const maxIdleBuckets = 4096 // above this many buckets, full (idle) ones are evicted

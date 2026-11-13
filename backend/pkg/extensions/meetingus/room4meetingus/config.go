@@ -71,6 +71,9 @@ type ProductBinding struct {
 	Authority c.EntryAuthority
 	Schedule  c.ScheduleSource
 	Meetings  facade4meetingus.RecordFactory
+	// Agenda is the product's agenda plan (F16b). Optional: without it the
+	// room serves no agenda for the product (roomagenda4meetingus).
+	Agenda c.AgendaPlanSource
 }
 
 // IntentFailure describes an entry whose intent could not be written.

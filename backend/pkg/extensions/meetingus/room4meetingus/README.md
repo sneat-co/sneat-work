@@ -383,6 +383,23 @@ nothing the room measures bounds how long a crashed device stays listed:
 capture list.** The member's app should retry automatically with the
 `retryAfter` countdown.
 
+## Agenda seams (F16b)
+
+The agenda endpoints are in `roomagenda4meetingus`. That package lives
+outside this one, because `feed4meetingus` imports this package and the
+agenda needs both. This package adds the following, all additive:
+
+- `ProductBinding.Agenda`: the product's optional `AgendaPlanSource`.
+- `OpAgenda` and `OpAgendaAdjust` in `DefaultRateLimits`: per user 60/min and
+  30/min. An injected limiter without them refuses them (fail closed).
+- `Service.AuthorizeMember`: membership through the entry authority, without
+  the entry window. Any product refusal returns `ok == false`, which the
+  caller answers as a uniform `not_found`. An authority failure or a
+  malformed decision is `ErrServiceUnavailable`.
+- `Service.LimitUser`, `Service.Now`, `Service.Product`.
+- `ReadOnly(tx)`: the ports' read-only view.
+- `Location.Valid`, `ValidID`, `ValidRequestID`.
+
 ## Later work (not in this package yet)
 
 Recording holds (`held`), revocation and ejection, lifecycle close, extension
