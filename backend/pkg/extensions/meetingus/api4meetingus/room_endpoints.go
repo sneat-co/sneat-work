@@ -14,6 +14,7 @@ import (
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/extension"
+	consent "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/consent4meetingus"
 	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
 	p "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/provider4meetingus"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/room4meetingus"
@@ -183,6 +184,9 @@ func retryAfter(w http.ResponseWriter, d time.Duration) int64 {
 func writeError(w http.ResponseWriter, err error) {
 	var rl *room4meetingus.RateLimitedError
 	switch {
+	case errors.Is(err, consent.ErrBlockingNotPersisted):
+		// a refusal or withdrawal was NOT stored: the client must retry it
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "not_persisted"})
 	case errors.Is(err, room4meetingus.ErrInvalidRequest):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 	case errors.As(err, &rl):

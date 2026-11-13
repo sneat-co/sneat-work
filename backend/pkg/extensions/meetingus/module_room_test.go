@@ -138,3 +138,35 @@ func TestModuleWithRoomAndAgenda(t *testing.T) {
 		t.Fatal(paths(m), err)
 	}
 }
+
+// The consent endpoints are mounted only when some product has a
+// disclosure source; they need no provider feed.
+func TestModuleWithRoomAndConsent(t *testing.T) {
+	consent := room4meetingus.WithProduct(room4meetingus.ProductBinding{Product: "commitius", Authority: roomtest.NewAuthority(c.EntryDecision{}),
+		Schedule: roomtest.NewSchedule(c.Schedule{}), Meetings: factory{}, Disclosure: roomtest.NewDisclosure(c.ConsentDisclosure{})})
+	opts := roomOpts()
+	opts[len(opts)-1] = consent
+	m, err := ModuleWithRoom(opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extension.AssertExtension(t, m, extension.Expected{ExtID: const4meetingus.ExtensionID, HandlersCount: 7, DelayersCount: 0})
+	n := 0
+	for _, s := range paths(m) {
+		switch s {
+		case "POST " + api4meetingus.RoomConsentPath, "POST " + api4meetingus.RoomConsentRequestPath, "POST " + api4meetingus.RoomConsentAnswerPath:
+			n++
+		}
+	}
+	if n != 3 {
+		t.Fatal(paths(m))
+	}
+	// with a feed and an agenda too: every endpoint
+	opts = roomOpts(room4meetingus.WithProviderFeed(room4meetingus.ProviderFeed{Verifier: stubVerifier{}, Parser: stubParser{}}))
+	opts[len(opts)-2] = room4meetingus.WithProduct(room4meetingus.ProductBinding{Product: "commitius", Authority: roomtest.NewAuthority(c.EntryDecision{}),
+		Schedule: roomtest.NewSchedule(c.Schedule{}), Meetings: factory{}, Disclosure: roomtest.NewDisclosure(c.ConsentDisclosure{}),
+		Agenda: roomtest.NewAgendaPlan(c.AgendaPlan{})})
+	if m, err = ModuleWithRoom(opts...); err != nil || len(paths(m)) != 10 {
+		t.Fatal(paths(m), err)
+	}
+}
