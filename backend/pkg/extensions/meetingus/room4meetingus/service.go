@@ -173,7 +173,10 @@ type verdict struct {
 //
 // horizon is the minimum validity a fresh allowing decision must have:
 // c.MinDecisionHorizon at tx1 and in State, a positive instant at tx2/tx3
-// (where the token cap and MinTokenRemaining apply instead).
+// (where the token cap and MinTokenRemaining apply instead). It is checked
+// after the schedule, because the short horizon (shortHorizon) needs the
+// scheduled end; every other part of the decision is checked first.
+// Entry (tx1) also applies tooLate.
 func (s *Service) authorize(ctx context.Context, tx dal.ReadTransaction, b ProductBinding, userID string, loc Location, now time.Time, horizon time.Duration) (verdict, error) {
 	ro := readOnly{tx: tx}
 	q := c.EntryQuery{UserID: userID, Product: loc.Product, SpaceID: loc.SpaceID, MeetingID: loc.MeetingID, Role: c.RoleParticipant, At: now}
@@ -182,7 +185,7 @@ func (s *Service) authorize(ctx context.Context, tx dal.ReadTransaction, b Produ
 		return verdict{}, fmt.Errorf("%w: %w", errAuthority, err)
 	}
 	subject := c.Subject{Product: loc.Product, SpaceID: loc.SpaceID, MeetingID: loc.MeetingID}
-	if r := checkDecision(dec, loc, now, horizon); r != "" {
+	if r := checkDecision(dec, loc, now, 0); r != "" {
 		v := verdict{dec: dec, reason: r, byAuthority: !dec.Allowed && r.Class() == c.ClassPolicy}
 		if r == c.ReasonOpensLater { // a member before the window: the opening instant is shown
 			if sched, err := b.Schedule.Schedule(ctx, ro, subject); err == nil && validSchedule(sched, loc) {
@@ -214,7 +217,46 @@ func (s *Service) authorize(ctx context.Context, tx dal.ReadTransaction, b Produ
 		// the informal extension: reconnects only (joinEpoch, F11)
 		v.extension = true
 	}
+	if v.reason == "" {
+		v.reason = shortHorizon(dec, sched, now, horizon, v.extension)
+	}
 	return v, nil
+}
+
+// shortHorizon applies the decision horizon to an admissible verdict, with
+// the short-horizon contract of the last minute (2026-11-13): the decision
+// must be valid for horizon, or through the edge when that comes first. The
+// edge is the scheduled end (new entries stop there), during the informal
+// extension the close. A product may therefore bound the original roster's
+// permission at the scheduled end and still admit it in the final minute.
+func shortHorizon(d c.EntryDecision, sched c.Schedule, now time.Time, horizon time.Duration, extension bool) c.Reason {
+	if d.ValidUntil.Sub(now) < min(horizon, edgeOf(sched, extension).Sub(now)) {
+		return c.ReasonAuthorityUnavailable // shorter than the horizon and ends before the edge: malformed
+	}
+	return ""
+}
+
+// edgeOf is where new entries stop: the scheduled end, during the informal
+// extension (reconnects only) the close.
+func edgeOf(sched c.Schedule, extension bool) time.Time {
+	if extension {
+		return closesAt(sched)
+	}
+	return sched.EndsAt
+}
+
+// tooLate is entry's final-seconds rule (tx1): when a decision valid through
+// the edge leaves the token less than MinTokenRemaining, no token could give
+// the client the time it needs to join, so the entry is refused ended
+// (policy, as the close's final seconds always were at tx2), never a service
+// failure, and nothing is allocated. State does not apply it: as before, it
+// keeps showing the room open to the people in it.
+func tooLate(v verdict, now time.Time) c.Reason {
+	if !v.dec.ValidUntil.Before(edgeOf(v.sched, v.extension)) &&
+		wholeSecond(earlier(v.dec.ValidUntil, closesAt(v.sched))).Sub(now) < MinTokenRemaining {
+		return c.ReasonEnded
+	}
+	return ""
 }
 
 // liveSchedule is the schedule entry and State judge by: the product's,

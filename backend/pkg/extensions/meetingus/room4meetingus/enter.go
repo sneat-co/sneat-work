@@ -167,6 +167,7 @@ func (s *Service) Enter(ctx context.Context, req EnterRequest) (EnterResult, err
 		return refused(c.ReasonRoleRefused, time.Time{}), nil
 	}
 	e := &entry{s: s, b: b, req: req, loc: req.Location, id: AttemptID(req.UserID, req.RequestID)}
+	pressed := s.now() // the press: what a failed intent's recovery is judged at
 	wctx, cancel := s.detach(ctx)
 	defer cancel()
 	st, err := e.writeIntent(wctx)
@@ -174,7 +175,7 @@ func (s *Service) Enter(ctx context.Context, req EnterRequest) (EnterResult, err
 	case errors.Is(err, errRequestReused):
 		return EnterResult{}, ErrInvalidRequest
 	case err != nil:
-		s.intentFailed(wctx, e.loc, e.id)
+		s.intentFailed(wctx, e.loc, e.id, req.UserID, req.Role, pressed)
 		return EnterResult{}, ErrServiceUnavailable
 	case st.done:
 		return st.res, nil
@@ -185,12 +186,12 @@ func (s *Service) Enter(ctx context.Context, req EnterRequest) (EnterResult, err
 // errRequestReused: the user sent a request id already used for another room.
 var errRequestReused = errors.New("room4meetingus: request id reused for another room")
 
-func (s *Service) intentFailed(ctx context.Context, loc Location, attemptID string) {
+func (s *Service) intentFailed(ctx context.Context, loc Location, attemptID, userID string, role c.Role, pressed time.Time) {
 	logus.Errorf(ctx, "meetingus room: entry intent not persisted: product=%s space=%s session=%s attempt=%s",
 		loc.Product, loc.SpaceID, loc.MeetingID, attemptID)
 	// the authority was not asked yet: the requester is unverified
-	f := IntentFailure{Product: loc.Product, SpaceID: loc.SpaceID, MeetingID: loc.MeetingID, AttemptID: attemptID, At: s.now(),
-		RequesterVerified: false}
+	f := IntentFailure{Product: loc.Product, SpaceID: loc.SpaceID, MeetingID: loc.MeetingID, AttemptID: attemptID, At: pressed,
+		RequesterVerified: false, UserID: userID, Role: role}
 	if err := s.cf.recovery.RecoverIntent(ctx, f); err != nil {
 		logus.Errorf(ctx, "meetingus room: intent recovery not enqueued (accepted residual risk): session=%s attempt=%s",
 			loc.MeetingID, attemptID)
@@ -407,6 +408,8 @@ func (e *entry) tx1(ctx context.Context) (st step, err error) {
 			return err
 		}
 		var wait time.Duration
+		var excluded bool
+		v.reason, excluded = pressVerdict(v, now)
 		if v.reason == "" {
 			// the room's provider budget, spent by allowed requesters only and
 			// charged once per request (not once per transaction attempt)
@@ -422,7 +425,7 @@ func (e *entry) tx1(ctx context.Context) (st step, err error) {
 				at := v.sched.OpensAt
 				st.res.OpensAt, att.OpensAt = at, &at
 			}
-			att.ReviewExcluded = v.byAuthority || v.reason.Class() == c.ClassRetry
+			att.ReviewExcluded = excluded || v.reason.Class() == c.ClassRetry
 			return putAttempt(ctx, tx, att, attRec, attemptStateFor(v.reason), v.reason, now)
 		}
 		room := &RoomRecord{}
@@ -441,9 +444,9 @@ func (e *entry) tx1(ctx context.Context) (st step, err error) {
 			return putAttempt(ctx, tx, att, attRec, attemptStateFor(r), r, now)
 		}
 		if !roomRec.Exists() {
-			if v.extension { // nobody ever entered: there is nobody to reconnect to
-				st.done, st.res = true, refused(c.ReasonEnded, time.Time{})
-				return putAttempt(ctx, tx, att, attRec, attemptStateFor(c.ReasonEnded), c.ReasonEnded, now)
+			if r := newRoomVerdict(v); r != "" { // nobody ever entered: there is nobody to reconnect to
+				st.done, st.res = true, refused(r, time.Time{})
+				return putAttempt(ctx, tx, att, attRec, attemptStateFor(r), r, now)
 			}
 			return e.createEpoch(ctx, tx, &st, v, meetingRec, att, attRec, now, nil)
 		}
@@ -551,40 +554,31 @@ func (e *entry) joinEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st *
 	}
 	w := &gateWrite{gate: gate, rec: gateRec}
 	w.tidy(now)
-	var r c.Reason
 	var wait time.Duration
-	pe, known := gate.participant(e.req.UserID)
+	pe, _ := gate.participant(e.req.UserID)
 	var lazy []record.Record // a lifecycle transition this entry found due (F11)
-	if roll := gate.rollsOver(v.sched, now); roll != "" {
+	r, roll, due := e.s.joinVerdict(gate, epoch, v, e.req.UserID, now)
+	if roll != "" {
 		// the occurrence moved or the provider room failed: the old epoch
 		// closes and, outside the extension, this entry opens the next epoch
 		// under a new room name
 		if gate.beginClose(roll, now) {
 			lazy = append(w.records(e.loc, now), sweepRecord(e.loc, epoch, now))
 		}
-		switch {
-		case v.extension:
-			r = c.ReasonEnded // nobody entered the new epoch: nobody reconnects to it
-		case epoch >= MaxEpochs:
-			r = c.ReasonProviderUnavailable // fail closed: a room never rolls over without bound
-			// review minor 5: the meeting cannot open again; an operator must look
-			logus.Errorf(ctx, "meetingus room: MaxEpochs (%d) reached, the meeting refuses entry: session=%s epoch=%d", MaxEpochs, e.loc.MeetingID, epoch)
-		default:
+		if r == "" {
 			return e.createEpoch(ctx, tx, st, v, meetingRec, att, attRec, now, &rollover{room: room, closes: lazy})
 		}
+		if r == c.ReasonProviderUnavailable {
+			// review minor 5: the meeting cannot open again; an operator must look
+			logus.Errorf(ctx, "meetingus room: MaxEpochs (%d) reached, the meeting refuses entry: session=%s epoch=%d", MaxEpochs, e.loc.MeetingID, epoch)
+		}
+	}
+	if due {
+		gate.beginClose(CloseEnded, now)
+		lazy = append(w.records(e.loc, now), sweepRecord(e.loc, epoch, now))
 	}
 	switch {
 	case r != "":
-	case gate.State != GateOpen:
-		r = gate.closedRefusal()
-	case gate.Account != e.s.cf.account || gate.Mode != string(e.s.cf.mode):
-		r = c.ReasonProviderUnavailable // another account's room: no provider call, no token (review 2 minor 4)
-	case !now.Before(gate.ClosesAt):
-		// the epoch's own deadline (read when it was created) has passed
-		gate.beginClose(CloseEnded, now)
-		lazy, r = append(w.records(e.loc, now), sweepRecord(e.loc, epoch, now)), c.ReasonEnded
-	case !now.Before(gate.EndsAt) && !known:
-		r = c.ReasonEnded // the extension admits reconnects only: this person never entered the epoch
 	case gate.openOf(e.req.UserID) >= v.dec.MaxDevices+openAdmissionsSlack:
 		r = c.ReasonTooManyDevices // one person cannot fill the gate with open admissions
 	case gate.freeSlot(e.req.UserID, pe.Alias, v.dec.MaxDevices) == 0:
@@ -715,10 +709,16 @@ func recheck(v verdict, adm *AdmissionRecord, gate *GateRecord, now time.Time, r
 }
 
 // tokenCap is the latest instant a token may expire at: the earliest decision
-// validity and the room's close. The reason names what binds.
-func tokenCap(adm *AdmissionRecord, v verdict, gate *GateRecord) (time.Time, c.Reason) {
-	at, i := earliest(adm.DecisionValidUntil, v.dec.ValidUntil, gate.ClosesAt)
-	if i == 2 {
+// validity and the room's close. The reason names what binds: ended when the
+// cap reaches the edge (the scheduled end, during the extension the close;
+// see shortHorizon), else decision_expired.
+func tokenCap(adm *AdmissionRecord, v verdict, gate *GateRecord, now time.Time) (time.Time, c.Reason) {
+	at, _ := earliest(adm.DecisionValidUntil, v.dec.ValidUntil, gate.ClosesAt)
+	edge := gate.EndsAt
+	if !now.Before(edge) {
+		edge = gate.ClosesAt
+	}
+	if !at.Before(edge) {
 		return at, c.ReasonEnded
 	}
 	return at, c.ReasonDecisionExpired
@@ -838,7 +838,7 @@ func (e *entry) tx2(ctx context.Context, epoch int) (st step, err error) {
 		nb := wholeSecond(now)
 		planned := nb.Add(e.s.cf.lifetime)
 		if r == "" {
-			if limit, why := tokenCap(adm, v, gate); limit.Before(planned) {
+			if limit, why := tokenCap(adm, v, gate, now); limit.Before(planned) {
 				planned = wholeSecond(limit) // never after the cap (truncated down)
 				if planned.Sub(now) < MinTokenRemaining {
 					r = why
@@ -931,13 +931,16 @@ func (e *entry) tx3(ctx context.Context, epoch int, issued time.Time) (st step, 
 			at := issued
 			gate.Credentials[i].ActualExpiry = &at
 		}
-		if limit, why := tokenCap(adm, v, gate); r == "" && issued.After(limit) {
+		limit, why := tokenCap(adm, v, gate, now)
+		if r == "" && issued.After(limit) {
 			r = why // the provider issued past the decision validity or the room close
 		}
 		switch {
 		case r != "":
 		case issued.IsZero():
 			r = c.ReasonProviderUnavailable // the issued expiry is unknown: never revealed
+		case issued.Sub(now) < MinTokenRemaining && why == c.ReasonEnded && !issued.Before(wholeSecond(limit)):
+			r = c.ReasonEnded // as long as the edge allowed: the final seconds (short horizon), not the provider's fault
 		case issued.Sub(now) < MinTokenRemaining:
 			r = c.ReasonTokenTooShort
 		case gate.activeCredentials(e.req.UserID) > min(adm.MaxDevices, v.dec.MaxDevices):
