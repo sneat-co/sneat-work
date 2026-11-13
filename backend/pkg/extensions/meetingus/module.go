@@ -52,9 +52,10 @@ type RoomModule struct {
 	// Config is the extension, exactly as ModuleWithRoom returns it.
 	Config extension.Config
 	// Room is the room service behind Config. The host calls Room.Tick(ctx)
-	// now) on its own schedule (again at the returned NextDueAt, at once
-	// while More, at least every minute) and gives Room to the product as
-	// its contract4meetingus.RoomLifecycle (schedule changes, revocations).
+	// on its own schedule (again at the returned NextDueAt, at once while
+	// More, at least every minute), alerts on Room.ParkedSweeps(ctx) > 0, and
+	// gives Room to the product as its contract4meetingus.RoomLifecycle
+	// (schedule changes, misconduct revocations).
 	Room *room4meetingus.Service
 }
 
