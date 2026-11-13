@@ -4467,6 +4467,415 @@
      }
     }
    ]
+  },
+  {
+   "name": "observer-never-votes-or-holds-master",
+   "covers": "MA-2: M (an observer, e.g. a mentor) is connected but not listed: no master seat, no vote, and does not block the unanimous early end of A-D (pass 117, effective 147)",
+   "input": {
+    "startSec": 0,
+    "endSec": 1200,
+    "extensionSec": 0,
+    "planRef": "P1",
+    "connections": {
+     "A": [
+      {
+       "startSec": -60,
+       "endSec": null
+      }
+     ],
+     "B": [
+      {
+       "startSec": -60,
+       "endSec": null
+      }
+     ],
+     "C": [
+      {
+       "startSec": -60,
+       "endSec": null
+      }
+     ],
+     "D": [
+      {
+       "startSec": -60,
+       "endSec": null
+      }
+     ],
+     "M": [
+      {
+       "startSec": -60,
+       "endSec": null
+      }
+     ]
+    },
+    "adjustments": [
+     {
+      "kind": "master_set",
+      "atSec": 10,
+      "by": "M"
+     },
+     {
+      "kind": "end_early_request",
+      "atSec": 100,
+      "by": "M"
+     },
+     {
+      "kind": "end_early_request",
+      "atSec": 110,
+      "by": "A"
+     },
+     {
+      "kind": "end_early_approve",
+      "atSec": 115,
+      "by": "B"
+     },
+     {
+      "kind": "end_early_approve",
+      "atSec": 116,
+      "by": "C"
+     },
+     {
+      "kind": "end_early_approve",
+      "atSec": 117,
+      "by": "D"
+     },
+     {
+      "kind": "end_early_approve",
+      "atSec": 118,
+      "by": "M"
+     }
+    ],
+    "expected": [],
+    "voters": [
+     "A",
+     "B",
+     "C",
+     "D"
+    ],
+    "masterEligible": [
+     "A",
+     "B",
+     "C",
+     "D"
+    ]
+   },
+   "checkpoints": [
+    {
+     "nowSec": 150,
+     "expect": {
+      "phase": "informal",
+      "master": "",
+      "observers": [
+       "M"
+      ],
+      "structuredEndSec": 147,
+      "structuredEndedBy": "early_end",
+      "earlyEnds": [
+       {
+        "outcome": "approved",
+        "requestedBy": "A",
+        "approvedAtSec": 117,
+        "effectiveAtSec": 147,
+        "voters": [
+         "A",
+         "B",
+         "C",
+         "D"
+        ],
+        "approvals": [
+         "A",
+         "B",
+         "C",
+         "D"
+        ]
+       }
+      ],
+      "rejected": [
+       {
+        "index": 0,
+        "err": "not_eligible"
+       },
+       {
+        "index": 1,
+        "err": "not_voter"
+       },
+       {
+        "index": 6,
+        "err": "not_voter"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "listed-observer-may-take-the-master-seat",
+   "covers": "the plan lists M as master-eligible; the pause (70) can last until 70 + MaxPause (5 min) = 370",
+   "input": {
+    "startSec": 0,
+    "endSec": 1200,
+    "extensionSec": 0,
+    "planRef": "P1",
+    "connections": {
+     "A": [
+      {
+       "startSec": -60,
+       "endSec": null
+      }
+     ],
+     "B": [
+      {
+       "startSec": -60,
+       "endSec": null
+      }
+     ],
+     "C": [
+      {
+       "startSec": -60,
+       "endSec": null
+      }
+     ],
+     "D": [
+      {
+       "startSec": -60,
+       "endSec": null
+      }
+     ],
+     "M": [
+      {
+       "startSec": -60,
+       "endSec": null
+      }
+     ]
+    },
+    "adjustments": [
+     {
+      "kind": "master_set",
+      "atSec": 10,
+      "by": "M"
+     },
+     {
+      "kind": "pause",
+      "atSec": 70,
+      "by": "M"
+     }
+    ],
+    "expected": [],
+    "masterEligible": [
+     "A",
+     "M"
+    ]
+   },
+   "checkpoints": [
+    {
+     "nowSec": 80,
+     "expect": {
+      "master": "M",
+      "paused": true,
+      "pausedAtSec": 70,
+      "pauseEndsAtSec": 370,
+      "currentSlot": "tA#1",
+      "rejected": []
+     }
+    },
+    {
+     "nowSec": 400,
+     "expect": {
+      "paused": false,
+      "pauseEndsAtSec": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "pause-ends-at-the-closing-anchor",
+   "covers": "the closing (anchored at 1080) lifts a pause, so it ends at 1080 rather than 1000 + 300",
+   "input": {
+    "startSec": 0,
+    "endSec": 1200,
+    "extensionSec": 0,
+    "planRef": "P1",
+    "allConnected": [
+     "A",
+     "B",
+     "C",
+     "D"
+    ],
+    "allConnectedFromSec": -60,
+    "adjustments": [
+     {
+      "kind": "master_set",
+      "atSec": 10,
+      "by": "B"
+     },
+     {
+      "kind": "pause",
+      "atSec": 1000,
+      "by": "B"
+     }
+    ]
+   },
+   "checkpoints": [
+    {
+     "nowSec": 1010,
+     "expect": {
+      "paused": true,
+      "pausedAtSec": 1000,
+      "pauseEndsAtSec": 1080
+     }
+    },
+    {
+     "nowSec": 1081,
+     "expect": {
+      "paused": false,
+      "currentSlot": "close#1"
+     }
+    }
+   ]
+  },
+  {
+   "name": "speaker-done-ends-own-turn",
+   "covers": "only the current speaker can say done; the turn is done (not re-queued) and the next one starts at once",
+   "input": {
+    "startSec": 0,
+    "endSec": 1200,
+    "extensionSec": 0,
+    "planRef": "P1",
+    "allConnected": [
+     "A",
+     "B",
+     "C",
+     "D"
+    ],
+    "allConnectedFromSec": -60,
+    "adjustments": [
+     {
+      "kind": "done",
+      "atSec": 30,
+      "by": "A"
+     },
+     {
+      "kind": "done",
+      "atSec": 100,
+      "by": "B"
+     },
+     {
+      "kind": "done",
+      "atSec": 100,
+      "by": "A"
+     }
+    ]
+   },
+   "checkpoints": [
+    {
+     "nowSec": 110,
+     "expect": {
+      "currentSlot": "tB#1",
+      "speaker": "B",
+      "slotsPartial": [
+       {
+        "id": "tA",
+        "status": "done",
+        "startSec": 60,
+        "endSec": 100,
+        "truncated": true
+       },
+       {
+        "id": "tB",
+        "status": "current",
+        "startSec": 100,
+        "endSec": 355
+       }
+      ],
+      "rejected": [
+       {
+        "index": 0,
+        "err": "not_a_turn"
+       },
+       {
+        "index": 1,
+        "err": "not_speaker"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "decline-ends-the-request",
+   "covers": "a decline ends the request at once (it can no longer be unanimous); a new request may follow",
+   "input": {
+    "startSec": 0,
+    "endSec": 1200,
+    "extensionSec": 0,
+    "planRef": "P1",
+    "allConnected": [
+     "A",
+     "B",
+     "C",
+     "D"
+    ],
+    "allConnectedFromSec": -60,
+    "adjustments": [
+     {
+      "kind": "end_early_request",
+      "atSec": 100,
+      "by": "A"
+     },
+     {
+      "kind": "end_early_approve",
+      "atSec": 105,
+      "by": "B"
+     },
+     {
+      "kind": "end_early_decline",
+      "atSec": 110,
+      "by": "C"
+     },
+     {
+      "kind": "end_early_approve",
+      "atSec": 112,
+      "by": "D"
+     },
+     {
+      "kind": "end_early_request",
+      "atSec": 120,
+      "by": "B"
+     }
+    ]
+   },
+   "checkpoints": [
+    {
+     "nowSec": 125,
+     "expect": {
+      "phase": "structured",
+      "earlyEnds": [
+       {
+        "outcome": "declined",
+        "declinedBy": "C",
+        "declinedAtSec": 110,
+        "approvals": [
+         "A",
+         "B"
+        ]
+       },
+       {
+        "outcome": "pending",
+        "requestedBy": "B",
+        "approvals": [
+         "B"
+        ]
+       }
+      ],
+      "rejected": [
+       {
+        "index": 3,
+        "err": "no_end_early_request"
+       }
+      ]
+     }
+    }
+   ]
   }
  ]
 }

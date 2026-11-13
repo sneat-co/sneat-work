@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
@@ -206,17 +207,62 @@ func (d *ConnectionsRecord) prune(g *GateRecord, userID string) bool {
 // keepHistory runs change and stores as anomalies the contradiction codes
 // that change made underivable (a dropped supersession, a newer confirmed
 // absence), so the facts never forget one. It reports whether it stored any.
+//
+// It also keeps every contradiction that was live (unresolved) before the
+// change and that the change made underivable, as a Contradicted entry, so it
+// stays live until Cleared passes its instant (carry-over m2: a live
+// contradiction clears ONLY through the explicit Cleared path, never because
+// a newer confirmed absence or a dropped supersession hides its source).
 func (d *ConnectionsRecord) keepHistory(change func()) bool {
-	before, _ := d.contradictions()
+	before := d.derive()
 	change()
-	after, _ := d.contradictions()
+	after := d.derive()
 	stored := false
-	for _, code := range before {
-		if !slices.Contains(after, code) {
-			stored = d.addAnomaly(code) || stored
+	for _, b := range before {
+		if !slices.ContainsFunc(after, func(a SlotCode) bool { return a.Code == b.Code }) {
+			stored = d.addAnomaly(b.Code) || stored
+		}
+		covered := slices.ContainsFunc(after, func(a SlotCode) bool { return a.Code == b.Code && a.Slot == b.Slot && !a.At.Before(b.At) })
+		if !covered && !d.clearedAfter(b.At) {
+			stored = d.keepContradicted(b) || stored
 		}
 	}
 	return stored
+}
+
+// keepContradicted stores c (the latest instant per code and slot, sorted);
+// it reports whether the document changed.
+func (d *ConnectionsRecord) keepContradicted(c SlotCode) bool {
+	for i, x := range d.Contradicted {
+		if x.Code == c.Code && x.Slot == c.Slot {
+			if !c.At.After(x.At) {
+				return false
+			}
+			d.Contradicted[i].At = c.At
+			return true
+		}
+	}
+	d.Contradicted = append(d.Contradicted, c)
+	slices.SortFunc(d.Contradicted, func(a, b SlotCode) int {
+		if a.Slot != b.Slot {
+			return a.Slot - b.Slot
+		}
+		return strings.Compare(a.Code, b.Code)
+	})
+	return true
+}
+
+// contradictedAt is the latest instant of any contradiction of slot (derived
+// or kept), zero when none: an omission readback at or before it is never
+// paired with a later one (carry-over m2).
+func (d ConnectionsRecord) contradictedAt(slot int) time.Time {
+	var at time.Time
+	for _, c := range append(d.derive(), d.Contradicted...) {
+		if c.Slot == slot && c.At.After(at) {
+			at = c.At
+		}
+	}
+	return at
 }
 
 // clearedAfter: two clean readbacks at least ConfirmInterval apart came
@@ -240,29 +286,43 @@ func (d ConnectionsRecord) clearedAfter(t time.Time) bool {
 // the lost-leave case, not a contradiction. Each contradiction is resolved
 // once two clean readbacks at least ConfirmInterval apart follow it (its
 // leave, its join's receipt, or the readback that showed it): Cleared.
+//
+// Kept contradictions (Contradicted, carry-over m2) count as well: ever, and
+// live until Cleared passes their instant.
 func (d ConnectionsRecord) contradictions() (ever, live []string) {
-	flag := func(code string, at time.Time) {
-		if !slices.Contains(ever, code) {
-			ever = append(ever, code)
+	for _, c := range append(d.derive(), d.Contradicted...) {
+		if !slices.Contains(ever, c.Code) {
+			ever = append(ever, c.Code)
 		}
-		if !d.clearedAfter(at) && !slices.Contains(live, code) {
-			live = append(live, code)
+		if !d.clearedAfter(c.At) && !slices.Contains(live, c.Code) {
+			live = append(live, c.Code)
 		}
 	}
+	slices.Sort(ever)
+	slices.Sort(live)
+	return ever, live
+}
+
+// derive lists the contradictions derivable from the document's sources
+// (supersessions, confirmed absences, sessions and readbacks), each with its
+// slot (0 for a widened supersession) and instant.
+func (d ConnectionsRecord) derive() []SlotCode {
+	var out []SlotCode
+	flag := func(code string, slot int, at time.Time) { out = append(out, SlotCode{Slot: slot, Code: code, At: at}) }
 	for _, sp := range d.Supersessions {
 		for _, s := range d.Sessions {
 			if !sp.applies(s.Slot) || s.JoinAt == nil || s.JoinAt.After(sp.Through) {
 				continue
 			}
 			if s.LeaveAt != nil && s.LeaveAt.After(sp.At.Add(p.TokenSkew)) {
-				flag(AnomalySupersededLive, *s.LeaveAt)
+				flag(AnomalySupersededLive, s.Slot, *s.LeaveAt)
 			} else if s.LeaveAt == nil && s.JoinReceivedAt != nil && s.JoinReceivedAt.After(sp.At) {
-				flag(AnomalySupersededLive, *s.JoinReceivedAt)
+				flag(AnomalySupersededLive, s.Slot, *s.JoinReceivedAt)
 			}
 		}
 	}
 	for _, r := range d.Reappeared {
-		flag(AnomalySupersededLive, r.At)
+		flag(AnomalySupersededLive, r.Slot, r.At)
 	}
 	for _, ab := range d.Absent {
 		c, _ := slotTime(d.Confirmed, ab.Slot)
@@ -271,18 +331,16 @@ func (d ConnectionsRecord) contradictions() (ever, live []string) {
 				continue
 			}
 			if s.LeaveAt != nil && s.LeaveAt.After(c.Add(p.TokenSkew)) {
-				flag(AnomalyRetiredLive, *s.LeaveAt)
+				flag(AnomalyRetiredLive, s.Slot, *s.LeaveAt)
 			} else if s.LeaveAt == nil && s.JoinReceivedAt != nil && s.JoinReceivedAt.After(c) {
-				flag(AnomalyRetiredLive, *s.JoinReceivedAt)
+				flag(AnomalyRetiredLive, s.Slot, *s.JoinReceivedAt)
 			}
 		}
 	}
 	for _, r := range d.RetiredShown {
-		flag(AnomalyRetiredLive, r.At)
+		flag(AnomalyRetiredLive, r.Slot, r.At)
 	}
-	slices.Sort(ever)
-	slices.Sort(live)
-	return ever, live
+	return out
 }
 
 // UnresolvedLive reports an unresolved superseded_live or retired_live: a
@@ -370,13 +428,20 @@ func (d ConnectionsRecord) joinedBy(sessionID string, t time.Time) bool {
 
 // omit adds the readback instant at to the slot's omission run and confirms
 // absence through the latest earlier instant at least confirm before it.
+//
+// Omissions at or before the slot's latest contradiction are dropped first
+// (carry-over m2): a readback taken before a device of the slot was shown to
+// be live is never paired with a later one to confirm a newer absence.
 func (d *ConnectionsRecord) omit(slot int, at time.Time, confirm, freshness time.Duration) {
 	var best time.Time
 	var run, rest []SlotTime
+	ct := d.contradictedAt(slot)
 	for _, o := range d.Omitted {
 		switch {
 		case o.Slot != slot:
 			rest = append(rest, o)
+		case !o.At.After(ct):
+			// before the contradiction: dropped
 		case at.Sub(o.At) >= confirm:
 			if o.At.After(best) {
 				best = o.At

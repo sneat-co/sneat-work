@@ -81,6 +81,22 @@ marked where it applies.
      `room4meetingus.RetryKey(eventID, notBefore)`; the binding must
      schedule at most one task per key (a named task) and treat a repeat as
      success, which collapses the failure path's repeats.
+   - **A retry firing a little early is due (carry-over m1, F16b).** A run
+     within `TokenSkew` (5 s) before `nextAttemptAt` is the scheduled retry
+     itself firing early on a skewed host clock: it processes as due and asks
+     for the NEXT due time. A retry recorded at or before now + `TokenSkew`
+     counts as fired. So the chain never ends on an early firing, and the
+     same `RetryKey` is never asked for again. A run earlier than that is
+     still an early no-op.
+   - `FactsIn(ctx, tx, loc, epoch, now)` (F16b) reads the same snapshot as
+     `ConnectionFacts`, but through the caller's transaction (read-only).
+     `FactsOf(ctx, tx, loc, epoch, gate, now)` (PR 79 m6) is the same for a
+     caller that already read the epoch's gate in tx: the agenda's snapshot
+     load reads the gate once. The agenda adjustment transaction reads only
+     the actor's own connections documents with `ContactIntervals(ctx, tx,
+     loc, epoch, gate, contactID)` (PR 79 R2-m2), so it contends only with
+     the actor's own webhooks; everyone else's facts come from the agenda's
+     snapshot (at most 1 s old; see roomagenda4meetingus).
    - `ListUnprocessed(ctx, after, limit)` pages over the pending events in
      order of receipt, with a cursor (`queue`: fixed-width `receivedAt` + `~`
      + id, present only while pending) and a limit of 1..500. Old unmatched

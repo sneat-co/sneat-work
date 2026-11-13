@@ -92,6 +92,8 @@ type vInput struct {
 	AllConnectedFromSec float64            `json:"allConnectedFromSec"`
 	Connections         map[string][]vConn `json:"connections"`
 	Adjustments         []vAdj             `json:"adjustments"`
+	Voters              []string           `json:"voters"`
+	MasterEligible      []string           `json:"masterEligible"`
 }
 
 func (v vInput) toInput(plans map[string]vPlan, now float64) Input {
@@ -114,6 +116,7 @@ func (v vInput) toInput(plans map[string]vPlan, now float64) Input {
 	in.Plan.MinTurn = dur(v.MinTurnSec)
 	in.Plan.MaxPause = dur(v.MaxPauseSec)
 	in.Expected = v.Expected
+	in.Voters, in.MasterEligible = v.Voters, v.MasterEligible
 	for _, s := range p.Slots {
 		in.Plan.Slots = append(in.Plan.Slots, PlanSlot{ID: s.ID, Kind: s.Kind, Duration: dur(s.DurationSec), OwnerID: s.Owner})
 	}
@@ -142,7 +145,7 @@ func (v vInput) toInput(plans map[string]vPlan, now float64) Input {
 }
 
 var instantKeys = map[string]bool{"serverNow": true, "pausedAt": true, "structuredEnd": true, "extensionEnd": true,
-	"start": true, "end": true, "requestedAt": true, "lapsesAt": true, "approvedAt": true,
+	"start": true, "end": true, "requestedAt": true, "lapsesAt": true, "approvedAt": true, "pauseEndsAt": true, "declinedAt": true,
 	"effectiveNow": true, "effectiveAt": true, "provisionalUntil": true, "waitingUntil": true}
 
 // secView renames every wire instant "k": "<RFC3339>" to "kSec": <seconds from the epoch> (null stays null).

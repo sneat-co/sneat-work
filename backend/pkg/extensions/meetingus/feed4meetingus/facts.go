@@ -85,8 +85,7 @@ type snapshot struct {
 	blocking []inboxRow                                  // connection events that block the room (up to maxBlockingRead+1)
 }
 
-// read takes the snapshot in one read-only transaction: the gate, every
-// participant's connections document and the events that block the room.
+// read takes the snapshot in one read-only transaction.
 func (f *Feed) read(ctx context.Context, loc room4meetingus.Location, epoch int) (snapshot, error) {
 	db, err := facade.GetSneatDB(ctx)
 	if err != nil {
@@ -94,37 +93,105 @@ func (f *Feed) read(ctx context.Context, loc room4meetingus.Location, epoch int)
 	}
 	var s snapshot
 	err = db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
-		s = snapshot{docs: map[string]room4meetingus.ConnectionsRecord{}}
-		gateRec := record.NewRecordWithData(room4meetingus.EpochKey(loc, epoch), &s.gate)
-		if err := tx.GetMulti(ctx, []record.Record{gateRec}); err != nil {
-			return err
-		}
-		if !gateRec.Exists() {
-			return ErrUnknownEpoch
-		}
-		recs := make([]record.Record, len(s.gate.Participants))
-		docs := make([]room4meetingus.ConnectionsRecord, len(recs))
-		for i, pe := range s.gate.Participants {
-			recs[i] = record.NewRecordWithData(room4meetingus.ConnectionsKey(loc, epoch, pe.Alias), &docs[i])
-		}
-		if err := tx.GetMulti(ctx, recs); err != nil {
-			return err
-		}
-		for i, r := range recs {
-			if r.Exists() {
-				s.docs[s.gate.Participants[i].Alias] = docs[i]
-			}
-		}
-		q := dal.From(dal.NewCollectionRef(inboxCollection, "", room4meetingus.ExtKey())).NewQuery().
-			WhereField("blocksRoom", dal.Equal, s.gate.RoomName).Limit(maxBlockingRead + 1).
-			SelectIntoRecord(func() record.Record { return record.NewRecordWithData(InboxKey(""), &InboxRecord{}) })
-		s.blocking, err = queryInbox(ctx, tx, q, maxBlockingRead+1)
+		s, err = readSnapshot(ctx, tx, loc, epoch)
 		return err
 	})
 	if err != nil {
 		return snapshot{}, fmt.Errorf("feed4meetingus: read connection facts: %w", err)
 	}
 	return s, nil
+}
+
+// readSnapshot reads, through tx, the gate, every participant's connections
+// document and the events that block the room. It only reads.
+func readSnapshot(ctx context.Context, tx dal.ReadTransaction, loc room4meetingus.Location, epoch int) (snapshot, error) {
+	s := snapshot{docs: map[string]room4meetingus.ConnectionsRecord{}}
+	gateRec := record.NewRecordWithData(room4meetingus.EpochKey(loc, epoch), &s.gate)
+	if err := tx.GetMulti(ctx, []record.Record{gateRec}); err != nil {
+		return snapshot{}, err
+	}
+	if !gateRec.Exists() {
+		return snapshot{}, ErrUnknownEpoch
+	}
+	return readSnapshotOf(ctx, tx, loc, epoch, s)
+}
+
+// readSnapshotOf reads the connections and the blocking inbox of an epoch
+// whose gate s already holds.
+func readSnapshotOf(ctx context.Context, tx dal.ReadTransaction, loc room4meetingus.Location, epoch int, s snapshot) (snapshot, error) {
+	recs := make([]record.Record, len(s.gate.Participants))
+	docs := make([]room4meetingus.ConnectionsRecord, len(recs))
+	for i, pe := range s.gate.Participants {
+		recs[i] = record.NewRecordWithData(room4meetingus.ConnectionsKey(loc, epoch, pe.Alias), &docs[i])
+	}
+	if err := tx.GetMulti(ctx, recs); err != nil {
+		return snapshot{}, err
+	}
+	for i, r := range recs {
+		if r.Exists() {
+			s.docs[s.gate.Participants[i].Alias] = docs[i]
+		}
+	}
+	q := dal.From(dal.NewCollectionRef(inboxCollection, "", room4meetingus.ExtKey())).NewQuery().
+		WhereField("blocksRoom", dal.Equal, s.gate.RoomName).Limit(maxBlockingRead + 1).
+		SelectIntoRecord(func() record.Record { return record.NewRecordWithData(InboxKey(""), &InboxRecord{}) })
+	var err error
+	if s.blocking, err = queryInbox(ctx, tx, q, maxBlockingRead+1); err != nil {
+		return snapshot{}, err
+	}
+	return s, nil
+}
+
+// FactsIn returns the epoch's connection facts at now, read through the
+// CALLER's transaction tx (read-only or read-write; it only reads), so a
+// caller's later writes are fenced by the transaction's conflict detection
+// on everything read (the agenda adjustment transaction). An unknown epoch is
+// ErrUnknownEpoch; other read errors are returned as they are.
+func (f *Feed) FactsIn(ctx context.Context, tx dal.ReadTransaction, loc room4meetingus.Location, epoch int, now time.Time) (Facts, error) {
+	s, err := readSnapshot(ctx, tx, loc, epoch)
+	if err != nil {
+		return Facts{}, err
+	}
+	return s.facts(now, f.cf.LeaveGrace, f.cf.UnmatchedRetention), nil
+}
+
+// ContactIntervals reads, through tx, only the connections documents of the
+// participant entries of contactID on the epoch's gate (already read in tx)
+// and returns that contact's intervals exactly as Facts.Intervals would
+// (PR 79 R2-m2: the agenda adjustment transaction checks the actor's own
+// connection at commit and contends only with the actor's own webhooks).
+func ContactIntervals(ctx context.Context, tx dal.ReadTransaction, loc room4meetingus.Location, epoch int, gate room4meetingus.GateRecord,
+	contactID string) ([]meetingtime4meetingus.Interval, error) {
+	var recs []record.Record
+	var docs []*room4meetingus.ConnectionsRecord
+	for _, pe := range gate.Participants {
+		if pe.ContactID == contactID {
+			d := &room4meetingus.ConnectionsRecord{}
+			docs = append(docs, d)
+			recs = append(recs, record.NewRecordWithData(room4meetingus.ConnectionsKey(loc, epoch, pe.Alias), d))
+		}
+	}
+	if err := tx.GetMulti(ctx, recs); err != nil {
+		return nil, err
+	}
+	var out []meetingtime4meetingus.Interval
+	for i, r := range recs {
+		if r.Exists() {
+			out = append(out, docs[i].Intervals()...)
+		}
+	}
+	return out, nil
+}
+
+// FactsOf is FactsIn for a caller that has already read the epoch's gate
+// in tx (PR 79 m6: the agenda reads the gate once). gate must be the
+// epoch's gate as read in tx; it is not read again.
+func (f *Feed) FactsOf(ctx context.Context, tx dal.ReadTransaction, loc room4meetingus.Location, epoch int, gate room4meetingus.GateRecord, now time.Time) (Facts, error) {
+	s, err := readSnapshotOf(ctx, tx, loc, epoch, snapshot{gate: gate, docs: map[string]room4meetingus.ConnectionsRecord{}})
+	if err != nil {
+		return Facts{}, err
+	}
+	return s.facts(now, f.cf.LeaveGrace, f.cf.UnmatchedRetention), nil
 }
 
 // facts derives Facts from a snapshot at now. A pending event past the

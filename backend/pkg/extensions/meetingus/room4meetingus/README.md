@@ -314,6 +314,42 @@ credential and never removes a device from the recording safety set.
   in the readback set (`unsettled`). The alternative ruling, unsafe for the
   rest of the session, is one line (never removing an alias from
   `LiveSuperseded`).
+- **A live contradiction clears only through `Cleared` (carry-over m2,
+  F16b).**
+  - A `retired_live` or `superseded_live` that is unresolved when a change
+    makes it underivable from its sources is kept in `Contradicted`, as the
+    latest instant per code and slot. Such a change is a newer confirmed
+    absence, or a pruned or widened supersession.
+  - It stays live, and `RecordingUnsafe()` stays true, until `Cleared`
+    passes that instant. A newer absence never resolves it.
+  - Omission readbacks of a slot taken at or before the slot's latest
+    contradiction (derived or kept) are dropped before runs are paired. A
+    readback taken before a device was shown to be live therefore never
+    confirms a newer absence together with a later readback.
+- **A retired device is not re-accepted within the limit (carry-over m3,
+  F16b: documented, not implemented; the stricter behaviour is kept).**
+  Re-instating a retired credential once a readback shows the member within
+  the limit cannot be done safely with the facts the room holds:
+  1. A retired credential has left the safety set, and its entry has moved
+     to the `credentialLog`. Re-instating it would put back a credential
+     whose expiry + F has passed, on evidence (point 3) that cannot tie the
+     shown session to it.
+  2. The device limit is the product's, given at each Enter and stored per
+     admission (`AdmissionRecord.MaxDevices`; it may be lowered between
+     Enters, and tx3 re-checks it). It is not on the gate. The readback path
+     therefore has no single current limit to test "within the limit"
+     against.
+  3. A slot freed by the retirement may have been re-issued. The provider
+     shows a slot id, not a device, so a shown session on that slot cannot
+     be attributed to the retired device rather than to the new one.
+  4. Presence lags by up to F. A readback that shows the member within the
+     limit does not prove that the device the room took for gone is the one
+     shown.
+
+  So a wrongly retired device stays `retired_live`: manual, unsafe to
+  record until `Cleared`, with the anomaly kept for good. The member's app
+  re-enters and gets a new credential within the limit as usual. This needs
+  a founder ruling to change.
 
 **Refusals (R2-M2).** When every slot looks busy, Enter decides at once on a
 presence snapshot of the room (no "wait until blockers are F old" rule):
@@ -346,6 +382,52 @@ nothing the room measures bounds how long a crashed device stays listed:
 **presence removal latency after a crash or tab close is added to the F02
 capture list.** The member's app should retry automatically with the
 `retryAfter` countdown.
+
+## Agenda seams (F16b)
+
+The agenda endpoints are in `roomagenda4meetingus`. That package lives
+outside this one, because `feed4meetingus` imports this package and the
+agenda needs both. This package adds the following, all additive:
+
+- `ProductBinding.Agenda`: the product's optional `AgendaPlanSource`.
+- `OpAgenda` and `OpAgendaAdjust` in `DefaultRateLimits`: per user 60/min and
+  30/min. An injected limiter without them refuses them (fail closed).
+- `Service.AuthorizeMember`: membership through the entry authority, without
+  the entry window. Any product refusal returns `ok == false`, which the
+  caller answers as a uniform `not_found`. An authority failure or a
+  malformed decision is `ErrServiceUnavailable`.
+- `Service.LimitUser`, `Service.Now`, `Service.Product`, `Service.HasAgenda`.
+- `ReadOnly(tx)`: the ports' read-only view.
+- `Location.Valid`, `ValidID`, `ValidRequestID`.
+- `GateRecord.AgendaPlan` (`PinnedPlan`, `PinPlan`, `PlanHash`) below.
+
+### The agenda plan is pinned on the epoch (PR 79 B1, 2026-11-13, pending founder confirmation)
+
+A product edit of the plan during a session (a turn length, a roster drop,
+a voter list) used to rewrite the past: final slots changed and
+`timelineVersion` went down. The plan is now pinned on the epoch's gate:
+
+- Every entry reads the product's plan in its own read-only transaction
+  BEFORE tx1 (R2-M1, 2026-11-13, pending founder confirmation): a failing or
+  absent plan source never blocks entry and never yields `refused_service`.
+  On an error the entry logs at ERROR, carries no plan, keeps the gate's
+  pin (or none) and is admitted as usual; the agenda then reports
+  `plan_unavailable` until a pin exists (roomagenda4meetingus).
+- tx1 (both when it creates the epoch and when it joins one) puts the read
+  on the gate as `GateRecord.AgendaPlan`: the plan's exact JSON (UTC
+  instants, so nil and empty lists and every duration survive any store),
+  its SHA-256 and `pinnedAt` = the instant the plan was read. Rules, checked
+  with the transaction's own clock read just before its writes (the commit
+  time, R2-m1):
+  - no pin yet: the read pins, whenever it commits (the first entry after
+    the start pins when nobody entered before it);
+  - a pin exists: the read replaces it only while the commit-time clock is
+    before `StartsAt` AND the read is newer than the pin (`pinnedAt`), so
+    the latest read before the start wins and an older or straddling read
+    never replaces it. From `StartsAt` the pin is frozen.
+- A product without an agenda (`ProductBinding.Agenda == nil`) pins nothing.
+- tx2, tx3 and every other gate writer read and write the whole record, so
+  the pin survives them.
 
 ## Later work (not in this package yet)
 

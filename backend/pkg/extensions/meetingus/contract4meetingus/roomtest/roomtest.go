@@ -134,3 +134,55 @@ func (f *Schedule) Schedule(ctx context.Context, tx c.ReadTx, _ c.Subject) (c.Sc
 	}
 	return s, err
 }
+
+// AgendaPlan is a fake AgendaPlanSource.
+type AgendaPlan struct {
+	mu    sync.Mutex
+	p     c.AgendaPlan
+	err   error
+	reads []*record.Key
+	calls int
+}
+
+// NewAgendaPlan answers p to every call.
+func NewAgendaPlan(p c.AgendaPlan) *AgendaPlan { return &AgendaPlan{p: p} }
+
+// Set replaces the answer.
+func (f *AgendaPlan) Set(p c.AgendaPlan, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.p, f.err = p, err
+}
+
+// Get returns the current answer.
+func (f *AgendaPlan) Get() c.AgendaPlan {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.p
+}
+
+// ReadThrough makes every call read keys through the transaction first.
+func (f *AgendaPlan) ReadThrough(keys ...*record.Key) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reads = keys
+}
+
+// Calls is the number of calls so far.
+func (f *AgendaPlan) Calls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+// AgendaPlan implements contract4meetingus.AgendaPlanSource.
+func (f *AgendaPlan) AgendaPlan(ctx context.Context, tx c.ReadTx, _ c.Subject) (c.AgendaPlan, error) {
+	f.mu.Lock()
+	f.calls++
+	reads, p, err := f.reads, f.p, f.err
+	f.mu.Unlock()
+	if rerr := readThrough(ctx, tx, reads); rerr != nil {
+		return c.AgendaPlan{}, rerr
+	}
+	return p, err
+}

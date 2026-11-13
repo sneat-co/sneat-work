@@ -190,6 +190,13 @@ type SlotTime struct {
 	At   time.Time `json:"at" firestore:"at"`
 }
 
+// SlotCode is a contradiction code of one device slot at an instant.
+type SlotCode struct {
+	Slot int       `json:"slot" firestore:"slot"`
+	Code string    `json:"code" firestore:"code"`
+	At   time.Time `json:"at" firestore:"at"`
+}
+
 // Supersession records that the slot was given to a newer credential on the
 // readback taken At: every session of the slot that joined at or before
 // Through (At less F) belongs to the devices it superseded.
@@ -251,6 +258,12 @@ type ConnectionsRecord struct {
 	// ConfirmInterval apart. Every contradiction before it is resolved: two
 	// readbacks after it showed only allowed devices (ruling R3-m2).
 	Cleared *time.Time `json:"cleared,omitempty" firestore:"cleared,omitempty"`
+	// Contradicted keeps (latest instant per code and slot) every
+	// superseded_live or retired_live contradiction that was unresolved when a
+	// change (a newer confirmed absence, a dropped supersession) made it
+	// underivable from its sources: it stays live until Cleared passes its
+	// instant (carry-over m2), so it clears only through Cleared.
+	Contradicted []SlotCode `json:"contradicted,omitempty" firestore:"contradicted,omitempty"`
 	// Anomalies is the sorted set of anomaly codes (AnomalyJoinAfterClose,
 	// AnomalyJoinUnrevealed, AnomalyJoinUnattributed, and AnomalySupersededLive
 	// or AnomalyRetiredLive once the fact that showed it is dropped or
@@ -295,6 +308,10 @@ type GateRecord struct {
 	// leaves the set once a later confirmation (a leave, or two readbacks)
 	// shows those devices gone (ruling R3-m2). RecordingUnsafe.
 	LiveSuperseded []string `json:"liveSuperseded,omitempty" firestore:"liveSuperseded,omitempty"`
+	// AgendaPlan is the product's agenda plan pinned for this epoch (PR 79
+	// B1): written by every entry that commits before StartsAt (latest
+	// wins) and frozen from StartsAt; nil until a pin (see PinnedPlan).
+	AgendaPlan *PinnedPlan `json:"agendaPlan,omitempty" firestore:"agendaPlan,omitempty"`
 }
 
 // RecordingUnsafe reports a room where some person may now have more

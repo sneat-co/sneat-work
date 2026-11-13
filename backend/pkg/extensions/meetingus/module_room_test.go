@@ -110,3 +110,31 @@ func TestModuleWithRoomAndProviderFeed(t *testing.T) {
 		t.Fatal("feed without a verifier accepted")
 	}
 }
+
+func TestModuleWithRoomAndAgenda(t *testing.T) {
+	feed := room4meetingus.WithProviderFeed(room4meetingus.ProviderFeed{Verifier: stubVerifier{}, Parser: stubParser{}})
+	agenda := room4meetingus.WithProduct(room4meetingus.ProductBinding{Product: "commitius", Authority: roomtest.NewAuthority(c.EntryDecision{}),
+		Schedule: roomtest.NewSchedule(c.Schedule{}), Meetings: factory{}, Agenda: roomtest.NewAgendaPlan(c.AgendaPlan{})})
+	opts := roomOpts(feed)
+	opts[len(opts)-2] = agenda // replaces the agenda-less binding
+	m, err := ModuleWithRoom(opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extension.AssertExtension(t, m, extension.Expected{ExtID: const4meetingus.ExtensionID, HandlersCount: 7, DelayersCount: 0})
+	n := 0
+	for _, s := range paths(m) {
+		if s == "POST "+api4meetingus.RoomAgendaPath || s == "POST "+api4meetingus.RoomAgendaAdjustPath {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatal(paths(m))
+	}
+	// without a provider feed there is no evidence: no agenda endpoints
+	opts = roomOpts()
+	opts[len(opts)-1] = agenda
+	if m, err = ModuleWithRoom(opts...); err != nil || len(paths(m)) != 4 {
+		t.Fatal(paths(m), err)
+	}
+}

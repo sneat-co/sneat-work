@@ -220,3 +220,68 @@ type Schedule struct {
 type ScheduleSource interface {
 	Schedule(ctx context.Context, tx ReadTx, s Subject) (Schedule, error)
 }
+
+// AgendaPlan is the product's agenda plan of one occurrence (plan F16b; for
+// CommittedMe the F18 plan: a 60 s opening, turns of
+// floor((duration - 3 min) / expected members), at least 60 s, a 120 s
+// closing). Durations are the product's rules; the room applies none.
+//
+// The room decides who speaks from it: only roster members present at the
+// scheduled start (connected at StartsAt by the evidence received within the
+// room's Grace) get a planned turn, in SpeakingOrder when one is saved, else
+// in the deterministic shuffle seeded by the meeting id; every other roster
+// member is a late joiner with LateTurnDuration. Anyone connected who is not
+// on the roster (for example a mentor) is an observer: never a turn, never
+// a vote, never the master seat unless listed below.
+//
+// PINNED (PR 79 B1, 2026-11-13): the plan MUST NOT change after StartsAt.
+// The room pins a snapshot on the epoch at every entry before StartsAt
+// (latest wins) and freezes it at StartsAt (the first entry or adjustment
+// at or after StartsAt pins it when none exists). After the pin the live
+// plan is only compared: a difference is the review reason plan_changed
+// and is otherwise ignored, so a product edit never rewrites the session.
+type AgendaPlan struct {
+	// MeetingID must equal the subject's meeting id.
+	MeetingID string
+	// StartsAt / EndsAt: the scheduled window; Extension: the informal
+	// extension after EndsAt (0..60 min).
+	StartsAt  time.Time
+	EndsAt    time.Time
+	Extension time.Duration
+	// Opening and Closing are the phase durations (Closing 0: no closing).
+	// The room requires Opening >= its Grace (30 s), so no turn starts before
+	// the population present at the start is final.
+	Opening time.Duration
+	Closing time.Duration
+	// TurnDuration is each present member's turn; LateTurnDuration the turn
+	// appended for a late joiner (0: late joiners get no turn).
+	TurnDuration     time.Duration
+	LateTurnDuration time.Duration
+	// MinTurn: a pending turn starts only if at least MinTurn remains before
+	// the closing. MaxPause: the longest a pause holds (0: the room default).
+	MinTurn  time.Duration
+	MaxPause time.Duration
+	// Roster is the expected members as Contactus contact ids in the
+	// occurrence's space (at most 256, unique).
+	Roster []string
+	// SpeakingOrder is the product's saved speaking order of roster contact
+	// ids, or nil when none is saved. The PRODUCT owns and persists it; the
+	// room only reads it and never writes it.
+	SpeakingOrder []string
+	// MasterEligible are the roster members who may take the meeting-master
+	// seat; nil means every roster member. Only roster members may be listed.
+	MasterEligible []string
+	// Voters are who may request, approve or decline an early end and count
+	// as voters; nil means every roster member. When set it MUST contain
+	// every roster member and may only ADD listed non-roster people (for
+	// example a mentor, review MA-2); otherwise the plan is
+	// schedule_unavailable (PR 79 m4).
+	Voters []string
+}
+
+// AgendaPlanSource is the product's agenda-plan port (plan F16b). Read-only,
+// all reads through tx (the room's agenda transactions); a returned error
+// grants nothing and the agenda is unavailable.
+type AgendaPlanSource interface {
+	AgendaPlan(ctx context.Context, tx ReadTx, s Subject) (AgendaPlan, error)
+}
