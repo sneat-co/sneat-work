@@ -38,9 +38,13 @@ type Location struct {
 	MeetingID string
 }
 
+// valid: every key of l can be built. The space id must also be one a space
+// key accepts (coretypes.ValidateSpaceID: dbo4spaceus panics on any other,
+// for example one with a hyphen), so no entry point
+// that validates a Location ever reaches a panicking key builder.
 func (l Location) valid() bool {
 	return productPattern.MatchString(string(l.Product)) && idPattern.MatchString(string(l.SpaceID)) &&
-		idPattern.MatchString(l.MeetingID)
+		coretypes.ValidateSpaceID(l.SpaceID) == nil && idPattern.MatchString(l.MeetingID)
 }
 
 // RoomKey is spaces/{s}/ext/meetingus/rooms/{product~meetingID}. The product
