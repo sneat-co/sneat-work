@@ -186,3 +186,106 @@ func (f *AgendaPlan) AgendaPlan(ctx context.Context, tx c.ReadTx, _ c.Subject) (
 	}
 	return p, err
 }
+
+// Disclosure is a fake DisclosureSource.
+type Disclosure struct {
+	mu    sync.Mutex
+	d     c.ConsentDisclosure
+	err   error
+	reads []*record.Key
+	calls int
+	last  c.DisclosureSubject
+}
+
+// NewDisclosure answers d to every call.
+func NewDisclosure(d c.ConsentDisclosure) *Disclosure { return &Disclosure{d: d} }
+
+// Set replaces the answer.
+func (f *Disclosure) Set(d c.ConsentDisclosure, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.d, f.err = d, err
+}
+
+// Get returns the current answer.
+func (f *Disclosure) Get() c.ConsentDisclosure {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.d
+}
+
+// ReadThrough makes every call read keys through the transaction first.
+func (f *Disclosure) ReadThrough(keys ...*record.Key) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reads = keys
+}
+
+// Calls is the number of calls so far; Last the last subject asked about.
+func (f *Disclosure) Calls() (int, c.DisclosureSubject) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls, f.last
+}
+
+// CurrentDisclosure implements contract4meetingus.DisclosureSource.
+func (f *Disclosure) CurrentDisclosure(ctx context.Context, tx c.ReadTx, s c.DisclosureSubject) (c.ConsentDisclosure, error) {
+	f.mu.Lock()
+	f.calls++
+	f.last = s
+	reads, d, err := f.reads, f.d, f.err
+	f.mu.Unlock()
+	if rerr := readThrough(ctx, tx, reads); rerr != nil {
+		return c.ConsentDisclosure{}, rerr
+	}
+	return d, err
+}
+
+// Recording is a fake RecordingPolicy. By default it applies
+// PeerOrMentorRights with mentorLed false.
+type Recording struct {
+	mu      sync.Mutex
+	decide  func(c.RecordingQuery) (c.RecordingRights, error)
+	reads   []*record.Key
+	queries []c.RecordingQuery
+}
+
+// NewRecording applies the founder's rule (PeerOrMentorRights).
+func NewRecording(mentorLed bool) *Recording {
+	return &Recording{decide: func(q c.RecordingQuery) (c.RecordingRights, error) {
+		return c.PeerOrMentorRights(q, mentorLed), nil
+	}}
+}
+
+// Decide answers through f, per query.
+func (f *Recording) Decide(fn func(c.RecordingQuery) (c.RecordingRights, error)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.decide = fn
+}
+
+// ReadThrough makes every call read keys through the transaction first.
+func (f *Recording) ReadThrough(keys ...*record.Key) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reads = keys
+}
+
+// Queries returns the queries received so far.
+func (f *Recording) Queries() []c.RecordingQuery {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]c.RecordingQuery(nil), f.queries...)
+}
+
+// RecordingRights implements contract4meetingus.RecordingPolicy.
+func (f *Recording) RecordingRights(ctx context.Context, tx c.ReadTx, q c.RecordingQuery) (c.RecordingRights, error) {
+	f.mu.Lock()
+	f.queries = append(f.queries, q)
+	reads, decide := f.reads, f.decide
+	f.mu.Unlock()
+	if rerr := readThrough(ctx, tx, reads); rerr != nil {
+		return c.RecordingRights{}, rerr
+	}
+	return decide(q)
+}

@@ -25,3 +25,24 @@ func TestReasonClasses(t *testing.T) {
 		t.Error("unknown reason classified")
 	}
 }
+
+func TestPeerOrMentorRights(t *testing.T) {
+	for _, tc := range []struct {
+		kind      ParticipantKind
+		connected bool
+		mentorLed bool
+		want      bool
+	}{
+		{KindMember, true, false, true},
+		{KindMember, false, false, false},
+		{KindMentor, true, false, false},
+		{KindMentor, true, true, true},
+		{KindMentor, false, true, false},
+		{KindMember, true, true, false},
+	} {
+		got := PeerOrMentorRights(RecordingQuery{Kind: tc.kind, Connected: tc.connected}, tc.mentorLed)
+		if got.CanRequest != tc.want || got.CanControl != tc.want {
+			t.Errorf("%+v: %+v", tc, got)
+		}
+	}
+}
