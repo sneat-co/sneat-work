@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	p "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/provider4meetingus"
 )
@@ -27,6 +28,9 @@ const (
 	rtmpKey    = "sk-PRIVATE-9Zx-31"
 	rtmpKey2   = "sk-PRIVATE-other-77"
 	mark       = "🎙️ AskStage.tv  @chan"
+	// instanceID is UUIDv5(URL namespace, "meetingus-live-stream:"+room),
+	// computed independently (Python uuid.uuid5).
+	instanceID = "d20fd424-648c-5294-a86e-b29767cb5185"
 )
 
 func secretsIn(s string) []string {
@@ -46,7 +50,7 @@ func noSecrets(t *testing.T, label, s string) {
 	}
 }
 
-type streamReq struct{ method, path, body string }
+type streamReq struct{ method, path, body, header string }
 
 // streamServer is an in-process fake of Daily's live-streaming endpoints. It
 // records every request and answers per action with a scripted status.
@@ -64,7 +68,7 @@ func (s *streamServer) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r.Body != nil {
 		body, _ = io.ReadAll(r.Body)
 	}
-	s.reqs = append(s.reqs, streamReq{r.Method, r.URL.Path, string(body)})
+	s.reqs = append(s.reqs, streamReq{r.Method, r.URL.Path, string(body), fmt.Sprint(r.Header)})
 	if s.drop {
 		return nil, errors.New("dial " + r.URL.String() + " body " + string(body)) // a leaky transport error
 	}
@@ -105,9 +109,9 @@ func TestStartStreamBody(t *testing.T) {
 	if len(s.reqs) != 1 || s.reqs[0].method != http.MethodPost || s.reqs[0].path != "/v1/rooms/"+room+"/live-streaming/start" {
 		t.Fatalf("%+v", s.reqs)
 	}
-	want := `{"layout":{"composition_id":"daily:baseline","composition_params":{"showTextOverlay":true,"text.align_vertical":"bottom","text.content":"` + mark + `"},` +
+	want := `{"instanceId":"` + instanceID + `","layout":{"composition_id":"daily:baseline","composition_params":{"showTextOverlay":true,"text.align_vertical":"bottom","text.content":"` + mark + `"},` +
 		`"participants":{"audio":["sess-a","sess-b"],"video":["sess-a","sess-b"]},"preset":"custom"},` +
-		`"rtmpUrl":["` + rtmpURL + "/" + rtmpKey + `","rtmp://b.example.test/app/` + rtmpKey2 + `"]}`
+		`"endpoints":[{"endpoint":"` + rtmpURL + "/" + rtmpKey + `"},{"endpoint":"rtmp://b.example.test/app/` + rtmpKey2 + `"}]}`
 	if g := normalise(t, []byte(s.reqs[0].body)); g != normalise(t, []byte(want)) {
 		t.Fatalf("body\n got: %s\nwant: %s", g, want)
 	}
@@ -131,7 +135,7 @@ func TestUpdateStreamBodyCarriesNoDestination(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"layout":{"composition_id":"daily:baseline","composition_params":{"showTextOverlay":false},"participants":{"audio":["sess-c"],"video":["sess-c"]},"preset":"custom"}}`
+	want := `{"instanceId":"` + instanceID + `","layout":{"composition_id":"daily:baseline","composition_params":{"showTextOverlay":false},"participants":{"audio":["sess-c"],"video":["sess-c"]},"preset":"custom"}}`
 	if s.reqs[0].path != "/v1/rooms/"+room+"/live-streaming/update" || normalise(t, []byte(s.reqs[0].body)) != normalise(t, []byte(want)) {
 		t.Fatalf("%+v", s.reqs)
 	}
@@ -143,7 +147,7 @@ func TestStopStream(t *testing.T) {
 	if err := c.StopStream(context.Background(), room); err != nil {
 		t.Fatal(err)
 	}
-	if s.reqs[0].method != http.MethodPost || s.reqs[0].path != "/v1/rooms/"+room+"/live-streaming/stop" || s.reqs[0].body != "" {
+	if s.reqs[0].method != http.MethodPost || s.reqs[0].path != "/v1/rooms/"+room+"/live-streaming/stop" || s.reqs[0].body != `{"instanceId":"`+instanceID+`"}` {
 		t.Fatalf("%+v", s.reqs)
 	}
 	s.status = map[string]int{"stop": 404}
@@ -259,6 +263,7 @@ func TestStreamSecretsTravelOnlyInTheStartBody(t *testing.T) {
 	_ = c.StopStream(ctx, room)
 	for i, r := range s.reqs {
 		noSecrets(t, "path", r.path)
+		noSecrets(t, "headers", r.header)
 		if i == 0 {
 			if !strings.Contains(r.body, rtmpKey) || !strings.HasSuffix(r.path, "/live-streaming/start") {
 				t.Fatal("the start body must pass the destination through")
@@ -299,28 +304,37 @@ func TestClassifyStreamEvent(t *testing.T) {
 		name, body string
 		room       string
 		kind       p.Kind
+		op         string
 	}{
-		{"publish refused", string(ev("streaming.error", `{"room_name":"`+room+`","instance_id":"i","error_message":"rtmp-error: Failed to connect: 'publish' cmd failed: connection closed remotely","details":{"endpoints":["rtmps://`+rtmpHost+`"]}}`)), room, p.KindBadStreamKey},
-		{"auth refused", string(ev("streaming.error", `{"room_name":"`+room+`","error_message":"rtmp-error: Unauthorized"}`)), room, p.KindBadStreamKey},
-		{"other error", string(ev("streaming.error", `{"room_name":"`+room+`","error_message":"rtmp-error: broken pipe"}`)), room, p.KindDestinationDropped},
-		{"one destination dropped", string(ev("streaming.warning", `{"room_name":"`+room+`","warning_message":"rtmp-warning: endpoint stopped","details":{"endpoints":["rtmp://`+rtmpHost+`"]}}`)), room, p.KindDestinationDropped},
-		{"warning without destination", string(ev("streaming.warning", `{"room_name":"`+room+`","warning_message":"rtmp-warning: cannot remove all endpoints, use stop streaming"}`)), room, ""},
-		{"bad room name", string(ev("streaming.error", `{"room_name":"a/b","error_message":"x"}`)), "", p.KindDestinationDropped},
-		{"other type", string(ev("streaming.started", `{"room_name":"`+room+`"}`)), "", ""},
-		{"not json", "{", "", ""},
+		{"publish refused", string(ev("streaming.error", `{"room_name":"`+room+`","instance_id":"i","error_message":"rtmp-error: Failed to connect: 'publish' cmd failed: connection closed remotely","details":{"endpoints":["rtmps://`+rtmpHost+`"]}}`)), room, p.KindBadStreamKey, "stream_event.error"},
+		{"auth word is not enough", string(ev("streaming.error", `{"room_name":"`+room+`","error_message":"rtmp-error: Unauthorized"}`)), room, p.KindStreamFailed, "stream_event.error"},
+		{"other error", string(ev("streaming.error", `{"room_name":"`+room+`","error_message":"rtmp-error: broken pipe"}`)), room, p.KindStreamFailed, "stream_event.error"},
+		{"one destination dropped", string(ev("streaming.warning", `{"room_name":"`+room+`","warning_message":"rtmp-warning: endpoint stopped","details":{"endpoints":["rtmp://`+rtmpHost+`"]}}`)), room, p.KindDestinationDropped, "stream_event.warning"},
+		// Daily's documented example: a rejected update, WITH endpoints named
+		{"rejected update (Daily example)", string(ev("streaming.warning", `{"room_name":"`+room+`","warning_message":"rtmp-warning: cannot remove all endpoints, use stop streaming","details":{"endpoints":["rtmp_youtube"]}}`)), room, p.KindStreamUpdateRejected, "stream_event.warning"},
+		{"unsupported layout", string(ev("streaming.warning", `{"room_name":"`+room+`","warning_message":"layout not supported"}`)), room, p.KindStreamUpdateRejected, "stream_event.warning"},
+		{"other warning", string(ev("streaming.warning", `{"room_name":"`+room+`","warning_message":"something"}`)), room, p.KindStreamFailed, "stream_event.warning"},
+		{"bad room name", string(ev("streaming.error", `{"room_name":"a/b","error_message":"x"}`)), "", p.KindStreamFailed, "stream_event.error"},
+		{"other type", string(ev("streaming.started", `{"room_name":"`+room+`"}`)), "", "", ""},
+		{"not json", "{", "", "", ""},
 	} {
 		gotRoom, err := ClassifyStreamEvent([]byte(tc.body))
 		if gotRoom != tc.room || p.KindOf(err) != tc.kind {
 			t.Fatalf("%s: room %q err %v", tc.name, gotRoom, err)
 		}
-		if tc.kind == "" && err != nil {
-			t.Fatalf("%s: %v", tc.name, err)
-		}
-		if err != nil {
-			noSecrets(t, tc.name, err.Error())
-			if strings.Contains(err.Error(), "rtmp-") {
-				t.Fatalf("%s: provider text in error: %s", tc.name, err)
+		if tc.kind == "" {
+			if err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
 			}
+			continue
+		}
+		e := kindErr(t, err, tc.kind)
+		if e.Op != tc.op {
+			t.Fatalf("%s: op %s", tc.name, e.Op)
+		}
+		noSecrets(t, tc.name, err.Error())
+		if strings.Contains(err.Error(), "rtmp-") {
+			t.Fatalf("%s: provider text in error: %s", tc.name, err)
 		}
 	}
 }
@@ -340,5 +354,104 @@ func TestClientDoesNotPrintAPIKey(t *testing.T) {
 		if strings.Contains(o, apiKey) {
 			t.Fatalf("api key leaked: %s", o)
 		}
+	}
+}
+
+func TestStreamInstanceIDIsFixedPerRoom(t *testing.T) {
+	if got := streamInstanceID(room); got != instanceID {
+		t.Fatalf("instance id %s", got)
+	}
+	if streamInstanceID(ghost) == instanceID {
+		t.Fatal("rooms must differ")
+	}
+	// a retry of a start with an unknown outcome names the SAME instance
+	s := &streamServer{status: map[string]int{"start": 500}}
+	c := streamClient(t, s, nil)
+	wantKind(t, c.StartStream(context.Background(), startReq()), p.KindUnknownOutcome)
+	s.status = nil
+	_ = c.StartStream(context.Background(), startReq())
+	if len(s.reqs) != 2 || !strings.Contains(s.reqs[0].body, instanceID) || !strings.Contains(s.reqs[1].body, instanceID) {
+		t.Fatalf("%+v", s.reqs)
+	}
+}
+
+// TestStreamRejectsProviderSelectors: Daily reads "owners" (and "*") as a
+// group selector, not a session id, so it would put sessions on air that were
+// never selected (Astra review of #87, item 3).
+func TestStreamRejectsProviderSelectors(t *testing.T) {
+	s := &streamServer{}
+	c := streamClient(t, s, nil)
+	for _, sel := range []string{"owners", "OWNERS", "Owners", "local"} {
+		r := startReq()
+		r.Layout.OnAir = []string{"sess-a", sel}
+		wantKind(t, c.StartStream(context.Background(), r), p.KindInvalidRequest)
+		wantKind(t, c.UpdateStream(context.Background(), p.StreamUpdate{Room: room, Layout: r.Layout}), p.KindInvalidRequest)
+	}
+	if len(s.reqs) != 0 {
+		t.Fatalf("sent %+v", s.reqs)
+	}
+}
+
+// TestStreamMutationsNeverRetriedWithRetriesOn: a client WITH read retries
+// still sends each stream mutation exactly once (Claude review of #87, m2).
+func TestStreamMutationsNeverRetriedWithRetriesOn(t *testing.T) {
+	ctx := context.Background()
+	for _, s := range []*streamServer{{status: map[string]int{"start": 500, "update": 500, "stop": 500}}, {status: map[string]int{"start": 429, "update": 429, "stop": 429}}, {drop: true}} {
+		c := cfg(s)
+		c.Retries = 2
+		c.Sleep = func(context.Context, time.Duration) error { return nil }
+		cl := mk(t, c)
+		_ = cl.StartStream(ctx, startReq())
+		_ = cl.UpdateStream(ctx, p.StreamUpdate{Room: room, Layout: startReq().Layout})
+		_ = cl.StopStream(ctx, room)
+		if len(s.reqs) != 3 {
+			t.Fatalf("retried: %d requests", len(s.reqs))
+		}
+	}
+}
+
+// captureHandler keeps every record the logger hands to its handler.
+type captureHandler struct{ recs *[]slog.Record }
+
+func (h captureHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h captureHandler) Handle(_ context.Context, r slog.Record) error {
+	*h.recs = append(*h.recs, r.Clone())
+	return nil
+}
+func (h captureHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h captureHandler) WithGroup(string) slog.Handler      { return h }
+
+// TestStreamLogAttrsAreScalars: only primitive values reach the handler, so
+// redaction never depends on the handler resolving a LogValuer, and an invalid
+// room (which may be a pasted URL) is never logged (Astra review of #87, item 1).
+func TestStreamLogAttrsAreScalars(t *testing.T) {
+	var recs []slog.Record
+	c := cfg(&streamServer{})
+	c.Logger = slog.New(captureHandler{&recs})
+	cl := mk(t, c)
+	ctx := context.Background()
+	pasted := rtmpURL + "/" + rtmpKey
+	_ = cl.StartStream(ctx, startReq())
+	bad := startReq()
+	bad.Room = pasted
+	_ = cl.StartStream(ctx, bad)
+	_ = cl.UpdateStream(ctx, p.StreamUpdate{Room: pasted, Layout: bad.Layout})
+	_ = cl.StopStream(ctx, pasted)
+	if len(recs) != 4 {
+		t.Fatalf("%d records", len(recs))
+	}
+	for _, r := range recs {
+		r.Attrs(func(a slog.Attr) bool {
+			switch a.Value.Kind() {
+			case slog.KindString, slog.KindInt64, slog.KindBool:
+			default:
+				t.Fatalf("attr %s is %s, not a scalar", a.Key, a.Value.Kind())
+			}
+			noSecrets(t, "attr "+a.Key, a.Value.String())
+			if a.Key == "room" && a.Value.String() != room && a.Value.String() != "" {
+				t.Fatalf("unvalidated room logged: %s", a.Value)
+			}
+			return true
+		})
 	}
 }

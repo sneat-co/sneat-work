@@ -137,22 +137,33 @@ fixtures `webhook_*.json`, implementation `../webhook.go`)
 
 Live streaming (`stream.go`, `stream_events.go`; shapes from Daily's public
 REST reference, read 2026-11-14; no fixtures until the real-account run). The
-scripted probe `live-stream-probe.sh` asks questions 34-38 and 40 in one run
-(sneat-apps#3585; it makes real calls, so tests and CI never run it).
-34. HIGH RISK: start `POST /rooms/:name/live-streaming/start` sends
-    `{"rtmpUrl": ["{url}/{key}", ...], "layout": {"preset": "custom",
-    "composition_id": "daily:baseline", "composition_params": {...},
-    "participants": {"video": [...], "audio": [...]}}}`. Daily's REST schema for
-    the `custom` layout lists only `preset`, `composition_id`,
-    `composition_params` and `session_assets` with `additionalProperties: false`;
-    `participants` is documented for daily-js only. So Daily may answer the WHOLE
-    start (and every update) with 400, and no stream starts. Fallback if it does:
-    (a) select the on-air sessions through `composition_params` if the baseline
-    composition offers a REST-settable selection, else (b) omit `participants`
-    (everyone in the call is composed, so only on-air people may be in the call
-    with video/audio, or the client mutes the rest), or (c) for a single person
-    on air, `{"preset": "single-participant", "session_id": ...}`. If it IS
-    accepted: are its values SESSION ids (as Presence returns) or user ids?
+scripted probe `live-stream-probe.sh` asks questions 34-38, 40 and 41 in one
+run (sneat-apps#3585; it makes real calls, so tests and CI never run it).
+
+**GATE: no host wiring (no endpoint, no command caller) may use
+`LiveStreamer` until this probe has run and question 34 is answered "only the
+selected sessions are broadcast", with sanitised evidence recorded here.**
+
+34. HIGH RISK, PRIVACY: start `POST /rooms/:name/live-streaming/start` sends
+    `{"instanceId": ..., "endpoints": [{"endpoint": "{url}/{key}"}, ...],
+    "layout": {"preset": "custom", "composition_id": "daily:baseline",
+    "composition_params": {...}, "participants": {"video": [...], "audio": [...]}}}`.
+    Daily's REST schema for the `custom` layout lists only `preset`,
+    `composition_id`, `composition_params` and `session_assets` with
+    `additionalProperties: false`; `participants` is documented for daily-js
+    only. Two failure modes: Daily answers the WHOLE start (and every update)
+    with 400, so no stream starts; or Daily IGNORES the field, so EVERY camera
+    and microphone in the call is broadcast, including people never put on air.
+    The probe must start AND update with one selected and one unselected
+    session and confirm on the received stream that the unselected one is
+    absent. If the field is rejected or ignored, FAIL CLOSED (do not just drop
+    `participants`): (a) a REST-settable selection through `composition_params`
+    if the baseline composition offers one; else (b) for one person on air,
+    `{"preset": "single-participant", "session_id": ...}`; else (c) refuse to
+    stream from the server and start the stream from the host's client
+    (daily-js), where `participants` is documented. If it IS honoured: are its
+    values SESSION ids (as Presence returns) or user ids? The adapter refuses
+    Daily's group selectors (`*`, `owners`, `local`) as on-air ids.
 35. Is `text.content` with `showTextOverlay: true` and
     `text.align_vertical: "bottom"` the right way to draw the on-stream mark, and
     does it render the emoji and the two spaces of `🎙️ AskStage.tv  @channel`?
@@ -177,6 +188,21 @@ scripted probe `live-stream-probe.sh` asks questions 34-38 and 40 in one run
     retry `StopStream` safely in either case (it is idempotent in effect), and
     SHOULD retry it on `KindUnknownOutcome` so a lost answer does not leave a
     stream running and billing.
+41. Instance id: every call names one fixed instance per room,
+    `instanceId` = UUIDv5(URL namespace, "meetingus-live-stream:" + room), so a
+    start retried after an unknown outcome cannot open a second stream (the
+    domain default allows 2). The stop page documents no body: does stop accept
+    `{"instanceId"}` and stop exactly that instance (a 400 here would surface as
+    `KindInvalidRequest`, never as silent success)? Does a second start on the
+    same instance answer 400 ("already streaming") or restart it? Rule for
+    callers until answered: after `KindUnknownOutcome` on start, call
+    `StopStream` (or wait for `streaming.started`) before retrying.
+42. Destinations go in direct per-start `endpoints: [{"endpoint": url}]`
+    objects, not `rtmpUrl` (Daily's docs warn against sensitive values in
+    `rtmpUrl`; the REST schema accepts both). Does REST accept a full RTMP URL
+    in `endpoint` without a room `streaming_endpoints` entry (the add/remove
+    pages say names must match room entries; the start page does not)? If not,
+    fall back to `rtmpUrl` and record that Daily's warning applies.
 
 ## Answered by the first real Daily run (2026-11-13)
 

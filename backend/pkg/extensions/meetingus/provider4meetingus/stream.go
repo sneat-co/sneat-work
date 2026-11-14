@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -66,21 +67,37 @@ func printableASCII(s string, maxLen int) bool {
 	return true
 }
 
-// Validate checks the destination: an rtmp/rtmps URL with a host, no user
-// info, query or fragment, and a key of visible ASCII. The error never
-// carries either value.
+// Validate checks the destination: an rtmp/rtmps URL with a host (and a
+// port in 1..65535 when given), no user info, query (not even a bare "?") or
+// fragment, and a key of visible ASCII with no "#" and no leading "/". A key
+// may carry "?" and "/" inside it (some services put parameters there); the
+// assembled target must keep the URL's scheme and host and have no fragment.
+// The error never carries either value.
 func (d StreamDestination) Validate() error {
 	raw, key := d.URL.Reveal(), d.Key.Reveal()
 	bad := NewError(KindInvalidRequest, "validate_stream_destination", 0)
-	if !printableASCII(raw, MaxStreamURLLen) || !printableASCII(key, MaxStreamKeyLen) {
+	if !printableASCII(raw, MaxStreamURLLen) || !printableASCII(key, MaxStreamKeyLen) ||
+		strings.Contains(raw, "#") || strings.Contains(key, "#") || strings.HasPrefix(key, "/") {
 		return bad
 	}
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "rtmp" && u.Scheme != "rtmps") || u.Host == "" || u.User != nil ||
-		u.RawQuery != "" || u.Fragment != "" || strings.Contains(raw, "#") {
+		u.RawQuery != "" || u.ForceQuery || !validPort(u.Port()) {
+		return bad
+	}
+	t, err := url.Parse(d.Target().Reveal())
+	if err != nil || t.Scheme != u.Scheme || t.Host != u.Host || t.Fragment != "" {
 		return bad
 	}
 	return nil
+}
+
+func validPort(port string) bool {
+	if port == "" {
+		return true
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535
 }
 
 // Target is the full RTMP target "{url}/{key}" the provider publishes to. It is
@@ -93,6 +110,13 @@ func (d StreamDestination) Target() Secret {
 // (as returned by Transport.Presence) whose video and audio go on air; it is
 // input only and never stored. Overlay is the optional on-stream text, for
 // example StreamMark(channel); empty means no overlay.
+//
+// PROVISIONAL, PRIVACY: that ONLY the OnAir sessions are broadcast is not yet
+// verified against the provider. For Daily it rests on layout.participants,
+// which Daily's REST schema does not list; if Daily ignored it, EVERY camera
+// in the room would be broadcast. No host wiring may use this port until the
+// real-account probe (daily4meetingus/testdata/README.md question 34, script
+// live-stream-probe.sh) shows unselected sessions stay off the stream.
 type StreamLayout struct {
 	OnAir   []string
 	Overlay string
@@ -113,11 +137,14 @@ func (l StreamLayout) Validate() error {
 		seen[id] = true
 	}
 	if !utf8.ValidString(l.Overlay) || utf8.RuneCountInString(l.Overlay) > MaxStreamOverlayLen ||
-		strings.IndexFunc(l.Overlay, unicode.IsControl) >= 0 {
+		strings.IndexFunc(l.Overlay, lineBreaking) >= 0 {
 		return bad
 	}
 	return nil
 }
+
+// lineBreaking: control characters and the Unicode line/paragraph separators.
+func lineBreaking(r rune) bool { return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' }
 
 // StreamStart starts the room's live stream to the given destinations.
 type StreamStart struct {
@@ -183,6 +210,13 @@ func (r StreamUpdate) Validate() error {
 //
 // A provider acceptance means "sent", not "live": confirmation also arrives
 // as a provider event.
+//
+// A StartStream with KindUnknownOutcome may have started the stream, and the
+// port has no read-back: call StopStream (or wait for the provider's
+// "stream started" event) BEFORE retrying StartStream. Implementations name
+// one fixed stream instance per room, so a retry cannot start a second
+// stream, but a provider "already streaming" refusal after a lost start would
+// still read as DefinitelyNotApplied.
 type LiveStreamer interface {
 	StartStream(ctx context.Context, req StreamStart) error
 	UpdateStream(ctx context.Context, req StreamUpdate) error

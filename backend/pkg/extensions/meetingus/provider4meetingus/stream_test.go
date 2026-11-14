@@ -81,6 +81,13 @@ func TestStreamDestinationValidate(t *testing.T) {
 		NewStreamDestination(streamURL, "ключ"),
 		NewStreamDestination(streamURL, strings.Repeat("k", MaxStreamKeyLen+1)),
 		NewStreamDestination("rtmp://h.test/"+strings.Repeat("p", MaxStreamURLLen), streamKey),
+		// delimiter cases (Astra review of #87, item 6; Claude m3)
+		NewStreamDestination("rtmps://h.test/app?", streamKey), // key would land in the query
+		NewStreamDestination(streamURL, "#frag"),
+		NewStreamDestination(streamURL, "k#f"),
+		NewStreamDestination(streamURL, "/k"),
+		NewStreamDestination(streamURL, "a%zz"), // the assembled target does not parse
+		NewStreamDestination("rtmp://h.test:99999/app", streamKey),
 	}
 	for i, d := range bad {
 		err := d.Validate()
@@ -113,6 +120,8 @@ func TestStreamLayoutValidate(t *testing.T) {
 		{OnAir: []string{"a"}, Overlay: strings.Repeat("ä", MaxStreamOverlayLen+1)},
 		{OnAir: []string{"a"}, Overlay: "line\nbreak"},
 		{OnAir: []string{"a"}, Overlay: "\xff"},
+		{OnAir: []string{"a"}, Overlay: "line\u2028sep"},
+		{OnAir: []string{"a"}, Overlay: "para\u2029sep"},
 	}
 	for i, l := range bad {
 		if err := l.Validate(); !errors.Is(err, ErrInvalidRequest) {
@@ -203,6 +212,8 @@ func TestStreamErrorKinds(t *testing.T) {
 		{NewError(KindStreamingNotAllowed, "op", 403), ErrStreamingNotAllowed, true},
 		{NewError(KindBadStreamKey, "op", 0), ErrBadStreamKey, false},
 		{NewError(KindDestinationDropped, "op", 0), ErrDestinationDropped, false},
+		{NewError(KindStreamFailed, "op", 0), ErrStreamFailed, false},
+		{NewError(KindStreamUpdateRejected, "op", 0), ErrStreamUpdateRejected, false},
 	} {
 		if !errors.Is(c.err, c.sentinel) || DefinitelyNotApplied(c.err) != c.notApp || UnknownOutcome(c.err) {
 			t.Fatalf("%s", c.err.Kind)

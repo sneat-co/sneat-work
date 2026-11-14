@@ -38,6 +38,13 @@ const (
 	// KindDestinationDropped: a destination stopped accepting media while the
 	// stream ran. Reported asynchronously by a provider event.
 	KindDestinationDropped Kind = "destination_dropped"
+	// KindStreamUpdateRejected: the provider refused a change to a running
+	// stream (layout or endpoints); the stream keeps running unchanged.
+	// Reported asynchronously by a provider event.
+	KindStreamUpdateRejected Kind = "stream_update_rejected"
+	// KindStreamFailed: any other stream error or warning a provider event
+	// reports, without a qualified cause. Reported asynchronously.
+	KindStreamFailed Kind = "stream_failed"
 )
 
 // Error is the only error type the port returns. It deliberately carries no
@@ -66,6 +73,9 @@ var (
 	ErrStreamingNotAllowed = &Error{Kind: KindStreamingNotAllowed}
 	ErrBadStreamKey        = &Error{Kind: KindBadStreamKey}
 	ErrDestinationDropped  = &Error{Kind: KindDestinationDropped}
+
+	ErrStreamUpdateRejected = &Error{Kind: KindStreamUpdateRejected}
+	ErrStreamFailed         = &Error{Kind: KindStreamFailed}
 )
 
 // Error implements error with fixed, secret-free text.
