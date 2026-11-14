@@ -209,3 +209,28 @@ func TestStreamErrorKinds(t *testing.T) {
 		}
 	}
 }
+
+type holdsDest struct{ d StreamDestination }
+type holdsDests struct{ ds []StreamDestination }
+type holdsSecret struct{ s Secret }
+
+// TestSecretsRedactedInUnexportedFields: fmt cannot call Format through an
+// unexported field, so the stored value itself must be opaque to
+// reflection-based printing (review of #87, B1).
+func TestSecretsRedactedInUnexportedFields(t *testing.T) {
+	d := dest()
+	vals := []any{holdsDest{d}, holdsDests{[]StreamDestination{d}}, holdsSecret{d.Key}, &holdsDest{d}}
+	for _, v := range vals {
+		for _, verb := range []string{"%v", "%+v", "%#v"} {
+			assertNoStreamSecret(t, verb, fmt.Sprintf(verb, v))
+		}
+	}
+	var buf bytes.Buffer
+	for _, h := range []slog.Handler{slog.NewJSONHandler(&buf, nil), slog.NewTextHandler(&buf, nil)} {
+		slog.New(h).Info("held", "a", vals[0], "b", vals[1], "c", vals[2], "d", vals[3])
+	}
+	assertNoStreamSecret(t, "slog", buf.String())
+	if d.Key.Reveal() != streamKey || (Secret{}).Reveal() != "" {
+		t.Fatal("reveal must still work, and a zero Secret reveals empty")
+	}
+}

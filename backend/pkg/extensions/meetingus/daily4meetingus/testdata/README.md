@@ -136,13 +136,23 @@ fixtures `webhook_*.json`, implementation `../webhook.go`)
     secrets per account.
 
 Live streaming (`stream.go`, `stream_events.go`; shapes from Daily's public
-REST reference, read 2026-11-14; no fixtures until the real-account run)
-34. Start `POST /rooms/:name/live-streaming/start` with `{"rtmpUrl": ["{url}/{key}", ...],
-    "layout": {"preset": "custom", "composition_id": "daily:baseline",
-    "composition_params": {...}, "participants": {"video": [...], "audio": [...]}}}`:
-    does the REST schema accept `layout.participants` (the REST reference lists
-    no such field for `custom`; the daily-js layout reference does), and are its
-    values SESSION ids (as Presence returns) or user ids?
+REST reference, read 2026-11-14; no fixtures until the real-account run). The
+scripted probe `live-stream-probe.sh` asks questions 34-38 and 40 in one run
+(sneat-apps#3585; it makes real calls, so tests and CI never run it).
+34. HIGH RISK: start `POST /rooms/:name/live-streaming/start` sends
+    `{"rtmpUrl": ["{url}/{key}", ...], "layout": {"preset": "custom",
+    "composition_id": "daily:baseline", "composition_params": {...},
+    "participants": {"video": [...], "audio": [...]}}}`. Daily's REST schema for
+    the `custom` layout lists only `preset`, `composition_id`,
+    `composition_params` and `session_assets` with `additionalProperties: false`;
+    `participants` is documented for daily-js only. So Daily may answer the WHOLE
+    start (and every update) with 400, and no stream starts. Fallback if it does:
+    (a) select the on-air sessions through `composition_params` if the baseline
+    composition offers a REST-settable selection, else (b) omit `participants`
+    (everyone in the call is composed, so only on-air people may be in the call
+    with video/audio, or the client mutes the rest), or (c) for a single person
+    on air, `{"preset": "single-participant", "session_id": ...}`. If it IS
+    accepted: are its values SESSION ids (as Presence returns) or user ids?
 35. Is `text.content` with `showTextOverlay: true` and
     `text.align_vertical: "bottom"` the right way to draw the on-stream mark, and
     does it render the emoji and the two spaces of `🎙️ AskStage.tv  @channel`?
@@ -160,6 +170,13 @@ REST reference, read 2026-11-14; no fixtures until the real-account run)
     keep the destinations? (Changing destinations needs stop + start; Daily's
     add/remove-endpoints work only on named room `streaming_endpoints`, which
     would store the key at the provider, so they are not used.)
+40. Stop with no stream running: the start/update/stop pages document only 200
+    and 400, so a stop with nothing to stop may answer 400, not 404. The client
+    then returns `KindInvalidRequest` rather than success. Once the probe shows
+    the answer, map it (status plus `error`) to success, or keep it. Callers may
+    retry `StopStream` safely in either case (it is idempotent in effect), and
+    SHOULD retry it on `KindUnknownOutcome` so a lost answer does not leave a
+    stream running and billing.
 
 ## Answered by the first real Daily run (2026-11-13)
 

@@ -187,6 +187,7 @@ type LiveStreamer interface {
 	StartStream(ctx context.Context, req StreamStart) error
 	UpdateStream(ctx context.Context, req StreamUpdate) error
 	// StopStream stops the room's stream. A room with no call or no stream
-	// is success.
+	// is success. It is idempotent in effect: callers may always retry it, and
+	// should on KindUnknownOutcome.
 	StopStream(ctx context.Context, room string) error
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"go/parser"
 	"go/token"
 	"io"
@@ -320,6 +321,24 @@ func TestClassifyStreamEvent(t *testing.T) {
 			if strings.Contains(err.Error(), "rtmp-") {
 				t.Fatalf("%s: provider text in error: %s", tc.name, err)
 			}
+		}
+	}
+}
+
+// TestClientDoesNotPrintAPIKey: %v/%+v/%#v of a *Client or Client, and slog
+// of a struct holding one, never print the Daily API key (review of #87).
+func TestClientDoesNotPrintAPIKey(t *testing.T) {
+	c := mk(t, cfg(&streamServer{}))
+	var buf bytes.Buffer
+	slog.New(slog.NewTextHandler(&buf, nil)).Info("c", "client", struct{ c *Client }{c}, "v", struct{ c Client }{*c})
+	slog.New(slog.NewJSONHandler(&buf, nil)).Info("c", "client", c)
+	outs := []string{buf.String()}
+	for _, verb := range []string{"%v", "%+v", "%#v"} {
+		outs = append(outs, fmt.Sprintf(verb, c), fmt.Sprintf(verb, *c))
+	}
+	for _, o := range outs {
+		if strings.Contains(o, apiKey) {
+			t.Fatalf("api key leaked: %s", o)
 		}
 	}
 }

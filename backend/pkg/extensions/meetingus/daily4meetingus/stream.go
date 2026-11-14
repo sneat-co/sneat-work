@@ -122,7 +122,11 @@ func (c *Client) UpdateStream(ctx context.Context, req p.StreamUpdate) (err erro
 }
 
 // StopStream stops the room's stream. 404 (no room or no call, hence no
-// stream) is success.
+// stream) is success. A stop with no stream running may instead answer 400
+// (PROVISIONAL, testdata/README.md question 40), returned as
+// KindInvalidRequest. Stopping is idempotent in effect: callers may retry it
+// safely, and should on KindUnknownOutcome so a lost answer does not leave a
+// stream running.
 func (c *Client) StopStream(ctx context.Context, room string) (err error) {
 	const op = "stop_stream"
 	defer func() { c.logStream(ctx, op, err, slog.String("room", room)) }()
