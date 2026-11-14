@@ -135,6 +135,32 @@ fixtures `webhook_*.json`, implementation `../webhook.go`)
     can two secrets be active during a rotation? The verifier accepts several
     secrets per account.
 
+Live streaming (`stream.go`, `stream_events.go`; shapes from Daily's public
+REST reference, read 2026-11-14; no fixtures until the real-account run)
+34. Start `POST /rooms/:name/live-streaming/start` with `{"rtmpUrl": ["{url}/{key}", ...],
+    "layout": {"preset": "custom", "composition_id": "daily:baseline",
+    "composition_params": {...}, "participants": {"video": [...], "audio": [...]}}}`:
+    does the REST schema accept `layout.participants` (the REST reference lists
+    no such field for `custom`; the daily-js layout reference does), and are its
+    values SESSION ids (as Presence returns) or user ids?
+35. Is `text.content` with `showTextOverlay: true` and
+    `text.align_vertical: "bottom"` the right way to draw the on-stream mark, and
+    does it render the emoji and the two spaces of `🎙️ AskStage.tv  @channel`?
+36. Which answer means "this account cannot live stream" (plan or feature off)?
+    The client maps 403 to `KindStreamingNotAllowed`; a 400 with a specific
+    `info` would stay `KindInvalidRequest`.
+37. What do start / update / stop answer for a room with no call in progress
+    (the client reads 404 as "no call"; stop treats it as success), and does a
+    second start while streaming answer 400?
+38. Does a refused stream key arrive as `streaming.error` with an
+    `rtmp-error ... 'publish' cmd failed` message, and a single dropped
+    destination as `streaming.warning` with `details.endpoints`
+    (`ClassifyStreamEvent`)?
+39. Update `POST /rooms/:name/live-streaming/update` with only `layout`: does it
+    keep the destinations? (Changing destinations needs stop + start; Daily's
+    add/remove-endpoints work only on named room `streaming_endpoints`, which
+    would store the key at the provider, so they are not used.)
+
 ## Answered by the first real Daily run (2026-11-13)
 
 Source: the qualification run report
