@@ -175,6 +175,30 @@ recording or in another composition; whether audio of an excluded person can
 leak during the switch (the operator sees only what the 20-second watch
 catches); ejecting a running connection.
 
+**Later step: a clip played into the stream** (owner decision 6, approved
+2026-11-15: backstage `docs/askstage/VIDEO_QUESTIONS_SHEET.md`, Sheet V6;
+inside the same $15 cap, `grouptest-*` rooms, the unlisted YouTube test
+stream, no recording; about 5 streamed minutes, about $0.08). Run it after the
+q34 phases, in the same call:
+1. The host's test page joins the call, plays a 20-second MP4 into a track
+   (`captureStream`) and sends it with `startCustomTrack`. Set `CLIP_SESSION`
+   to that page's session id.
+2. The probe puts only `CLIP_SESSION` on air (`V6-clip`), then A again
+   (`V6-back`), and asks for a y/n after each.
+3. Evidence: on the received stream the clip is seen AND heard, A and B
+   (backstage) are not, and the picture switches back to A.
+4. If any answer is `n`, run the probe again with the host page sharing a
+   browser tab with its sound instead of the custom track (same
+   `CLIP_SESSION`).
+
+If both fail, the owner chooses: clips play on the AskStage page only, or
+wait (the sheet's "If it fails"). The probe does not drive the host page.
+
+Operator notes: never set a `PS4` that names a secret (bash expands it for
+the first traced line, before the probe can refuse xtrace). The retry
+"without `maxDuration`" after a 400 is a real start with no duration cap
+until the exit trap stops it.
+
 34. HIGH RISK, PRIVACY: start `POST /rooms/:name/live-streaming/start` sends
     `{"instanceId": ..., "endpoints": [{"endpoint": "{url}/{key}"}, ...],
     "layout": {"preset": "custom", "composition_id": "daily:baseline",

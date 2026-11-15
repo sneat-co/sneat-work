@@ -41,6 +41,9 @@ func runProbe(t *testing.T, args []string, env ...string) probeRun {
 	t.Helper()
 	for _, tool := range []string{"bash", "jq", "python3"} {
 		if _, err := exec.LookPath(tool); err != nil {
+			if os.Getenv("CI") != "" {
+				t.Fatalf("%s not installed: CI must run the probe guards", tool)
+			}
 			t.Skipf("%s not installed", tool)
 		}
 	}
@@ -89,10 +92,43 @@ func TestProbeRefusesUnsafeCallRoom(t *testing.T) {
 			t.Errorf("%q reached a URL:\n%s", room, r.log)
 		}
 	}
-	for _, sess := range []string{"a/../b", "a b", ""} {
-		r := runProbe(t, nil, "CALL_ROOM=grouptest-call-1", "SESSION_A="+sess, "SESSION_B=b1")
-		if r.code != 2 {
-			t.Errorf("session %q: exit %d\n%s", sess, r.code, r.out)
+	for _, sess := range []string{"a/../b", "a b", "", "ａ1", "é1"} {
+		for _, v := range []string{"SESSION_A", "SESSION_B", "CLIP_SESSION"} {
+			env := map[string]string{"SESSION_A": "a1", "SESSION_B": "b1"}
+			env[v] = sess
+			r := runProbe(t, nil, "LC_ALL=en_US.UTF-8", "CALL_ROOM=grouptest-call-1", "SESSION_A="+env["SESSION_A"],
+				"SESSION_B="+env["SESSION_B"], "CLIP_SESSION="+env["CLIP_SESSION"])
+			if v == "CLIP_SESSION" && sess == "" {
+				continue // no clip step: not a refusal
+			}
+			if r.code != 2 || !strings.Contains(r.out, "must match") {
+				t.Errorf("%s=%q: exit %d\n%s", v, sess, r.code, r.out)
+			}
+		}
+	}
+}
+
+// Under a UTF-8 locale, bash's bracket ranges match non-ASCII letters; the
+// probe pins LC_ALL=C before its checks, so these are refused too.
+func TestProbeRefusesNonASCIIRoomUnderUTF8(t *testing.T) {
+	for _, loc := range []string{"en_US.UTF-8", "C.UTF-8"} {
+		for _, room := range []string{"grouptest-ａ", "grouptest-é", "grouptest-ı", "grouptest-ß", "grouptest-²", "grouptest-℀"} {
+			r := runProbe(t, nil, "LC_ALL="+loc, "LANG="+loc, "CALL_ROOM="+room, "SESSION_A=a1", "SESSION_B=b1")
+			if r.code != 2 || !strings.Contains(r.out, "CALL_ROOM must match") {
+				t.Errorf("%s %q: exit %d\n%s", loc, room, r.code, r.out)
+			}
+		}
+	}
+}
+
+// The second layer: call() itself refuses a path not built from validated
+// parts. Its function text is taken from the script and run alone.
+func TestProbeCallRefusesUnsafePath(t *testing.T) {
+	script := filepath.Join("testdata", "live-stream-probe.sh")
+	for _, path := range []string{"/rooms/x/../../domain-config", "/rooms/x?a", "/rooms/x#f", "/rooms/ａ", "rooms/x", "/rooms//x"} {
+		r := runProbe(t, []string{"-c", `export LC_ALL=C; eval "$(grep '^SAFE_PATH=' "$0")"; eval "$(sed -n '/^call() {/,/^}/p' "$0")"; call t POST "$1"; echo sent`, script, path})
+		if r.code != 2 || !strings.Contains(r.out, "unsafe request path refused") || strings.Contains(r.out, "sent") || r.log != "" {
+			t.Errorf("%q: exit %d, requests %q\n%s", path, r.code, r.log, r.out)
 		}
 	}
 }

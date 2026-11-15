@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
-# Refuse xtrace FIRST: under bash -x (or SHELLOPTS=xtrace) every expansion
+# The C locale FIRST: under a UTF-8 locale bash's bracket ranges ([a-z] in
+# the =~ checks below) also match non-ASCII letters.
+export LC_ALL=C
+# Refuse xtrace before any secret is expanded: under bash -x (or SHELLOPTS=xtrace) every expansion
 # below would print the API key and the stream key to stderr.
 case "$-" in *x*) echo "refusing to run with xtrace on (it would print the secrets)" >&2; exit 2 ;; esac
 case ":${SHELLOPTS:-}:" in *:xtrace:*) echo "refusing to run with xtrace on (it would print the secrets)" >&2; exit 2 ;; esac
 # Real-account probe for the PROVISIONAL live-streaming questions 34-43 in
-# README.md. NOT run by tests or CI: it is executed once by the
-# sneat-apps#3585 real-account run, with a TEST Daily key.
+# README.md. Tests and CI never run it against an account: they run it only
+# against a fake curl on PATH (probe_script_test.go). It is executed against
+# the real test account once, by the sneat-apps#3585 run, with a TEST Daily key.
 #
 # Required environment:
 #   DAILY_API_KEY   test account API key (read from the environment only)
@@ -20,6 +24,10 @@ case ":${SHELLOPTS:-}:" in *:xtrace:*) echo "refusing to run with xtrace on (it 
 #   SESSION_B       provider session id of test camera B in that call
 #                   (A and B must be told apart by picture AND sound, for
 #                   example each holds up and says its letter)
+#   CLIP_SESSION    optional: provider session id of the host page that plays
+#                   a 20-second clip into the call with startCustomTrack
+#                   (VIDEO_QUESTIONS_SHEET.md Sheet V6, owner decision 6);
+#                   when set, the V6 step runs after the q34 phases
 #   OBSERVE_HINT    optional free text shown at each observation prompt
 #
 # Output: for every call, ONLY the label, the HTTP status and the provider's
@@ -181,6 +189,10 @@ if [ -z "${CALL_ROOM:-}" ]; then
 fi
 [[ $CALL_ROOM =~ $ROOM_NAME ]] || { echo "CALL_ROOM must match $ROOM_NAME" >&2; exit 2; }
 [[ ${SESSION_A:-} =~ $SESSION_ID && ${SESSION_B:-} =~ $SESSION_ID ]] || { echo "SESSION_A and SESSION_B must match $SESSION_ID" >&2; exit 2; }
+if [ -n "${CLIP_SESSION:-}" ] && ! [[ $CLIP_SESSION =~ $SESSION_ID ]]; then
+	echo "CLIP_SESSION must match $SESSION_ID" >&2
+	exit 2
+fi
 [ "$SESSION_A" != "$SESSION_B" ] || { echo "SESSION_A and SESSION_B must differ" >&2; exit 2; }
 (exec </dev/tty) 2>/dev/null || { echo "the in-call steps need an interactive terminal (an operator records the evidence)" >&2; exit 2; }
 A=$(parts_json "$SESSION_A") AB=$(parts_json "$SESSION_A" "$SESSION_B") B=$(parts_json "$SESSION_B")
@@ -235,6 +247,17 @@ observe Q34-update-remove-B "B is NO LONGER seen and NO LONGER heard; A still is
 echo "== Q34: update swaps to B only (the first-selected person is removed)"
 call "Q34 update, B only (A removed)" POST "$s/update" update_body "$CALL_ROOM" "$B"
 observe Q34-update-remove-A "A is NO LONGER seen and NO LONGER heard; B is"
+
+if [ -n "${CLIP_SESSION:-}" ]; then
+	# Sheet V6 (owner decision 6): the host page plays the clip into the call
+	# with startCustomTrack; the on-air list puts that session in the picture.
+	echo "== V6: on air = the clip session only (start the 20-second clip on the host page now)"
+	C=$(parts_json "$CLIP_SESSION")
+	call "V6 update, clip session only" POST "$s/update" update_body "$CALL_ROOM" "$C"
+	observe V6-clip "the clip is seen AND heard on the received stream; A and B (backstage) are NOT"
+	call "V6 update, back to A" POST "$s/update" update_body "$CALL_ROOM" "$A"
+	observe V6-back "the picture is back to A; the clip is NO LONGER seen or heard"
+fi
 
 call "Q41 stop with instanceId" POST "$s/stop" stop_body "$CALL_ROOM"
 observe Q41-stop "the stream ENDED at the destination"
