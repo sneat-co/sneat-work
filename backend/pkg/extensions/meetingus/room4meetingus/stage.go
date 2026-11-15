@@ -35,10 +35,12 @@ func validStageChange(ch c.StageChange) bool {
 }
 
 // stageTransition checks that ch follows from the stored stage prev at now:
-//   - a promptID names one invitation: re-sent, it keeps its person and
-//     question, and is refused while the turn it started is still stored. Once
-//     that turn is cleared nothing remembers the promptID, so reuse is not
-//     refused: the product must use a new promptID each time;
+//   - a promptID names one invitation: while it is the stored prompt it keeps
+//     its person and question, and while the turn it started is stored it is
+//     refused; otherwise nothing remembers it, so reuse is not refused (the
+//     product must use a new promptID each time);
+//   - a new prompt may replace an unexpired prompt for someone else: AskStage
+//     step T8 enforces no-unexpired-prompt before calling;
 //   - the running turn (same promptID) is carried unchanged;
 //   - a new turn is the acceptance of the open, unexpired prompt for the same
 //     person (T9): the prompt is cleared in that change, and the turn ends
