@@ -29,6 +29,22 @@ const (
 	// de-duplicated one. Callers treat the room as "everyone shown" (the
 	// conservative reading: no slot freed, never empty).
 	KindTruncated Kind = "truncated"
+	// KindStreamingNotAllowed: the provider account cannot live stream (plan
+	// or feature not enabled). A definite refusal: nothing changed.
+	KindStreamingNotAllowed Kind = "streaming_not_allowed"
+	// KindBadStreamKey: a destination refused the publish (wrong or revoked
+	// stream key). Reported asynchronously by a provider event.
+	KindBadStreamKey Kind = "bad_stream_key"
+	// KindDestinationDropped: a destination stopped accepting media while the
+	// stream ran. Reported asynchronously by a provider event.
+	KindDestinationDropped Kind = "destination_dropped"
+	// KindStreamUpdateRejected: the provider refused a change to a running
+	// stream (layout or endpoints); the stream keeps running unchanged.
+	// Reported asynchronously by a provider event.
+	KindStreamUpdateRejected Kind = "stream_update_rejected"
+	// KindStreamFailed: any other stream error or warning a provider event
+	// reports, without a qualified cause. Reported asynchronously.
+	KindStreamFailed Kind = "stream_failed"
 )
 
 // Error is the only error type the port returns. It deliberately carries no
@@ -53,6 +69,13 @@ var (
 	ErrMismatch       = &Error{Kind: KindMismatch}
 	ErrNotLive        = &Error{Kind: KindNotLive}
 	ErrTruncated      = &Error{Kind: KindTruncated}
+
+	ErrStreamingNotAllowed = &Error{Kind: KindStreamingNotAllowed}
+	ErrBadStreamKey        = &Error{Kind: KindBadStreamKey}
+	ErrDestinationDropped  = &Error{Kind: KindDestinationDropped}
+
+	ErrStreamUpdateRejected = &Error{Kind: KindStreamUpdateRejected}
+	ErrStreamFailed         = &Error{Kind: KindStreamFailed}
 )
 
 // Error implements error with fixed, secret-free text.
@@ -98,7 +121,7 @@ func UnknownOutcome(err error) bool { return KindOf(err) == KindUnknownOutcome }
 // KindMismatch is deliberately not included: a differing room exists.
 func DefinitelyNotApplied(err error) bool {
 	switch KindOf(err) {
-	case KindNotFound, KindConflict, KindRateLimited, KindUnauthorised, KindInvalidProfile, KindInvalidRequest:
+	case KindNotFound, KindConflict, KindRateLimited, KindUnauthorised, KindInvalidProfile, KindInvalidRequest, KindStreamingNotAllowed:
 		return true
 	}
 	return false

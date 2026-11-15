@@ -135,6 +135,143 @@ fixtures `webhook_*.json`, implementation `../webhook.go`)
     can two secrets be active during a rotation? The verifier accepts several
     secrets per account.
 
+Live streaming (`stream.go`, `stream_events.go`; shapes from Daily's public
+REST reference, read 2026-11-14; no fixtures until the real-account run). The
+scripted probe `live-stream-probe.sh` asks questions 34-43 in one run
+(sneat-apps#3585; it makes real calls, so tests and CI never run it). It
+refuses to run under xtrace, takes `CALL_ROOM` only as
+`^grouptest-[a-z0-9-]{1,40}$` and builds request paths only from validated
+parts; prints only each call's HTTP status and the provider's `error` code
+(Daily's documented error types, else `unlisted`), never a response body; builds every body with `jq` from the environment; sends
+`"maxDuration": 600` on every start; and its exit trap stops the call room's
+stream (with and without a body) and deletes its own room.
+
+**GATE: no host wiring (no endpoint, no command caller) may use
+`LiveStreamer` until this probe has run and question 34 is answered "only the
+selected sessions are broadcast", with sanitised evidence recorded here.**
+
+Evidence for question 34 (and 35, 41). The in-call steps need two test
+cameras, A and B, told apart by picture AND sound (each shows and says its
+letter), and an operator who watches the RECEIVED stream at the destination.
+The probe runs four phases on one stream and asks after each for a y/n,
+printed as an `EVIDENCE` line:
+
+| Phase | Selection sent | Counts as evidence only if |
+|---|---|---|
+| start | A | A seen and heard; B NOT seen and NOT heard |
+| update | A+B | both seen and heard (updates apply at all) |
+| update | A | B gone from picture AND sound; A still there (a caller taken off air) |
+| update | B | A gone from picture AND sound; B there (the first person removed) |
+
+Question 34 is answered "only the selected sessions are broadcast" only when
+all four lines read as expected, with the probe output (statuses and
+`EVIDENCE` lines only) and the operator's note of how long each change took
+to show recorded here. Any `n` keeps the gate closed and selects a q34
+fail-closed option. What the probe CANNOT show: how fast or in what order
+the provider applies rapid updates, and whether a timed-out update can take
+effect after a later one (Sheet C, U11); behaviour with more than two
+sessions or at six on air; whether excluded people still appear in a
+recording or in another composition; whether audio of an excluded person can
+leak during the switch (the operator sees only what the 20-second watch
+catches); ejecting a running connection.
+
+**Later step: a clip played into the stream** (owner decision 6, approved
+2026-11-15: backstage `docs/askstage/VIDEO_QUESTIONS_SHEET.md`, Sheet V6;
+inside the same $15 cap, `grouptest-*` rooms, the unlisted YouTube test
+stream, no recording; about 5 streamed minutes, about $0.08). Run it after the
+q34 phases, in the same call:
+1. The host's test page joins the call, plays a 20-second MP4 into a track
+   (`captureStream`) and sends it with `startCustomTrack`. Set `CLIP_SESSION`
+   to that page's session id.
+2. The probe puts only `CLIP_SESSION` on air (`V6-clip`), then A again
+   (`V6-back`), and asks for a y/n after each.
+3. Evidence: on the received stream the clip is seen AND heard, A and B
+   (backstage) are not, and the picture switches back to A.
+4. If any answer is `n`, run the probe again with the host page sharing a
+   browser tab with its sound instead of the custom track (same
+   `CLIP_SESSION`).
+
+If both fail, the owner chooses: clips play on the AskStage page only, or
+wait (the sheet's "If it fails"). The probe does not drive the host page.
+
+Operator notes: never set a `PS4` that names a secret (bash expands it for
+the first traced line, before the probe can refuse xtrace). The retry
+"without `maxDuration`" after a 400 is a real start with no duration cap
+until the exit trap stops it.
+
+34. HIGH RISK, PRIVACY: start `POST /rooms/:name/live-streaming/start` sends
+    `{"instanceId": ..., "endpoints": [{"endpoint": "{url}/{key}"}, ...],
+    "layout": {"preset": "custom", "composition_id": "daily:baseline",
+    "composition_params": {...}, "participants": {"video": [...], "audio": [...]}}}`.
+    Daily's REST schema for the `custom` layout lists only `preset`,
+    `composition_id`, `composition_params` and `session_assets` with
+    `additionalProperties: false`; `participants` is documented for daily-js
+    only. Two failure modes: Daily answers the WHOLE start (and every update)
+    with 400, so no stream starts; or Daily IGNORES the field, so EVERY camera
+    and microphone in the call is broadcast, including people never put on air.
+    The probe must start AND update with one selected and one unselected
+    session and confirm on the received stream that the unselected one is
+    absent. If the field is rejected or ignored, FAIL CLOSED (do not just drop
+    `participants`): (a) a REST-settable selection through `composition_params`
+    if the baseline composition offers one; else (b) for one person on air,
+    `{"preset": "single-participant", "session_id": ...}`; else (c) refuse to
+    stream from the server and start the stream from the host's client
+    (daily-js), where `participants` is documented. If it IS honoured: are its
+    values SESSION ids (as Presence returns) or user ids? The adapter refuses
+    Daily's group selectors (`*`, `owners`, `local`) as on-air ids.
+35. Is `text.content` with `showTextOverlay: true` and
+    `text.align_vertical: "bottom"` the right way to draw the on-stream mark, and
+    does it render the emoji and the two spaces of `🎙️ AskStage.tv  @channel`?
+36. Which answer means "this account cannot live stream" (plan or feature off)?
+    The client maps 403 to `KindStreamingNotAllowed`; a 400 with a specific
+    `info` would stay `KindInvalidRequest`.
+37. What do start / update / stop answer for a room with no call in progress
+    (the client reads 404 as "no call"; stop treats it as success), and does a
+    second start while streaming answer 400?
+38. Does a refused stream key arrive as `streaming.error` with an
+    `rtmp-error ... 'publish' cmd failed` message, and a single dropped
+    destination as `streaming.warning` with `details.endpoints`
+    (`ClassifyStreamEvent`)?
+39. Update `POST /rooms/:name/live-streaming/update` with only `layout`: does it
+    keep the destinations? (Changing destinations needs stop + start; Daily's
+    add/remove-endpoints work only on named room `streaming_endpoints`, which
+    would store the key at the provider, so they are not used.)
+40. Stop with no stream running: the start/update/stop pages document only 200
+    and 400, so a stop with nothing to stop may answer 400, not 404. The client
+    then returns `KindInvalidRequest` rather than success. Once the probe shows
+    the answer, map it (status plus `error`) to success, or keep it. Callers may
+    retry `StopStream` safely in either case (it is idempotent in effect), and
+    SHOULD retry it on `KindUnknownOutcome` so a lost answer does not leave a
+    stream running and billing.
+41. Instance id: every call names one fixed instance per room,
+    `instanceId` = UUIDv5(URL namespace, "meetingus-live-stream:" + room), so a
+    start retried after an unknown outcome cannot open a second stream (the
+    domain default allows 2). The stop page documents no body: does stop accept
+    `{"instanceId"}` and stop exactly that instance (a 400 here would surface as
+    `KindInvalidRequest`, never as silent success)? Does a second start on the
+    same instance answer 400 ("already streaming") or restart it? Rule for
+    callers until answered: after `KindUnknownOutcome` on start, call
+    `StopStream` (or wait for `streaming.started`) before retrying.
+42. Destinations go in direct per-start `endpoints: [{"endpoint": url}]`
+    objects, not `rtmpUrl` (Daily's docs warn against sensitive values in
+    `rtmpUrl`; the REST schema accepts both). Does REST accept a full RTMP URL
+    in `endpoint` without a room `streaming_endpoints` entry (the add/remove
+    pages say names must match room entries; the start page does not)? If not,
+    fall back to `rtmpUrl` and record that Daily's warning applies. When the
+    in-call `endpoints` start answers 400, the probe first retries once
+    without `maxDuration` and once without `layout.participants`; if either
+    succeeds it names that field as refused and stops (FAIL CLOSED). Only when
+    both still answer 400 does it try the `rtmpUrl` form, concludes q42 only
+    if that start succeeds, and then runs the q34 phases on that stream.
+43. `maxDuration`: every start sends it (the port's
+    `StreamStart.MaxDuration`, default `DefaultStreamMaxDuration` = 3 h,
+    bounds 1 min..4 h, whole seconds), so a lost or refused stop costs at most
+    that long rather than Daily's 15000 s default. Does REST accept it on
+    start, and does the stream end when it expires? The probe answers only the
+    first half: the second needs an operator to keep one stream running past
+    its 600 s and watch the destination, which the probe does not do (its
+    trap stops every stream on exit).
+
 ## Answered by the first real Daily run (2026-11-13)
 
 Source: the qualification run report

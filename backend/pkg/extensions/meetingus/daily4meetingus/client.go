@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -60,6 +61,9 @@ type Config struct {
 	Timeout    time.Duration                              // per attempt; 0 = 10s, max 30s
 	Retries    int                                        // idempotent reads only; 0 = 2, negative = none
 	Sleep      func(context.Context, time.Duration) error // backoff wait; nil = timer-based
+	// Logger receives one safe summary line per live-stream call (never a
+	// destination URL or key); nil = no logging.
+	Logger *slog.Logger
 }
 
 // Client implements provider4meetingus.Transport for Daily.
@@ -73,6 +77,7 @@ type Client struct {
 	timeout  time.Duration
 	retries  int
 	sleep    func(context.Context, time.Duration) error
+	log      *slog.Logger
 }
 
 var _ p.Transport = (*Client)(nil)
@@ -101,7 +106,7 @@ func New(cfg Config) (*Client, error) {
 	hc := *cfg.HTTPClient
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	c := &Client{mode: cfg.Mode, base: strings.TrimRight(cfg.BaseURL, "/"), roomHost: cfg.RoomHost, key: cfg.APIKey, http: &hc, now: cfg.Now,
-		timeout: cfg.Timeout, retries: cfg.Retries, sleep: cfg.Sleep}
+		timeout: cfg.Timeout, retries: cfg.Retries, sleep: cfg.Sleep, log: cfg.Logger}
 	if c.timeout <= 0 {
 		c.timeout = defaultTimeout
 	}

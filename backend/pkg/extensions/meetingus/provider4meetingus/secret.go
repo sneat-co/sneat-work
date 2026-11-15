@@ -11,13 +11,22 @@ const redacted = "[redacted]"
 
 // Secret holds a credential value and redacts itself in every formatting,
 // marshaling and logging path. Reveal is the single explicit way out.
-type Secret struct{ value string }
+//
+// The value sits behind a pointer: fmt cannot call Format/String on a Secret
+// held in an UNEXPORTED field of another struct and prints that field by
+// reflection instead, which then shows only a pointer address, never the value.
+type Secret struct{ value *string }
 
 // NewSecret wraps a secret value.
-func NewSecret(value string) Secret { return Secret{value: value} }
+func NewSecret(value string) Secret { return Secret{value: &value} }
 
-// Reveal returns the raw value. Call it only at the point of use.
-func (s Secret) Reveal() string { return s.value }
+// Reveal returns the raw value ("" for a zero Secret). Call it only at the point of use.
+func (s Secret) Reveal() string {
+	if s.value == nil {
+		return ""
+	}
+	return *s.value
+}
 
 // String implements fmt.Stringer.
 func (Secret) String() string { return redacted }

@@ -1,5 +1,6 @@
 // Package daily4meetingus implements provider4meetingus.Transport against the
-// Daily REST API: rooms, entry tokens and presence. It is a new implementation
+// Daily REST API: rooms, entry tokens and presence, and
+// provider4meetingus.LiveStreamer (RTMP live streaming, stream.go). It is a new implementation
 // seeded from the frozen daily4commitius client; it imports nothing from it.
 //
 // No real account was available when this was written. Request and response
