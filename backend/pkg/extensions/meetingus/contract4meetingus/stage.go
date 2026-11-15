@@ -75,8 +75,10 @@ type StageTurn struct {
 //     EndsAt must be after the change time and at most MaxTurn later. The
 //     running turn is then sent again unchanged until it is cleared.
 //   - A PromptID names one invitation: sent again with another person or
-//     question, or after it was accepted, it is refused. A second try after
-//     expiry (sheet D25) needs a new PromptID.
+//     question, or while the turn it started is still stored, it is refused.
+//     Once that turn is cleared the room keeps no memory of the PromptID and
+//     does not refuse it: the product must use a new PromptID for every
+//     invitation, including a second try after expiry (sheet D25).
 //
 // Removal is not atomic with the stage: SetStageInTx and the room's
 // RevokeInTx both read the room record, so they cannot share one

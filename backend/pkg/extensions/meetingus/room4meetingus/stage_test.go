@@ -330,3 +330,28 @@ func TestStageSurvivesARollover(t *testing.T) {
 		t.Fatalf("%+v\n%+v", r, before)
 	}
 }
+
+// Sheet C regression: a room that never had a stage stays stored without a
+// "stage" field after a rollover to a new epoch, with every other field
+// unchanged.
+func TestNoStageRoomStaysWithoutStageAfterRollover(t *testing.T) {
+	want := []string{"createdAt", "currentEpoch", "meetingID", "meetingKey", "product", "spaceID"}
+	e, _, _ := twoConnected(t)
+	if got := e.roomFields(); !slices.Equal(got, want) {
+		t.Fatalf("after entry: %v, want %v", got, want)
+	}
+	before := e.room()
+	e.editGate(func(g *GateRecord) { g.Provider.State = ProviderFailed })
+	e.mustAdmit("u1", 3)
+	r := e.room()
+	if r.CurrentEpoch != 2 || r.Stage != nil {
+		t.Fatalf("%+v", r)
+	}
+	if got := e.roomFields(); !slices.Equal(got, want) {
+		t.Fatalf("after rollover: %v, want %v", got, want)
+	}
+	r.CurrentEpoch = before.CurrentEpoch
+	if !reflect.DeepEqual(r, before) {
+		t.Fatalf("%+v\n%+v", r, before)
+	}
+}
