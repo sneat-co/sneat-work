@@ -139,8 +139,10 @@ Live streaming (`stream.go`, `stream_events.go`; shapes from Daily's public
 REST reference, read 2026-11-14; no fixtures until the real-account run). The
 scripted probe `live-stream-probe.sh` asks questions 34-43 in one run
 (sneat-apps#3585; it makes real calls, so tests and CI never run it). It
-prints only each call's HTTP status and the provider's `error` code, never a
-response body; builds every body with `jq` from the environment; sends
+refuses to run under xtrace, takes `CALL_ROOM` only as
+`^grouptest-[a-z0-9-]{1,40}$` and builds request paths only from validated
+parts; prints only each call's HTTP status and the provider's `error` code
+(Daily's documented error types, else `unlisted`), never a response body; builds every body with `jq` from the environment; sends
 `"maxDuration": 600` on every start; and its exit trap stops the call room's
 stream (with and without a body) and deletes its own room.
 
@@ -231,14 +233,20 @@ catches); ejecting a running connection.
     `rtmpUrl`; the REST schema accepts both). Does REST accept a full RTMP URL
     in `endpoint` without a room `streaming_endpoints` entry (the add/remove
     pages say names must match room entries; the start page does not)? If not,
-    fall back to `rtmpUrl` and record that Daily's warning applies. The probe
-    tries the `rtmpUrl` form only when the in-call `endpoints` start answers
-    400, and then runs the q34 phases on that stream.
+    fall back to `rtmpUrl` and record that Daily's warning applies. When the
+    in-call `endpoints` start answers 400, the probe first retries once
+    without `maxDuration` and once without `layout.participants`; if either
+    succeeds it names that field as refused and stops (FAIL CLOSED). Only when
+    both still answer 400 does it try the `rtmpUrl` form, concludes q42 only
+    if that start succeeds, and then runs the q34 phases on that stream.
 43. `maxDuration`: every start sends it (the port's
     `StreamStart.MaxDuration`, default `DefaultStreamMaxDuration` = 3 h,
     bounds 1 min..4 h, whole seconds), so a lost or refused stop costs at most
     that long rather than Daily's 15000 s default. Does REST accept it on
-    start, and does the stream end when it expires?
+    start, and does the stream end when it expires? The probe answers only the
+    first half: the second needs an operator to keep one stream running past
+    its 600 s and watch the destination, which the probe does not do (its
+    trap stops every stream on exit).
 
 ## Answered by the first real Daily run (2026-11-13)
 
