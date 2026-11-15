@@ -22,7 +22,7 @@ by `meetingus.ModuleWithRoom(...)`; `meetingus.Module()` is unchanged.
 | `ext/meetingus/roomSweeps/{digest(product,space,meeting,epoch)}` | `SweepRecord`: the lifecycle work queue, one per epoch with work due (F11) |
 | `ext/meetingus/roomSweepsParked/{same id}` | `SweepRecord` with `parkedAt`: a queue row resting after `MaxSweepAttempts` failed sweeps (restored by Tick every `ParkedRetryAfter`, or by `RequeueParked`), or an invalid one (never restored automatically) |
 
-**Stage (AskStage storage sheet C, owner decision 7, 2026-11-14).**
+**Stage (AskStage storage sheet C, owner decision 7, 2026-11-14; turn end approved 2026-11-15).**
 `RoomRecord.stage` = `{onAir: [≤6 user ids], prompt?: {promptID, userID,
 questionID, expiresAt}, turn?: {userID, promptID, endsAt}, rev, by, at}`,
 exactly as in backstage `docs/askstage/STORAGE_SHEETS.md` Appendix C. It is
@@ -32,8 +32,13 @@ with the same six fields as before (`TestRoomRecordWithoutStageIsUnchanged`).
 A change replaces the whole stage, names the `rev` it read (a stale one is
 `ErrStageConflict`), and needs a room someone entered (`ErrNoRoom`). The room
 sets `expiresAt` = change time + 30 s and keeps it while the same `promptID`
-is sent again. A new epoch carries the stage over. Shape only is checked
-here; who may change it is AskStage's (C3). No host wiring yet, and the
+is sent again (with the same person and question; otherwise
+`ErrStageTransition`). A turn names someone on air and starts only by
+accepting the open, unexpired prompt (T9, which clears it), ending within
+`MaxTurn` (4 h); the running turn is carried unchanged. A new epoch carries
+the whole stage over. Shape and these transitions are checked here; who may
+change the stage is AskStage's (C3). Stage changes and `RevokeInTx` cannot
+share a transaction (take off air first, then revoke). No host wiring yet, and the
 provider is not told by this package. The sheet's attendee fields
 (`removed`, `consents.broadcast`, `consentLog`) are NOT built: today's
 layout has no attendee record (owner question, sneat-work PR text).

@@ -15,6 +15,10 @@ const (
 	MaxOnAir = 6
 	// PromptTTL is how long a "come on air" prompt waits for an answer.
 	PromptTTL = 30 * time.Second
+	// MaxTurn bounds a caller's turn when it starts: its end must be after
+	// the change time and at most MaxTurn later. A sanity window, not a
+	// product setting (the show's callerSeconds is far shorter).
+	MaxTurn = 4 * time.Hour
 )
 
 var (
@@ -22,6 +26,10 @@ var (
 	ErrStageConflict = errors.New("meetingus: stage changed since it was read")
 	// ErrNoRoom: the meeting has no room record yet (nobody has entered).
 	ErrNoRoom = errors.New("meetingus: no room for this meeting")
+	// ErrStageTransition: the change does not follow from the stored stage
+	// (a turn that is not the acceptance of the open prompt, a prompt id
+	// reused for another person or question, a running turn moved).
+	ErrStageTransition = errors.New("meetingus: stage change does not follow from the stored stage")
 )
 
 // Stage is the room's stage (sheet C "stage"): who is on air, the open
@@ -58,7 +66,22 @@ type StageTurn struct {
 // revision the caller read (0 before the first change); a stage that moved
 // on since is refused with ErrStageConflict and nothing is written. The
 // prompt's ExpiresAt is ignored (the room sets it). Who may change the stage
-// is the product's decision (sheet C3); the room checks only the shape.
+// is the product's decision (sheet C3); the room checks the shape and the
+// transition from the stored stage:
+//   - Turn.UserID must be in OnAir, so taking the turn's person off air
+//     (T10) clears the turn in the same change.
+//   - A turn starts only as the acceptance of the open, unexpired prompt for
+//     the same person and PromptID (T9); that change clears the prompt, and
+//     EndsAt must be after the change time and at most MaxTurn later. The
+//     running turn is then sent again unchanged until it is cleared.
+//   - A PromptID names one invitation: sent again with another person or
+//     question, or after it was accepted, it is refused. A second try after
+//     expiry (sheet D25) needs a new PromptID.
+//
+// Removal is not atomic with the stage: SetStageInTx and the room's
+// RevokeInTx both read the room record, so they cannot share one
+// transaction. The product takes the person off air first, then revokes, and
+// the room does not refuse a revoked person in OnAir, Prompt or Turn.
 type StageChange struct {
 	Subject
 	Rev    int

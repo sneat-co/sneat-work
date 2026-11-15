@@ -3,6 +3,7 @@ package room4meetingus
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
@@ -13,7 +14,8 @@ import (
 var _ c.RoomStage = (*Service)(nil)
 
 // validStageChange checks the shape of ch (sheet C): valid ids, at most
-// c.MaxOnAir distinct people on air, complete prompt and turn.
+// c.MaxOnAir distinct people on air, complete prompt and turn, and the turn's
+// person on air.
 func validStageChange(ch c.StageChange) bool {
 	if ch.Rev < 0 || !idPattern.MatchString(ch.By) || len(ch.OnAir) > c.MaxOnAir {
 		return false
@@ -26,10 +28,45 @@ func validStageChange(ch c.StageChange) bool {
 	if pr := ch.Prompt; pr != nil && !allIDs(pr.PromptID, pr.UserID, pr.QuestionID) {
 		return false
 	}
-	if tu := ch.Turn; tu != nil && (!allIDs(tu.UserID, tu.PromptID) || tu.EndsAt.IsZero()) {
+	if tu := ch.Turn; tu != nil && (!allIDs(tu.UserID, tu.PromptID) || tu.EndsAt.IsZero() || !slices.Contains(ch.OnAir, tu.UserID)) {
 		return false
 	}
 	return true
+}
+
+// stageTransition checks that ch follows from the stored stage prev at now:
+//   - a promptID names one invitation: re-sent, it keeps its person and
+//     question; once accepted it is not reopened;
+//   - the running turn (same promptID) is carried unchanged;
+//   - a new turn is the acceptance of the open, unexpired prompt for the same
+//     person (T9): the prompt is cleared in that change, and the turn ends
+//     after now and at most c.MaxTurn later (else ErrInvalidRequest).
+func stageTransition(prev c.Stage, ch c.StageChange, now time.Time) error {
+	if pr := ch.Prompt; pr != nil {
+		if old := prev.Prompt; old != nil && old.PromptID == pr.PromptID && (old.UserID != pr.UserID || old.QuestionID != pr.QuestionID) {
+			return c.ErrStageTransition
+		}
+		if prev.Turn != nil && prev.Turn.PromptID == pr.PromptID {
+			return c.ErrStageTransition
+		}
+	}
+	tu := ch.Turn
+	if tu == nil {
+		return nil
+	}
+	if old := prev.Turn; old != nil && old.PromptID == tu.PromptID {
+		if old.UserID != tu.UserID || !old.EndsAt.Equal(tu.EndsAt) {
+			return c.ErrStageTransition
+		}
+		return nil
+	}
+	if pr := prev.Prompt; pr == nil || pr.PromptID != tu.PromptID || pr.UserID != tu.UserID || now.After(pr.ExpiresAt) || ch.Prompt != nil {
+		return c.ErrStageTransition
+	}
+	if !tu.EndsAt.After(now) || tu.EndsAt.After(now.Add(c.MaxTurn)) {
+		return ErrInvalidRequest
+	}
+	return nil
 }
 
 func allIDs(ids ...string) bool {
@@ -68,6 +105,9 @@ func (s *Service) SetStageInTx(ctx context.Context, tx dal.ReadwriteTransaction,
 		return c.Stage{}, c.ErrStageConflict
 	}
 	now := s.now()
+	if err := stageTransition(prev, ch, now); err != nil {
+		return c.Stage{}, err
+	}
 	st := c.Stage{OnAir: append([]string{}, ch.OnAir...), Rev: prev.Rev + 1, By: ch.By, At: now}
 	if ch.Prompt != nil {
 		pr := *ch.Prompt
