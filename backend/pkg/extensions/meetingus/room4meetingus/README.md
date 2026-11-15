@@ -11,7 +11,7 @@ by `meetingus.ModuleWithRoom(...)`; `meetingus.Module()` is unchanged.
 
 | Path | Record |
 |---|---|
-| `spaces/{s}/ext/meetingus/rooms/{product~meetingID}` | `RoomRecord`: current epoch, canonical meeting key |
+| `spaces/{s}/ext/meetingus/rooms/{product~meetingID}` | `RoomRecord`: current epoch, canonical meeting key; optional `stage` (below) |
 | `.../rooms/{id}/epochs/{e}` | `GateRecord`: the serialisation point of an epoch (meeting key, room name, provider state, participants, open admissions, credential ledger, connections) |
 | `.../epochs/{e}/admissions/{attemptID}` | `AdmissionRecord` |
 | `.../rooms/{id}/revocations/{userID}` | `RevocationRecord`: the product revoked the person (C3); permanent for the meeting, across epochs |
@@ -21,6 +21,22 @@ by `meetingus.ModuleWithRoom(...)`; `meetingus.Module()` is unchanged.
 | `ext/meetingus/roomLocators/{digest(account,mode,room)}` | `LocatorRecord`: provider room name back to room and epoch |
 | `ext/meetingus/roomSweeps/{digest(product,space,meeting,epoch)}` | `SweepRecord`: the lifecycle work queue, one per epoch with work due (F11) |
 | `ext/meetingus/roomSweepsParked/{same id}` | `SweepRecord` with `parkedAt`: a queue row resting after `MaxSweepAttempts` failed sweeps (restored by Tick every `ParkedRetryAfter`, or by `RequeueParked`), or an invalid one (never restored automatically) |
+
+**Stage (AskStage storage sheet C, owner decision 7, 2026-11-14).**
+`RoomRecord.stage` = `{onAir: [≤6 user ids], prompt?: {promptID, userID,
+questionID, expiresAt}, turn?: {userID, promptID, endsAt}, rev, by, at}`,
+exactly as in backstage `docs/askstage/STORAGE_SHEETS.md` Appendix C. It is
+written only through `c.RoomStage` (`SetStageInTx` / `SetStage`, read with
+`Stage`), which CommittedMe never calls, so a CommittedMe room is stored
+with the same six fields as before (`TestRoomRecordWithoutStageIsUnchanged`).
+A change replaces the whole stage, names the `rev` it read (a stale one is
+`ErrStageConflict`), and needs a room someone entered (`ErrNoRoom`). The room
+sets `expiresAt` = change time + 30 s and keeps it while the same `promptID`
+is sent again. A new epoch carries the stage over. Shape only is checked
+here; who may change it is AskStage's (C3). No host wiring yet, and the
+provider is not told by this package. The sheet's attendee fields
+(`removed`, `consents.broadcast`, `consentLog`) are NOT built: today's
+layout has no attendee record (owner question, sneat-work PR text).
 
 The canonical `Meeting` (`spaces/{s}/ext/{product}/meetings/{meetingID}`) is
 created through the product's factory when absent, with the session roster's
