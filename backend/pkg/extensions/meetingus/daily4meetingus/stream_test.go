@@ -111,9 +111,27 @@ func TestStartStreamBody(t *testing.T) {
 	}
 	want := `{"instanceId":"` + instanceID + `","layout":{"composition_id":"daily:baseline","composition_params":{"showTextOverlay":true,"text.align_vertical":"bottom","text.content":"` + mark + `"},` +
 		`"participants":{"audio":["sess-a","sess-b"],"video":["sess-a","sess-b"]},"preset":"custom"},` +
-		`"endpoints":[{"endpoint":"` + rtmpURL + "/" + rtmpKey + `"},{"endpoint":"rtmp://b.example.test/app/` + rtmpKey2 + `"}]}`
+		`"endpoints":[{"endpoint":"` + rtmpURL + "/" + rtmpKey + `"},{"endpoint":"rtmp://b.example.test/app/` + rtmpKey2 + `"}],"maxDuration":10800}`
 	if g := normalise(t, []byte(s.reqs[0].body)); g != normalise(t, []byte(want)) {
 		t.Fatalf("body\n got: %s\nwant: %s", g, want)
+	}
+}
+
+// A lost or refused stop must not leave a stream billing for the provider's
+// default 15000 s: every start carries the port's cap, in seconds.
+func TestStartStreamSendsMaxDuration(t *testing.T) {
+	s := &streamServer{}
+	r := startReq()
+	r.MaxDuration = 10 * time.Minute
+	if err := streamClient(t, s, nil).StartStream(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(s.reqs[0].body, `"maxDuration":600`) {
+		t.Fatal(s.reqs[0].body)
+	}
+	r.MaxDuration = 5 * time.Hour
+	if err := streamClient(t, s, nil).StartStream(context.Background(), r); !errors.Is(err, p.ErrInvalidRequest) || len(s.reqs) != 1 {
+		t.Fatalf("over the cap: %v, %d requests", err, len(s.reqs))
 	}
 }
 

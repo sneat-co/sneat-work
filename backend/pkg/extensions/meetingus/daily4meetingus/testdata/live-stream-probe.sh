@@ -1,103 +1,206 @@
 #!/usr/bin/env bash
-# Real-account probe for the PROVISIONAL live-streaming questions 34-38, 40-42
-# in README.md. NOT run by tests or CI: it is executed once by the
+# Real-account probe for the PROVISIONAL live-streaming questions 34-43 in
+# README.md. NOT run by tests or CI: it is executed once by the
 # sneat-apps#3585 real-account run, with a TEST Daily key.
 #
 # Required environment:
 #   DAILY_API_KEY   test account API key (read from the environment only)
 #   RTMP_URL        ingest URL of a test destination, without the key
 #   RTMP_KEY        a VALID stream key for RTMP_URL
-# Optional (for the in-call steps, from a call the #3585 script keeps open):
+# Optional (the in-call steps, from a call the #3585 script keeps open; they
+# need an interactive terminal, because an operator records the evidence):
 #   CALL_ROOM       a grouptest-* room with a call in progress
-#   SESSION_IDS     comma-separated provider session ids in that call to put ON
-#                   air; keep at least one OTHER camera in the call off air and
-#                   confirm on the received stream that it is absent (q34)
+#   SESSION_A       provider session id of test camera A in that call
+#   SESSION_B       provider session id of test camera B in that call
+#                   (A and B must be told apart by picture AND sound, for
+#                   example each holds up and says its letter)
+#   OBSERVE_HINT    optional free text shown at each observation prompt
 #
-# Secrets never reach the process list (curl reads its header and body on
-# stdin) and every printed answer has RTMP_URL, RTMP_KEY and the API key
-# replaced by [redacted]. Rooms it creates are named grouptest-* and deleted.
+# Output: for every call, ONLY the label, the HTTP status and the provider's
+# `error` code (when it is a short token). No response body is ever printed,
+# so an echoed destination or key cannot leak in any encoding. Secrets never
+# reach the process list: request bodies are built by jq from $ENV and piped
+# to curl, and curl's headers come from a process-substitution config file.
+# Every start sends "maxDuration": 600, and the EXIT trap stops the CALL_ROOM
+# stream (with and without a body) and deletes the probe room.
 set -euo pipefail
 
 : "${DAILY_API_KEY:?}" "${RTMP_URL:?}" "${RTMP_KEY:?}"
+export DAILY_API_KEY RTMP_URL RTMP_KEY
+command -v jq >/dev/null || { echo "jq is required" >&2; exit 2; }
 API="https://api.daily.co/v1"
 BAD_KEY="probe-invalid-key-$RANDOM$RANDOM"
+MAX_DURATION=600
 
-redact() {
-	local s=$1 x
+# STATUS and ERR hold the outcome of the last call.
+STATUS="" ERR=""
+
+# cfgq S: S quoted as a curl config string (\ and " escaped).
+cfgq() {
+	local s=${1//\\/\\\\}
+	printf '"%s"' "${s//\"/\\\"}"
+}
+
+# safe_code BODY: the provider's `error` field if it is a short token that
+# contains no secret, else "-". Nothing else from BODY is ever used.
+safe_code() {
+	local code x
+	code=$(printf '%s' "$1" | jq -r 'if type == "object" and (.error | type) == "string" then .error else "" end' 2>/dev/null || true)
+	if ! printf '%s' "$code" | grep -Eq '^[A-Za-z0-9_.-]{1,64}$'; then
+		printf -- '-'
+		return
+	fi
 	for x in "$DAILY_API_KEY" "$RTMP_KEY" "$RTMP_URL" "$BAD_KEY"; do
-		s=${s//"$x"/[redacted]}
+		case $code in *"$x"*) printf -- '-'; return ;; esac
 	done
-	printf '%s\n' "$s"
+	printf '%s' "$code"
 }
 
-# call LABEL METHOD PATH [BODY]: prints "LABEL -> status body" (redacted).
+# call LABEL METHOD PATH [BODY_FUNCTION ARGS...]: sends the request (the body
+# is the stdout of BODY_FUNCTION) and prints "LABEL -> HTTP status error=code".
 call() {
-	local label=$1 method=$2 path=$3 body=${4:-} out
-	out=$({
-		printf 'header = "Authorization: Bearer %s"\n' "$DAILY_API_KEY"
+	local label=$1 method=$2 path=$3 out
+	shift 3
+	local cfg
+	cfg=$(
+		printf 'header = %s\n' "$(cfgq "Authorization: Bearer $DAILY_API_KEY")"
 		printf 'header = "Content-Type: application/json"\n'
-		printf 'request = "%s"\n' "$method"
-		printf 'url = "%s%s"\n' "$API" "$path"
-		printf 'write-out = " [HTTP %%{http_code}]"\n'
+		printf 'request = %s\n' "$(cfgq "$method")"
+		printf 'url = %s\n' "$(cfgq "$API$path")"
+		printf 'write-out = "\\n%%{http_code}"\n'
 		printf 'silent\n'
-		if [ -n "$body" ]; then
-			# the body is passed as a config string; escape \ and "
-			local esc=${body//\\/\\\\}
-			esc=${esc//\"/\\\"}
-			printf 'data = "%s"\n' "$esc"
-		fi
-	} | curl --config - || true)
-	redact "$label -> $out"
+	)
+	if [ $# -gt 0 ]; then
+		out=$("$@" | curl --config <(printf '%s\n' "$cfg") --data-binary @- || true)
+	else
+		out=$(curl --config <(printf '%s\n' "$cfg") </dev/null || true)
+	fi
+	STATUS=${out##*$'\n'}
+	case $STATUS in [0-9][0-9][0-9]) ;; *) STATUS="000" ;; esac
+	ERR=$(safe_code "${out%$'\n'*}")
+	out="" # the body is dropped here, unprinted
+	printf '%s -> HTTP %s error=%s\n' "$label" "$STATUS" "$ERR"
 }
 
-layout() { # layout PARTICIPANTS_JSON_OR_EMPTY
-	local parts=""
-	[ -n "$1" ] && parts=",\"participants\":{\"video\":$1,\"audio\":$1}"
-	printf '{"preset":"custom","composition_id":"daily:baseline","composition_params":{"showTextOverlay":true,"text.content":"🎙️ AskStage.tv  @probe","text.align_vertical":"bottom"}%s}' "$parts"
-}
-
-# instance id exactly as the client derives it (UUIDv5, URL namespace)
+# instance ROOM: the instance id exactly as the client derives it.
 instance() { python3 -c 'import sys,uuid; print(uuid.uuid5(uuid.NAMESPACE_URL, "meetingus-live-stream:" + sys.argv[1]))' "$1"; }
-eps() { local out="" t; for t in "$@"; do out+="${out:+,}{\"endpoint\":\"$t\"}"; done; printf '[%s]' "$out"; }
-start_body() { # start_body ROOM PARTICIPANTS_JSON_OR_EMPTY TARGET...
-	local r=$1 parts=$2; shift 2
-	printf '{"instanceId":"%s","endpoints":%s,"layout":%s}' "$(instance "$r")" "$(eps "$@")" "$(layout "$parts")"
-}
-stop_body() { printf '{"instanceId":"%s"}' "$(instance "$1")"; }
 
-target="${RTMP_URL%/}/$RTMP_KEY"
-bad_target="${RTMP_URL%/}/$BAD_KEY"
+# layout_jq: a jq expression for the layout; $parts is null (no selection) or
+# an array of session ids sent as both the video and the audio allow-list.
+# shellcheck disable=SC2016 # jq variables, expanded by jq
+layout_jq='{preset: "custom", composition_id: "daily:baseline",
+	composition_params: {showTextOverlay: true, "text.content": "🎙️ AskStage.tv  @probe", "text.align_vertical": "bottom"}}
+	+ (if $parts == null then {} else {participants: {video: $parts, audio: $parts}} end)'
+
+# target_jq: the joined destination, from the environment (never argv).
+# $bad selects the deliberately invalid key, which is not a secret.
+# shellcheck disable=SC2016 # jq variables, expanded by jq
+target_jq='($ENV.RTMP_URL | rtrimstr("/")) + "/" + (if $bad then $bad_key else $ENV.RTMP_KEY end)'
+
+# parts_json [ID...]: a JSON array of the given session ids, or null.
+parts_json() { if [ $# -eq 0 ]; then echo null; else jq -cn '$ARGS.positional' --args "$@"; fi; }
+
+# start_body ROOM FORM PARTS_JSON TARGETS: FORM is "endpoints" or "rtmpUrl";
+# TARGETS is "good", "bad" or "good+bad".
+start_body() {
+	jq -cn --arg inst "$(instance "$1")" --arg form "$2" --argjson parts "$3" --arg which "$4" \
+		--arg bad_key "$BAD_KEY" --argjson max "$MAX_DURATION" "
+		def target(\$bad): $target_jq;
+		[ (if \$which != \"bad\" then target(null) else empty end),
+		  (if \$which != \"good\" then target(\$bad_key) else empty end) ] as \$t
+		| {instanceId: \$inst, maxDuration: \$max, layout: ($layout_jq)}
+		+ (if \$form == \"rtmpUrl\" then {rtmpUrl: \$t} else {endpoints: [\$t[] | {endpoint: .}]} end)"
+}
+update_body() { jq -cn --arg inst "$(instance "$1")" --argjson parts "$2" "{instanceId: \$inst, layout: ($layout_jq)}"; }
+stop_body() { jq -cn --arg inst "$(instance "$1")" '{instanceId: $inst}'; }
+room_body() { jq -cn --arg name "$1" --argjson exp "$(($(date +%s) + 900))" '{name: $name, privacy: "private", properties: {exp: $exp}}'; }
+
+# observe ID QUESTION: the operator answers y or n after watching the received
+# stream; the answer is printed as an EVIDENCE line (README "Evidence").
+observe() {
+	local answer=""
+	while :; do
+		printf '\n  OBSERVE %s: %s\n  (watch the RECEIVED stream for at least 20 s; check picture AND sound%s) [y/n]: ' \
+			"$1" "$2" "${OBSERVE_HINT:+; $OBSERVE_HINT}" >/dev/tty
+		# no answer (end of input): stop here; the EXIT trap stops the stream
+		read -r answer </dev/tty || { echo "no answer at $1: aborted" >&2; exit 1; }
+		case $answer in y | n) break ;; esac
+	done
+	printf 'EVIDENCE %s %s: %s\n' "$1" "$2" "$answer"
+}
 
 room="grouptest-probe-$(date +%s)"
-call "create $room" POST /rooms "{\"name\":\"$room\",\"privacy\":\"private\",\"properties\":{\"exp\":$(($(date +%s) + 900))}}"
-trap 'call "delete $room" DELETE "/rooms/$room"' EXIT
+in_call=""
+cleanup() {
+	set +e
+	if [ -n "$in_call" ]; then
+		call "trap: stop $in_call with instanceId" POST "/rooms/$in_call/live-streaming/stop" stop_body "$in_call"
+		call "trap: stop $in_call without body" POST "/rooms/$in_call/live-streaming/stop"
+	fi
+	call "trap: delete $room" DELETE "/rooms/$room"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+call "create $room" POST /rooms room_body "$room"
 
 echo "== Q37/Q40/Q41/Q42: no call in progress"
-call "Q37/Q42 start, no call, no participants" POST "/rooms/$room/live-streaming/start" "$(start_body "$room" "" "$target")"
-call "Q34 start, no call, WITH participants" POST "/rooms/$room/live-streaming/start" "$(start_body "$room" '["x"]' "$target")"
-call "Q37 update, no call" POST "/rooms/$room/live-streaming/update" "{\"instanceId\":\"$(instance "$room")\",\"layout\":$(layout "")}"
-call "Q40/Q41 stop with instanceId, no stream" POST "/rooms/$room/live-streaming/stop" "$(stop_body "$room")"
+call "Q37/Q42 start, no call, no participants" POST "/rooms/$room/live-streaming/start" start_body "$room" endpoints null good
+call "Q34 start, no call, WITH participants" POST "/rooms/$room/live-streaming/start" start_body "$room" endpoints '["x"]' good
+call "Q37 update, no call" POST "/rooms/$room/live-streaming/update" update_body "$room" null
+call "Q40/Q41 stop with instanceId, no stream" POST "/rooms/$room/live-streaming/stop" stop_body "$room"
 call "Q40 stop without body, no stream" POST "/rooms/$room/live-streaming/stop"
-call "Q36 start on an absent room" POST "/rooms/grouptest-absent-$RANDOM/live-streaming/start" "$(start_body "grouptest-absent" "" "$target")"
+absent="grouptest-absent-$RANDOM"
+call "Q36 start on an absent room" POST "/rooms/$absent/live-streaming/start" start_body "$absent" endpoints null good
 
-if [ -n "${CALL_ROOM:-}" ] && [ -n "${SESSION_IDS:-}" ]; then
-	case $CALL_ROOM in grouptest-*) ;; *) echo "CALL_ROOM must be grouptest-*" >&2; exit 2 ;; esac
-	ids="[\"${SESSION_IDS//,/\",\"}\"]"
-	inst=$(instance "$CALL_ROOM")
-	echo "== Q34/Q35/Q42: in call $CALL_ROOM — CHECK the received stream: only SESSION_IDS visible/audible, overlay shown"
-	call "Q34/Q42 start WITH participants (endpoints form)" POST "/rooms/$CALL_ROOM/live-streaming/start" "$(start_body "$CALL_ROOM" "$ids" "$target")"
-	call "Q41 second start, same instance" POST "/rooms/$CALL_ROOM/live-streaming/start" "$(start_body "$CALL_ROOM" "$ids" "$target")"
-	call "Q34/Q39 update, same selection" POST "/rooms/$CALL_ROOM/live-streaming/update" "{\"instanceId\":\"$inst\",\"layout\":$(layout "$ids")}"
-	call "Q41 stop with instanceId (CHECK the stream ends)" POST "/rooms/$CALL_ROOM/live-streaming/stop" "$(stop_body "$CALL_ROOM")"
-	call "stop without body (cleanup)" POST "/rooms/$CALL_ROOM/live-streaming/stop"
-	echo "== Q42 fallback only if the endpoints form was refused: rtmpUrl form"
-	call "Q42 start, rtmpUrl form" POST "/rooms/$CALL_ROOM/live-streaming/start" "{\"instanceId\":\"$inst\",\"rtmpUrl\":[\"$target\"],\"layout\":$(layout "$ids")}"
-	call "stop" POST "/rooms/$CALL_ROOM/live-streaming/stop" "$(stop_body "$CALL_ROOM")"
-	echo "== Q38: bad key (watch the webhook log for streaming.error / streaming.warning)"
-	call "Q38 start, bad key" POST "/rooms/$CALL_ROOM/live-streaming/start" "$(start_body "$CALL_ROOM" "$ids" "$bad_target")"
-	call "stop" POST "/rooms/$CALL_ROOM/live-streaming/stop" "$(stop_body "$CALL_ROOM")"
-	call "Q38 start, good + bad key" POST "/rooms/$CALL_ROOM/live-streaming/start" "$(start_body "$CALL_ROOM" "$ids" "$target" "$bad_target")"
-	call "stop" POST "/rooms/$CALL_ROOM/live-streaming/stop" "$(stop_body "$CALL_ROOM")"
-else
-	echo "== skipped in-call steps (set CALL_ROOM and SESSION_IDS)"
+if [ -z "${CALL_ROOM:-}" ]; then
+	echo "== skipped in-call steps (set CALL_ROOM, SESSION_A and SESSION_B)"
+	exit 0
 fi
+case $CALL_ROOM in grouptest-*) ;; *) echo "CALL_ROOM must be grouptest-*" >&2; exit 2 ;; esac
+: "${SESSION_A:?}" "${SESSION_B:?}"
+[ "$SESSION_A" != "$SESSION_B" ] || { echo "SESSION_A and SESSION_B must differ" >&2; exit 2; }
+(exec </dev/tty) 2>/dev/null || { echo "the in-call steps need an interactive terminal (an operator records the evidence)" >&2; exit 2; }
+A=$(parts_json "$SESSION_A") AB=$(parts_json "$SESSION_A" "$SESSION_B") B=$(parts_json "$SESSION_B")
+in_call=$CALL_ROOM
+s="/rooms/$CALL_ROOM/live-streaming"
+
+echo "== Q34/Q42: in call $CALL_ROOM, start with ONLY A selected (endpoints form)"
+form=endpoints
+call "Q34/Q42 start, A only, endpoints form" POST "$s/start" start_body "$CALL_ROOM" endpoints "$A" good
+if [ "$STATUS" = 400 ]; then
+	# Q42's documented failure: the endpoints form is refused. Only then try
+	# the rtmpUrl form, to which Daily's warning on sensitive values applies.
+	echo "== Q42: the endpoints form was refused (400 $ERR) -> rtmpUrl form"
+	form=rtmpUrl
+	call "Q42 start, A only, rtmpUrl form" POST "$s/start" start_body "$CALL_ROOM" rtmpUrl "$A" good
+fi
+if [ "${STATUS:0:1}" != 2 ]; then
+	echo "== no stream started (HTTP $STATUS error=$ERR): Q34 is unanswered; FAIL CLOSED (README q34)"
+	exit 1
+fi
+echo "== form in use: $form"
+observe Q34-start "the stream is live, A is seen and heard, B is NOT seen and NOT heard"
+observe Q35 "the overlay reads exactly '🎙️ AskStage.tv  @probe' at the bottom"
+call "Q41 second start, same instance" POST "$s/start" start_body "$CALL_ROOM" "$form" "$A" good
+observe Q41-second-start "still exactly one stream at the destination, unchanged"
+
+echo "== Q34/Q39: update adds B"
+call "Q34 update, A+B" POST "$s/update" update_body "$CALL_ROOM" "$AB"
+observe Q34-update-add "A AND B are both seen and heard"
+echo "== Q34: update REMOVES B (the host takes a caller off air)"
+call "Q34 update, A only (B removed)" POST "$s/update" update_body "$CALL_ROOM" "$A"
+observe Q34-update-remove-B "B is NO LONGER seen and NO LONGER heard; A still is"
+echo "== Q34: update swaps to B only (the first-selected person is removed)"
+call "Q34 update, B only (A removed)" POST "$s/update" update_body "$CALL_ROOM" "$B"
+observe Q34-update-remove-A "A is NO LONGER seen and NO LONGER heard; B is"
+
+call "Q41 stop with instanceId" POST "$s/stop" stop_body "$CALL_ROOM"
+observe Q41-stop "the stream ENDED at the destination"
+call "stop without body (cleanup)" POST "$s/stop"
+
+echo "== Q38: bad key (watch the webhook log for streaming.error / streaming.warning)"
+call "Q38 start, bad key" POST "$s/start" start_body "$CALL_ROOM" "$form" "$A" bad
+call "stop" POST "$s/stop" stop_body "$CALL_ROOM"
+call "Q38 start, good + bad key" POST "$s/start" start_body "$CALL_ROOM" "$form" "$A" good+bad
+call "stop" POST "$s/stop" stop_body "$CALL_ROOM"

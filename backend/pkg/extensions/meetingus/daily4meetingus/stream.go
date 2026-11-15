@@ -29,6 +29,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	p "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/provider4meetingus"
 )
@@ -155,10 +156,11 @@ func (c *Client) StartStream(ctx context.Context, req p.StreamStart) (err error)
 		endpoints[i] = streamEndpoint{d.Target().Reveal()}
 	}
 	return c.streamCall(ctx, op, req.Room, "start", struct {
-		InstanceID string           `json:"instanceId"`
-		Endpoints  []streamEndpoint `json:"endpoints"`
-		Layout     streamLayout     `json:"layout"`
-	}{streamInstanceID(req.Room), endpoints, layoutOf(req.Layout)})
+		InstanceID  string           `json:"instanceId"`
+		Endpoints   []streamEndpoint `json:"endpoints"`
+		Layout      streamLayout     `json:"layout"`
+		MaxDuration int64            `json:"maxDuration"` // seconds
+	}{streamInstanceID(req.Room), endpoints, layoutOf(req.Layout), int64(req.EffectiveMaxDuration() / time.Second)})
 }
 
 // UpdateStream changes the on-air sessions and overlay of a running stream.

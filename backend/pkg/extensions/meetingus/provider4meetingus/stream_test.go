@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -163,6 +164,22 @@ func TestStreamStartAndUpdateValidate(t *testing.T) {
 	r.Layout = StreamLayout{}
 	if !errors.Is(r.Validate(), ErrInvalidRequest) {
 		t.Fatal("layout")
+	}
+	r = validStart()
+	if r.EffectiveMaxDuration() != DefaultStreamMaxDuration {
+		t.Fatal("default max duration")
+	}
+	for _, d := range []time.Duration{MinStreamMaxDuration, 10 * time.Minute, MaxStreamMaxDuration} {
+		r.MaxDuration = d
+		if err := r.Validate(); err != nil || r.EffectiveMaxDuration() != d {
+			t.Fatalf("max duration %v: %v", d, err)
+		}
+	}
+	for _, d := range []time.Duration{-time.Second, MinStreamMaxDuration - time.Second, MaxStreamMaxDuration + time.Second, 10*time.Minute + time.Millisecond} {
+		r.MaxDuration = d
+		if !errors.Is(r.Validate(), ErrInvalidRequest) {
+			t.Fatalf("max duration %v accepted", d)
+		}
 	}
 	u := StreamUpdate{Room: streamRoom, Layout: validStart().Layout}
 	if err := u.Validate(); err != nil {

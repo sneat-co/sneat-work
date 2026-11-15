@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -24,6 +25,14 @@ const (
 	// StreamMarkPrefix is the on-stream mark before the channel handle. The
 	// two spaces before "@" are deliberate.
 	StreamMarkPrefix = "🎙️ AskStage.tv  @"
+	// DefaultStreamMaxDuration caps a stream whose StreamStart sets no
+	// MaxDuration: a lost or refused stop then costs at most this long,
+	// not the provider's own default (Daily: 15000 s). It covers a 70-minute
+	// show with ample margin.
+	DefaultStreamMaxDuration = 3 * time.Hour
+	// MinStreamMaxDuration and MaxStreamMaxDuration bound StreamStart.MaxDuration.
+	MinStreamMaxDuration = time.Minute
+	MaxStreamMaxDuration = 4 * time.Hour
 )
 
 var streamChannelPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
@@ -151,13 +160,28 @@ type StreamStart struct {
 	Room         string
 	Destinations []StreamDestination
 	Layout       StreamLayout
+	// MaxDuration ends the stream at the provider after this long, even if
+	// no stop arrives. Zero means DefaultStreamMaxDuration; otherwise it must
+	// be whole seconds within MinStreamMaxDuration..MaxStreamMaxDuration.
+	MaxDuration time.Duration
+}
+
+// EffectiveMaxDuration is MaxDuration, or DefaultStreamMaxDuration when unset.
+func (r StreamStart) EffectiveMaxDuration() time.Duration {
+	if r.MaxDuration == 0 {
+		return DefaultStreamMaxDuration
+	}
+	return r.MaxDuration
 }
 
 // Validate checks the room name, 1..MaxStreamDestinations distinct valid
-// destinations and the layout.
+// destinations, the layout and the max duration.
 func (r StreamStart) Validate() error {
 	bad := NewError(KindInvalidRequest, "validate_stream_start", 0)
 	if !ValidRoomName(r.Room) || len(r.Destinations) == 0 || len(r.Destinations) > MaxStreamDestinations {
+		return bad
+	}
+	if d := r.EffectiveMaxDuration(); d < MinStreamMaxDuration || d > MaxStreamMaxDuration || d%time.Second != 0 {
 		return bad
 	}
 	seen := make(map[string]bool, len(r.Destinations))

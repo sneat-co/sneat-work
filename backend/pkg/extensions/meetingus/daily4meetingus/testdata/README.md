@@ -137,12 +137,41 @@ fixtures `webhook_*.json`, implementation `../webhook.go`)
 
 Live streaming (`stream.go`, `stream_events.go`; shapes from Daily's public
 REST reference, read 2026-11-14; no fixtures until the real-account run). The
-scripted probe `live-stream-probe.sh` asks questions 34-38, 40 and 41 in one
-run (sneat-apps#3585; it makes real calls, so tests and CI never run it).
+scripted probe `live-stream-probe.sh` asks questions 34-43 in one run
+(sneat-apps#3585; it makes real calls, so tests and CI never run it). It
+prints only each call's HTTP status and the provider's `error` code, never a
+response body; builds every body with `jq` from the environment; sends
+`"maxDuration": 600` on every start; and its exit trap stops the call room's
+stream (with and without a body) and deletes its own room.
 
 **GATE: no host wiring (no endpoint, no command caller) may use
 `LiveStreamer` until this probe has run and question 34 is answered "only the
 selected sessions are broadcast", with sanitised evidence recorded here.**
+
+Evidence for question 34 (and 35, 41). The in-call steps need two test
+cameras, A and B, told apart by picture AND sound (each shows and says its
+letter), and an operator who watches the RECEIVED stream at the destination.
+The probe runs four phases on one stream and asks after each for a y/n,
+printed as an `EVIDENCE` line:
+
+| Phase | Selection sent | Counts as evidence only if |
+|---|---|---|
+| start | A | A seen and heard; B NOT seen and NOT heard |
+| update | A+B | both seen and heard (updates apply at all) |
+| update | A | B gone from picture AND sound; A still there (a caller taken off air) |
+| update | B | A gone from picture AND sound; B there (the first person removed) |
+
+Question 34 is answered "only the selected sessions are broadcast" only when
+all four lines read as expected, with the probe output (statuses and
+`EVIDENCE` lines only) and the operator's note of how long each change took
+to show recorded here. Any `n` keeps the gate closed and selects a q34
+fail-closed option. What the probe CANNOT show: how fast or in what order
+the provider applies rapid updates, and whether a timed-out update can take
+effect after a later one (Sheet C, U11); behaviour with more than two
+sessions or at six on air; whether excluded people still appear in a
+recording or in another composition; whether audio of an excluded person can
+leak during the switch (the operator sees only what the 20-second watch
+catches); ejecting a running connection.
 
 34. HIGH RISK, PRIVACY: start `POST /rooms/:name/live-streaming/start` sends
     `{"instanceId": ..., "endpoints": [{"endpoint": "{url}/{key}"}, ...],
@@ -202,7 +231,14 @@ selected sessions are broadcast", with sanitised evidence recorded here.**
     `rtmpUrl`; the REST schema accepts both). Does REST accept a full RTMP URL
     in `endpoint` without a room `streaming_endpoints` entry (the add/remove
     pages say names must match room entries; the start page does not)? If not,
-    fall back to `rtmpUrl` and record that Daily's warning applies.
+    fall back to `rtmpUrl` and record that Daily's warning applies. The probe
+    tries the `rtmpUrl` form only when the in-call `endpoints` start answers
+    400, and then runs the q34 phases on that stream.
+43. `maxDuration`: every start sends it (the port's
+    `StreamStart.MaxDuration`, default `DefaultStreamMaxDuration` = 3 h,
+    bounds 1 min..4 h, whole seconds), so a lost or refused stop costs at most
+    that long rather than Daily's 15000 s default. Does REST accept it on
+    start, and does the stream end when it expires?
 
 ## Answered by the first real Daily run (2026-11-13)
 
