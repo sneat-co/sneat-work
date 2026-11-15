@@ -75,11 +75,14 @@ safe_code() {
 	esac
 }
 
+# The classes are spelled out, never ranges: [a-z] follows the locale, and an
+# explicit list matches no non-ASCII letter in any locale, even if a crafted
+# environment undoes the LC_ALL=C pin above.
 # Paths are built only from validated parts; call() refuses anything else
 # (no "..", "?", "#", "%" or spaces can reach a URL).
-SAFE_PATH='^(/[A-Za-z0-9_-]+)+$'
-ROOM_NAME='^grouptest-[a-z0-9-]{1,40}$'
-SESSION_ID='^[A-Za-z0-9-]{1,64}$'
+SAFE_PATH='^(/[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-]+)+$'
+ROOM_NAME='^grouptest-[abcdefghijklmnopqrstuvwxyz0123456789-]{1,40}$'
+SESSION_ID='^[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-]{1,64}$'
 
 
 # call LABEL METHOD PATH [BODY_FUNCTION ARGS...]: sends the request (the body

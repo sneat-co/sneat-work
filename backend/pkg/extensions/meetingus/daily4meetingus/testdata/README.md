@@ -140,7 +140,8 @@ REST reference, read 2026-11-14; no fixtures until the real-account run). The
 scripted probe `live-stream-probe.sh` asks questions 34-43 in one run
 (sneat-apps#3585; it makes real calls, so tests and CI never run it). It
 refuses to run under xtrace, takes `CALL_ROOM` only as
-`^grouptest-[a-z0-9-]{1,40}$` and builds request paths only from validated
+`^grouptest-[a-z0-9-]{1,40}$` (ASCII only: the script spells every class
+out, so no locale can widen it) and builds request paths only from validated
 parts; prints only each call's HTTP status and the provider's `error` code
 (Daily's documented error types, else `unlisted`), never a response body; builds every body with `jq` from the environment; sends
 `"maxDuration": 600` on every start; and its exit trap stops the call room's
