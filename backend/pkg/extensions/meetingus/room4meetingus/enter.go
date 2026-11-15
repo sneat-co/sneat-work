@@ -512,6 +512,9 @@ func (e *entry) createEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st
 		SpaceID: string(e.loc.SpaceID), MeetingID: e.loc.MeetingID, Epoch: epoch, CreatedAt: now}
 	room := &RoomRecord{Product: string(e.loc.Product), SpaceID: string(e.loc.SpaceID), MeetingID: e.loc.MeetingID,
 		MeetingKey: meetingKey, CurrentEpoch: epoch, CreatedAt: created}
+	if prior != nil {
+		room.Stage = prior.room.Stage // a new epoch never erases the stage (sheet C)
+	}
 	var writes []record.Record
 	if prior != nil {
 		writes = prior.closes
