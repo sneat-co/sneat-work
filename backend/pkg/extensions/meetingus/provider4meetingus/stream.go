@@ -31,8 +31,15 @@ const (
 	// show with ample margin.
 	DefaultStreamMaxDuration = 3 * time.Hour
 	// MinStreamMaxDuration and MaxStreamMaxDuration bound StreamStart.MaxDuration.
+	// The cap holds a show's longest stream, its 4-hour live limit plus the
+	// 2-minute wrap-up (askstage spec show-length-limit), with 3 minutes of
+	// margin, and stays below Daily's 15000 s default. Whether Daily can
+	// lengthen a RUNNING stream is unconfirmed until the provider test; until
+	// then a show starts its stream with its longest allowed time and stops it
+	// early (backstage docs/askstage/VIDEO_ROOM_BUILD_PLAN.md, open question 4;
+	// a working default that awaits the owner).
 	MinStreamMaxDuration = time.Minute
-	MaxStreamMaxDuration = 4 * time.Hour
+	MaxStreamMaxDuration = 4*time.Hour + 5*time.Minute
 )
 
 var streamChannelPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
