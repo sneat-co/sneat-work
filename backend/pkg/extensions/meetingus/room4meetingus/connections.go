@@ -436,7 +436,7 @@ func (d ConnectionsRecord) Gaps() []string {
 func (d ConnectionsRecord) Intervals() []meetingtime4meetingus.Interval {
 	out := make([]meetingtime4meetingus.Interval, 0, len(d.Sessions))
 	for _, s := range d.Sessions {
-		if s.JoinAt == nil || s.Unattributed {
+		if !s.attended() {
 			continue
 		}
 		out = append(out, meetingtime4meetingus.Interval{Start: *s.JoinAt, End: s.LeaveAt, StartReceivedAt: s.JoinReceivedAt,
@@ -444,6 +444,10 @@ func (d ConnectionsRecord) Intervals() []meetingtime4meetingus.Interval {
 	}
 	return out
 }
+
+// attended: a session with a known join that a credential explains; only
+// such a session is attendance (Intervals, Service.Attendance).
+func (s SessionFact) attended() bool { return s.JoinAt != nil && !s.Unattributed }
 
 // HasUnresolvedConnections reports an unresolved marker on the gate.
 func (g *GateRecord) HasUnresolvedConnections() bool {

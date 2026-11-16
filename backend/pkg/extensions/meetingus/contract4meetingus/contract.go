@@ -8,6 +8,10 @@
 // fences the decision: a change to anything the product read between two room
 // transactions makes the later transaction re-run or fail. The room passes a
 // wrapper that exposes read methods only.
+//
+// The reverse direction is AttendanceSource (attendance.go): the room
+// implements it and a product reads the room's connection evidence through
+// its own transaction, read-only, for example to settle paid minutes.
 package contract4meetingus
 
 import (
