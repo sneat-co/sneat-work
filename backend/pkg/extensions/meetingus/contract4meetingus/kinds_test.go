@@ -7,7 +7,7 @@ import (
 )
 
 func TestParticipantKindValidate(t *testing.T) {
-	for _, k := range []ParticipantKind{KindMember, KindMentor, KindHost, KindModerator, KindSpeaker} {
+	for _, k := range []ParticipantKind{KindMember, KindMentor, KindHost, KindModerator, KindSpeaker, KindOrganizer} {
 		if err := k.Validate(); err != nil {
 			t.Errorf("%q: %v", k, err)
 		}
@@ -23,7 +23,7 @@ func TestKindSets(t *testing.T) {
 	if !slices.Equal(GroupKinds(), []ParticipantKind{KindMember, KindMentor}) {
 		t.Fatal(GroupKinds())
 	}
-	if !slices.Equal(ShowKinds(), []ParticipantKind{KindHost, KindModerator, KindSpeaker}) {
+	if !slices.Equal(ShowKinds(), []ParticipantKind{KindHost, KindModerator, KindSpeaker, KindOrganizer}) {
 		t.Fatal(ShowKinds())
 	}
 	g := GroupKinds()
@@ -40,14 +40,14 @@ func TestKindSets(t *testing.T) {
 
 func TestKindSetValidate(t *testing.T) {
 	good := []KindSet{nil, {}, {KindMember}, KindSet(GroupKinds()), KindSet(ShowKinds()),
-		{KindMember, KindMentor, KindHost, KindModerator, KindSpeaker}}
+		{KindMember, KindMentor, KindHost, KindModerator, KindSpeaker, KindOrganizer}}
 	for _, s := range good {
 		if err := s.Validate(); err != nil {
 			t.Errorf("%v: %v", s, err)
 		}
 	}
 	bad := []KindSet{{KindHost, KindHost}, {"admin"}, {KindMember, ""},
-		{KindMember, KindMentor, KindHost, KindModerator, KindSpeaker, KindMember}}
+		{KindMember, KindMentor, KindHost, KindModerator, KindSpeaker, KindOrganizer, KindMember}}
 	for _, s := range bad {
 		if err := s.Validate(); !errors.Is(err, ErrInvalidKind) {
 			t.Errorf("%v: %v", s, err)
