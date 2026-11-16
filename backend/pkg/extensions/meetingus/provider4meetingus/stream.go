@@ -22,9 +22,15 @@ const (
 	MaxStreamKeyLen = 512
 	// MaxStreamOverlayLen bounds the on-stream text overlay, in characters.
 	MaxStreamOverlayLen = 120
-	// StreamMarkPrefix is the on-stream mark before the channel handle. The
-	// two spaces before "@" are deliberate.
-	StreamMarkPrefix = "🎙️ AskStage.tv  @"
+	// StreamMarkPrefix is the default mark before the channel handle
+	// (DefaultStreamBrand, two spaces, "@").
+	//
+	// Deprecated: a product passes its own StreamBrand; use StreamBrand.Mark.
+	StreamMarkPrefix = string(DefaultStreamBrand) + streamMarkSeparator
+	// MaxStreamBrandLen bounds a StreamBrand, in characters. The longest
+	// mark (brand, separator, a 64-character channel) stays within
+	// MaxStreamOverlayLen.
+	MaxStreamBrandLen = 40
 	// DefaultStreamMaxDuration caps a stream whose StreamStart sets no
 	// MaxDuration: a lost or refused stop then costs at most this long,
 	// not the provider's own default (Daily: 15000 s). It covers a 70-minute
@@ -37,14 +43,43 @@ const (
 
 var streamChannelPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 
-// StreamMark is the on-stream mark for a channel handle:
-// "🎙️ AskStage.tv  @{channel}" (two spaces before "@").
-func StreamMark(channel string) (string, error) {
-	if !streamChannelPattern.MatchString(channel) {
+// streamMarkSeparator goes between the brand and the channel handle. The
+// two spaces before "@" are deliberate.
+const streamMarkSeparator = "  @"
+
+// StreamBrand is the product's text shown before the channel handle in the
+// on-stream mark (for AskStage, "🎙️ AskStage.tv"). The product passes it;
+// the shared port holds no product copy beyond DefaultStreamBrand.
+type StreamBrand string
+
+// DefaultStreamBrand keeps the existing StreamMark callers' exact text.
+const DefaultStreamBrand StreamBrand = "🎙️ AskStage.tv"
+
+// Validate checks a single line of valid UTF-8, 1..MaxStreamBrandLen
+// characters, with no control or line-separator character and no leading or
+// trailing space.
+func (b StreamBrand) Validate() error {
+	s := string(b)
+	if s == "" || !utf8.ValidString(s) || utf8.RuneCountInString(s) > MaxStreamBrandLen ||
+		strings.IndexFunc(s, lineBreaking) >= 0 || strings.TrimSpace(s) != s {
+		return NewError(KindInvalidRequest, "validate_stream_brand", 0)
+	}
+	return nil
+}
+
+// Mark is the on-stream mark "{brand}  @{channel}" (two spaces before "@").
+func (b StreamBrand) Mark(channel string) (string, error) {
+	if b.Validate() != nil || !streamChannelPattern.MatchString(channel) {
 		return "", NewError(KindInvalidRequest, "stream_mark", 0)
 	}
-	return StreamMarkPrefix + channel, nil
+	return string(b) + streamMarkSeparator + channel, nil
 }
+
+// StreamMark is DefaultStreamBrand.Mark(channel):
+// "🎙️ AskStage.tv  @{channel}".
+//
+// Deprecated: a product passes its own StreamBrand; use StreamBrand.Mark.
+func StreamMark(channel string) (string, error) { return DefaultStreamBrand.Mark(channel) }
 
 // StreamDestination is one RTMP output: the ingest URL and the stream key,
 // passed through to the provider for one call. Both are secrets: they are
@@ -118,7 +153,7 @@ func (d StreamDestination) Target() Secret {
 // StreamLayout is what the stream shows. OnAir lists the provider session ids
 // (as returned by Transport.Presence) whose video and audio go on air; it is
 // input only and never stored. Overlay is the optional on-stream text, for
-// example StreamMark(channel); empty means no overlay.
+// example StreamBrand.Mark(channel); empty means no overlay.
 //
 // PROVISIONAL, PRIVACY: that ONLY the OnAir sessions are broadcast is not yet
 // verified against the provider. For Daily it rests on layout.participants,
