@@ -381,29 +381,35 @@ func TestSyncStopsEarlierRoom(t *testing.T) {
 }
 
 func TestStartWaitsForEarlierStreamToStop(t *testing.T) {
-	e, _, _ := twoConnected(t)
-	x, f := newStageStream(t, e)
-	e.setStage(stageChange(0, "u1"))
-	const earlierRoom = "earlier-room"
-	x.track(loc, earlierRoom)
-	stopErr := p.NewError(p.KindUnavailable, "stop_stream", 0)
-	f.stopErr = map[string]error{earlierRoom: stopErr}
+	for name, stopErr := range map[string]error{
+		"unavailable": p.NewError(p.KindUnavailable, "stop_stream", 0),
+		"invalid request is not confirmed stopped": p.NewError(p.KindInvalidRequest, "stop_stream", 0),
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, _, _ := twoConnected(t)
+			x, f := newStageStream(t, e)
+			e.setStage(stageChange(0, "u1"))
+			const earlierRoom = "earlier-room"
+			x.track(loc, earlierRoom)
+			f.stopErr = map[string]error{earlierRoom: stopErr}
 
-	if _, err := x.Start(e.ctx, stageSubject, mark, target); !errors.Is(err, ErrStreamNotCleared) || !errors.Is(err, stopErr) {
-		t.Fatalf("start returned %v, want a failed stop", err)
-	}
-	if len(f.started()) != 0 || !slices.Equal(x.live[loc], []string{earlierRoom}) {
-		t.Fatalf("failed stop started a replacement or lost track of the earlier room: %v", x.live)
-	}
+			if _, err := x.Start(e.ctx, stageSubject, mark, target); !errors.Is(err, ErrStreamNotCleared) || !errors.Is(err, stopErr) {
+				t.Fatalf("start returned %v, want a failed stop", err)
+			}
+			if len(f.started()) != 0 || !slices.Equal(x.live[loc], []string{earlierRoom}) {
+				t.Fatalf("failed stop started a replacement or lost track of the earlier room: %v", x.live)
+			}
 
-	f.stopErr = nil
-	f.onStart = func() {
-		if got := f.stopped(); !slices.Equal(got, []string{earlierRoom, earlierRoom}) {
-			t.Errorf("stops before replacement start = %v, want two attempts on the earlier stream", got)
-		}
-	}
-	if oa, err := x.Start(e.ctx, stageSubject, mark, target); err != nil || !slices.Equal(x.live[loc], []string{oa.Room}) {
-		t.Fatalf("retry: %v, tracking %v", err, x.live)
+			f.stopErr = nil
+			f.onStart = func() {
+				if got := f.stopped(); !slices.Equal(got, []string{earlierRoom, earlierRoom}) {
+					t.Errorf("stops before replacement start = %v, want two attempts on the earlier stream", got)
+				}
+			}
+			if oa, err := x.Start(e.ctx, stageSubject, mark, target); err != nil || !slices.Equal(x.live[loc], []string{oa.Room}) {
+				t.Fatalf("retry: %v, tracking %v", err, x.live)
+			}
+		})
 	}
 }
 
@@ -482,6 +488,38 @@ func TestSyncUpdateRefused(t *testing.T) {
 	f2.err = gone
 	if _, err := x2.Sync(e2.ctx, stageSubject, mark); !stoppedClosed(err, gone) || !slices.Equal(f2.stopped(), []string{room}) {
 		t.Fatal(err, f2.stopped())
+	}
+}
+
+// A not-found update does not prove a tracked stream stopped when the stop
+// is refused. This is a fake-provider contract, not a mapping of Daily 400s.
+func TestSyncNotFoundWithInvalidStopRetainsTracking(t *testing.T) {
+	e, _, _ := twoConnected(t)
+	x, f, room := started(t, e)
+	gone := p.NewError(p.KindNotFound, "update_stream", 0)
+	refused := p.NewError(p.KindInvalidRequest, "stop_stream", 0)
+	f.err = gone
+	f.stopErr = map[string]error{room: refused}
+	for attempt := 0; attempt < 2; attempt++ {
+		_, err := x.Sync(e.ctx, stageSubject, mark)
+		if !errors.Is(err, gone) || !errors.Is(err, refused) || !errors.Is(err, ErrStreamNotCleared) || errors.Is(err, ErrStreamStopped) {
+			t.Fatalf("attempt %d: %v", attempt, err)
+		}
+		if !slices.Equal(x.live[loc], []string{room}) || len(f.started()) != 1 || len(f.stopped()) != attempt+1 {
+			t.Fatalf("attempt %d lost tracking or started another stream: live=%v starts=%v stops=%v", attempt, x.live, f.started(), f.stopped())
+		}
+	}
+	// Only a successful stop clears tracking. Another refused update after
+	// that does not cause a redundant stop, and an explicit Start can progress.
+	f.stopErr = nil
+	if _, err := x.Sync(e.ctx, stageSubject, mark); !stoppedClosed(err, gone) || len(x.live) != 0 {
+		t.Fatalf("confirmed stop: %v, live=%v", err, x.live)
+	}
+	if _, err := x.Sync(e.ctx, stageSubject, mark); !causeOnly(err, gone) || len(f.stopped()) != 3 {
+		t.Fatalf("already cleared: %v, stops=%v", err, f.stopped())
+	}
+	if _, err := x.Start(e.ctx, stageSubject, mark, target); err != nil || len(f.started()) != 2 || !slices.Equal(x.live[loc], []string{room}) {
+		t.Fatalf("restart: %v, starts=%v, live=%v", err, f.started(), x.live)
 	}
 }
 

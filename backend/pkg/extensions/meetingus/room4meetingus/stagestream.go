@@ -6,10 +6,12 @@ package room4meetingus
 // slice 2). Not wired into any host: the stream port is PROVISIONAL until
 // the provider test (provider4meetingus.StreamLayout).
 //
-// The privacy rule: only people on the stored stage's on-air list, still
-// entitled to the room (not revoked, not ejected), may ever reach the
-// stream. Every path fails closed: the stream shows exactly that list's
-// connected people, or StageStream stops it.
+// The product privacy target is to broadcast only entitled on-air people.
+// Each send uses a read snapshot; stage/revocation writes do not share the
+// send lock, so changes after that snapshot can leave an old picture until
+// another Sync succeeds or the stream stops. A stop failure is reported as
+// ErrStreamNotCleared, not proof of privacy restoration. Activation requires
+// verified host authorization, event synchronization and failure recovery.
 
 import (
 	"context"
@@ -114,7 +116,9 @@ func onAirSessions(onAir []string, gate *GateRecord, present []p.PresentParticip
 // The answer names provider session ids and user ids: like SetStage and
 // Stage, this does no caller check of its own (only the product binding), so
 // the host MUST authenticate the caller and authorize them as the product's
-// host before calling it, or StageStream, from any request path.
+// host before calling it, or StageStream, from any request path. Neither
+// port may be mounted before that host-bound authorization is implemented
+// and tested; the product binding alone is not caller authorization.
 func (s *Service) OnAirLayout(ctx context.Context, sub c.Subject, overlay string) (OnAir, error) {
 	loc := subjectLocation(sub)
 	if err := s.bound(loc); err != nil {
@@ -195,12 +199,16 @@ func (s *Service) OnAirLayout(ctx context.Context, sub c.Subject, overlay string
 // remembers which provider rooms may be streaming in process memory. Two
 // replicas calling Sync for one room could deliver an older list after a
 // newer one, and a replica that did not start a stream cannot stop it. A
-// restarted worker forgets its streams; they end at the provider's
-// MaxDuration unless stopped by the host.
+// restarted worker forgets its streams. Provider MaxDuration cutoff is an
+// unverified recovery assumption; activation requires verified cutoff and
+// host recovery rather than relying on in-memory tracking after restart.
 //
 // The host calls Sync after every stage change, revocation and presence
-// change. A failed Sync is repaired by calling Sync again: it re-reads the
-// stored stage and sends the current list, never an old one.
+// change. Each retry reads a fresh snapshot; writes after that read can
+// still race the send. Event synchronization and recovery must be verified
+// before activation. Repeated stop refusals retain tracking and can continue
+// returning ErrStreamNotCleared until a stop succeeds or Ended is reported;
+// an unmapped provider error is not evidence that nothing is streaming.
 type StageStream struct {
 	room *Service
 	out  p.LiveStreamer
@@ -240,11 +248,10 @@ func (x *StageStream) Start(ctx context.Context, sub c.Subject, overlay string, 
 }
 
 // Sync sends the room's current stage to its running stream with the given
-// overlay and returns what it sent. It fails closed: the stream either shows
-// exactly the stored stage's connected, entitled on-air people, or it is
-// stopped. When the picture cannot be set for any reason (see OnAirLayout;
-// also a provider refusal or unknown outcome) it stops every stream it may
-// have running for the meeting and returns the cause joined with
+// overlay and returns what it sent, subject to the snapshot/send race noted
+// above. When the picture cannot be set for any reason (see OnAirLayout;
+// also a provider refusal or unknown outcome) it attempts to stop every
+// stream it may have running for the meeting and returns the cause joined with
 // ErrStreamStopped, or ErrStreamNotCleared when a stop failed. With none
 // running it returns the cause alone. After a successful send to the
 // current room, a stream it still tracks in an older room of the meeting
