@@ -3,8 +3,6 @@ package room4meetingus
 import (
 	"errors"
 	"testing"
-
-	"github.com/sneat-co/sneat-go-core/coretypes"
 )
 
 func withInProcessOnly() Option {
@@ -41,7 +39,6 @@ func TestUnservedProductCannotBeBound(t *testing.T) {
 	if _, err := New(append(validOpts(), bad)...); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatal(err)
 	}
-	var _ coretypes.ExtID = UnservedProduct
 }
 
 // In-process entry still works for the in-process-only binding.
