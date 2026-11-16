@@ -120,7 +120,8 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
    after now at tx1 and in State unless it reaches the edge first (see "Short
    horizon" below; only "after now" at tx2/tx3), malformed contact id,
    kind the product binding does not admit (`ProductBinding.Kinds`; empty
-   means member/mentor, a show binding sets host/moderator/speaker),
+   means member/mentor, a show binding sets host/moderator/speaker/organizer,
+   which mirror the contact's Calendarius show role: the roles rule),
    `maxDevices` outside 1..`MaxDeviceSlot`, a
    room-only reason or an unknown reason from the product: all
    `authority_unavailable` (service).
