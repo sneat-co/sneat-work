@@ -5,19 +5,25 @@ import (
 	"slices"
 )
 
-// Show kinds (AskStage). They are the Calendarius show role names, so a show
-// has one vocabulary: a guest is a speaker invited before the show, and a
-// caller becomes a speaker when the host lets them in (backstage
-// docs/askstage/VIDEO_ROOM_BUILD_PLAN.md, open question 5; a working default
-// that awaits the owner).
+// Show kinds (AskStage). The roles rule (owner, 2026-11-16, "Yes, roles
+// rule"): a person's kind in a show room MIRRORS the role their contact holds
+// on the show in Calendarius (rolesOfItem: host, moderator, speaker;
+// calendarius dbo4calendarius/participant_role.go). The product reads the
+// role through the Calendarius show-role resolver at every authorisation, so
+// the kind is set at entry, rechecked on every reconnect, and removing the
+// role blocks re-entry. Nothing beyond the mirrored value is stored. A
+// caller (queued) is never in the room; a guest is a speaker. KindOrganizer
+// is Calendarius's "organizer": the Space's owner or admin, who enters
+// backstage (owner, Q2, 2026-11-16) without holding a show role.
 const (
 	KindHost      ParticipantKind = "host"
 	KindModerator ParticipantKind = "moderator"
 	KindSpeaker   ParticipantKind = "speaker"
+	KindOrganizer ParticipantKind = "organizer"
 )
 
 // MaxKindSet bounds a KindSet: every known kind once.
-const MaxKindSet = 5
+const MaxKindSet = 6
 
 // ErrInvalidKind: an unknown participant kind, or a kind set with an
 // unknown or repeated kind or more than MaxKindSet entries.
@@ -27,13 +33,15 @@ var ErrInvalidKind = errors.New("meetingus: invalid participant kind")
 // what a binding admits when it names no kinds.
 func GroupKinds() []ParticipantKind { return []ParticipantKind{KindMember, KindMentor} }
 
-// ShowKinds are the show kinds: host, moderator and speaker.
-func ShowKinds() []ParticipantKind { return []ParticipantKind{KindHost, KindModerator, KindSpeaker} }
+// ShowKinds are the show kinds: host, moderator, speaker and organizer.
+func ShowKinds() []ParticipantKind {
+	return []ParticipantKind{KindHost, KindModerator, KindSpeaker, KindOrganizer}
+}
 
 // Validate accepts only a known kind.
 func (k ParticipantKind) Validate() error {
 	switch k {
-	case KindMember, KindMentor, KindHost, KindModerator, KindSpeaker:
+	case KindMember, KindMentor, KindHost, KindModerator, KindSpeaker, KindOrganizer:
 		return nil
 	}
 	return ErrInvalidKind
