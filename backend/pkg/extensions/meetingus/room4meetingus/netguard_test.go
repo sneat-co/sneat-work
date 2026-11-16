@@ -23,7 +23,7 @@ func installNetworkGuard() {
 
 func TestNetworkGuard(t *testing.T) {
 	for _, c := range []*http.Client{http.DefaultClient, {}} {
-		res, err := c.Get("https://api.daily.co/v1/rooms")
+		res, err := c.Get("https://daily.invalid/v1/rooms")
 		if res != nil {
 			_ = res.Body.Close()
 		}
