@@ -139,7 +139,7 @@ func TestSyncNothingOnAir(t *testing.T) {
 
 func TestSyncRefusals(t *testing.T) {
 	e := newEnv(t)
-	x, f := newStageStream(t, e)
+	x, _ := newStageStream(t, e)
 	if _, err := x.Sync(e.ctx, stageSubject, mark); !errors.Is(err, c.ErrNoRoom) {
 		t.Fatal("no room:", err)
 	}
@@ -150,7 +150,7 @@ func TestSyncRefusals(t *testing.T) {
 	}
 
 	e, _, _ = twoConnected(t)
-	x, f = newStageStream(t, e)
+	x, f := newStageStream(t, e)
 	e.setStage(stageChange(0, "u1"))
 	if _, err := x.Sync(e.ctx, stageSubject, "two\nlines"); !errors.Is(err, p.ErrInvalidRequest) {
 		t.Fatal("bad overlay:", err)
