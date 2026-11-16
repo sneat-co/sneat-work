@@ -125,6 +125,10 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
    `maxDevices` outside 1..`MaxDeviceSlot`, a
    room-only reason or an unknown reason from the product: all
    `authority_unavailable` (service).
+   **A speaker is checked by the room itself** (show kinds): their own
+   accepted, unexpired stage turn (`turn_required` otherwise) and a broadcast
+   "yes" on their attendee record (`consent_required` otherwise), at every
+   authorisation, so no product can admit a queued caller.
 7. **Non-members cause no schedule read**, except an authority `opens_later`,
    for which the schedule is read only to show the opening instant (a broken
    schedule leaves the refusal without an instant).

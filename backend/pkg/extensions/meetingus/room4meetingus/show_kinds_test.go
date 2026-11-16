@@ -45,10 +45,11 @@ func TestDefaultBindingKindsUnchanged(t *testing.T) {
 	}
 }
 
-// A show binding admits host, moderator and speaker, stores the kind on the
-// admission, and refuses member and mentor.
+// A show binding admits host and moderator, stores the kind on the
+// admission, and refuses member and mentor. A speaker also needs a stage
+// turn and consent (speaker_gate_test.go).
 func TestShowBindingKinds(t *testing.T) {
-	for _, k := range c.ShowKinds() {
+	for _, k := range []c.ParticipantKind{c.KindHost, c.KindModerator} {
 		e := newEnv(t, withKinds(c.ShowKinds()...))
 		e.auth.Decide(kindDecision(k))
 		e.mustAdmit("u1", 1)
