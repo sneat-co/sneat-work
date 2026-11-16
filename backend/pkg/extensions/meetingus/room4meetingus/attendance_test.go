@@ -283,7 +283,7 @@ func TestAttendanceRevisionGrows(t *testing.T) {
 	f.docs[1][0].OverflowEvents = 1
 	f.store(e)
 	r3 := e.mustAttendance().Revision
-	if !(r0 < r1 && r1 < r2 && r2 < r3) {
+	if r0 >= r1 || r1 >= r2 || r2 >= r3 {
 		t.Fatal(r0, r1, r2, r3)
 	}
 }
