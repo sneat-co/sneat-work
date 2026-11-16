@@ -98,7 +98,7 @@ func (s *Service) AuthorizeMember(ctx context.Context, tx dal.ReadTransaction, b
 	if err != nil {
 		return Member{}, false, fmt.Errorf("%w: %w: %w", ErrServiceUnavailable, errAuthority, err)
 	}
-	switch checkDecision(dec, loc, now, 0) {
+	switch checkDecision(dec, b.Kinds, loc, now, 0) {
 	case "":
 		return Member{ContactID: dec.ContactID, Kind: dec.Kind}, true, nil
 	case c.ReasonAuthorityUnavailable:

@@ -119,7 +119,9 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
    malformed decision id, `validUntil` less than `MinDecisionHorizon` (60 s)
    after now at tx1 and in State unless it reaches the edge first (see "Short
    horizon" below; only "after now" at tx2/tx3), malformed contact id,
-   kind other than member/mentor, `maxDevices` outside 1..`MaxDeviceSlot`, a
+   kind the product binding does not admit (`ProductBinding.Kinds`; empty
+   means member/mentor, a show binding sets host/moderator/speaker),
+   `maxDevices` outside 1..`MaxDeviceSlot`, a
    room-only reason or an unknown reason from the product: all
    `authority_unavailable` (service).
 7. **Non-members cause no schedule read**, except an authority `opens_later`,
