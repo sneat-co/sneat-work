@@ -228,12 +228,13 @@ type StreamTarget struct {
 
 // Start starts the room's live stream showing the stored stage's connected,
 // entitled on-air people with the given overlay. Any stream it may have
-// running for the meeting in another provider room is stopped first; on any
-// failure every such stream is stopped (fail closed, see Sync). A start that
-// may have applied (an unknown outcome) stays tracked so a later failure
-// stops it.
+// running for the meeting in another provider room is stopped first. A
+// failed stop prevents the start and retains the earlier room for retry.
+// If the start may have applied despite an error, its room is tracked and
+// stopped with the other tracked streams (see Sync).
 func (x *StageStream) Start(ctx context.Context, sub c.Subject, overlay string, to StreamTarget) (OnAir, error) {
-	return x.run(ctx, sub, overlay, func(ctx context.Context, oa OnAir) error {
+	const stopEarlierFirst = true
+	return x.run(ctx, sub, overlay, stopEarlierFirst, func(ctx context.Context, oa OnAir) error {
 		return x.out.StartStream(ctx, p.StreamStart{Room: oa.Room, Destinations: to.Destinations, Layout: oa.Layout, MaxDuration: to.MaxDuration})
 	})
 }
@@ -250,7 +251,8 @@ func (x *StageStream) Start(ctx context.Context, sub c.Subject, overlay string, 
 // (an earlier epoch) is stopped too. A location not bound to a product is
 // refused with nothing sent or stopped.
 func (x *StageStream) Sync(ctx context.Context, sub c.Subject, overlay string) (OnAir, error) {
-	return x.run(ctx, sub, overlay, func(ctx context.Context, oa OnAir) error {
+	const stopEarlierFirst = false
+	return x.run(ctx, sub, overlay, stopEarlierFirst, func(ctx context.Context, oa OnAir) error {
 		return x.out.UpdateStream(ctx, p.StreamUpdate{Room: oa.Room, Layout: oa.Layout})
 	})
 }
@@ -263,9 +265,9 @@ func (x *StageStream) Ended(sub c.Subject, room string) {
 	x.forget(subjectLocation(sub), room)
 }
 
-// run is Start and Sync: build the picture under the lock, send it, then
-// stop what must not stay on air.
-func (x *StageStream) run(ctx context.Context, sub c.Subject, overlay string, send func(context.Context, OnAir) error) (OnAir, error) {
+// run builds the picture, delivers the provider command and clears earlier
+// rooms under the same lock.
+func (x *StageStream) run(ctx context.Context, sub c.Subject, overlay string, stopEarlierFirst bool, send func(context.Context, OnAir) error) (OnAir, error) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	loc := subjectLocation(sub)
@@ -275,6 +277,11 @@ func (x *StageStream) run(ctx context.Context, sub c.Subject, overlay string, se
 	oa, err := x.room.OnAirLayout(ctx, sub, overlay)
 	if err != nil {
 		return oa, x.stop(ctx, loc, "", err)
+	}
+	if stopEarlierFirst {
+		if err := x.stop(ctx, loc, oa.Room, nil); err != nil {
+			return oa, err
+		}
 	}
 	if err = send(ctx, oa); err != nil {
 		// A definite refusal changed nothing (a room already tracked stays

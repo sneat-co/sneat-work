@@ -30,6 +30,7 @@ type fakeStreamer struct {
 	maxIn    int              // the most seen at once
 	entered  chan struct{}    // when set, gets one value per Start/UpdateStream entry
 	hold     chan struct{}    // when set, Start/UpdateStream wait on it
+	onStart  func()           // runs inside StartStream
 	onUpdate func()           // runs inside UpdateStream
 }
 
@@ -49,6 +50,9 @@ func (f *fakeStreamer) enter() {
 
 func (f *fakeStreamer) StartStream(_ context.Context, s p.StreamStart) error {
 	f.enter()
+	if f.onStart != nil {
+		f.onStart()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.inside--
@@ -373,6 +377,33 @@ func TestSyncStopsEarlierRoom(t *testing.T) {
 	}
 	if !slices.Equal(f.stopped(), []string{"earlier-room", "earlier-room"}) || !slices.Equal(x.live[loc], []string{room}) {
 		t.Fatal(f.stopped(), x.live)
+	}
+}
+
+func TestStartWaitsForEarlierStreamToStop(t *testing.T) {
+	e, _, _ := twoConnected(t)
+	x, f := newStageStream(t, e)
+	e.setStage(stageChange(0, "u1"))
+	const earlierRoom = "earlier-room"
+	x.track(loc, earlierRoom)
+	stopErr := p.NewError(p.KindUnavailable, "stop_stream", 0)
+	f.stopErr = map[string]error{earlierRoom: stopErr}
+
+	if _, err := x.Start(e.ctx, stageSubject, mark, target); !errors.Is(err, ErrStreamNotCleared) || !errors.Is(err, stopErr) {
+		t.Fatalf("start returned %v, want a failed stop", err)
+	}
+	if len(f.started()) != 0 || !slices.Equal(x.live[loc], []string{earlierRoom}) {
+		t.Fatalf("failed stop started a replacement or lost track of the earlier room: %v", x.live)
+	}
+
+	f.stopErr = nil
+	f.onStart = func() {
+		if got := f.stopped(); !slices.Equal(got, []string{earlierRoom, earlierRoom}) {
+			t.Errorf("stops before replacement start = %v, want two attempts on the earlier stream", got)
+		}
+	}
+	if oa, err := x.Start(e.ctx, stageSubject, mark, target); err != nil || !slices.Equal(x.live[loc], []string{oa.Room}) {
+		t.Fatalf("retry: %v, tracking %v", err, x.live)
 	}
 }
 
