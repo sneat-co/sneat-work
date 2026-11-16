@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -14,45 +15,51 @@ import (
 	p "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/provider4meetingus"
 )
 
-// fakeStreamer records UpdateStream and StopStream calls; it never reaches a
-// provider.
+// fakeStreamer records StartStream, UpdateStream and StopStream calls; it
+// never reaches a provider.
 type fakeStreamer struct {
-	mu      sync.Mutex
-	updates []p.StreamUpdate
-	stops   []string
-	err     error
-	stopErr error
-	inside  int // concurrent UpdateStream calls right now
-	maxIn   int // the most seen at once
-	hold    chan struct{}
+	mu       sync.Mutex
+	starts   []p.StreamStart
+	updates  []p.StreamUpdate
+	stops    []string
+	stopCtx  []error // ctx.Err() seen by each StopStream
+	err      error   // UpdateStream's answer
+	startErr error
+	stopErr  map[string]error // per room
+	inside   int              // concurrent Start/UpdateStream calls right now
+	maxIn    int              // the most seen at once
+	entered  chan struct{}    // when set, gets one value per Start/UpdateStream entry
+	hold     chan struct{}    // when set, Start/UpdateStream wait on it
+	onUpdate func()           // runs inside UpdateStream
 }
 
-func (f *fakeStreamer) StartStream(context.Context, p.StreamStart) error { return errors.New("unused") }
-func (f *fakeStreamer) StopStream(_ context.Context, room string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.stops = append(f.stops, room)
-	return f.stopErr
-}
-
-func (f *fakeStreamer) stopped() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]string(nil), f.stops...)
-}
-
-// stoppedClosed: err carries the cause and ErrStreamStopped.
-func stoppedClosed(err, cause error) bool {
-	return errors.Is(err, cause) && errors.Is(err, ErrStreamStopped) && !errors.Is(err, ErrStreamNotCleared)
-}
-func (f *fakeStreamer) UpdateStream(_ context.Context, u p.StreamUpdate) error {
+func (f *fakeStreamer) enter() {
 	f.mu.Lock()
 	f.inside++
 	f.maxIn = max(f.maxIn, f.inside)
-	hold := f.hold
+	entered, hold := f.entered, f.hold
 	f.mu.Unlock()
+	if entered != nil {
+		entered <- struct{}{}
+	}
 	if hold != nil {
 		<-hold
+	}
+}
+
+func (f *fakeStreamer) StartStream(_ context.Context, s p.StreamStart) error {
+	f.enter()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.inside--
+	f.starts = append(f.starts, s)
+	return f.startErr
+}
+
+func (f *fakeStreamer) UpdateStream(_ context.Context, u p.StreamUpdate) error {
+	f.enter()
+	if f.onUpdate != nil {
+		f.onUpdate()
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -61,10 +68,40 @@ func (f *fakeStreamer) UpdateStream(_ context.Context, u p.StreamUpdate) error {
 	return f.err
 }
 
+func (f *fakeStreamer) StopStream(ctx context.Context, room string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stops = append(f.stops, room)
+	f.stopCtx = append(f.stopCtx, ctx.Err())
+	return f.stopErr[room]
+}
+
 func (f *fakeStreamer) sent() []p.StreamUpdate {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]p.StreamUpdate(nil), f.updates...)
+}
+
+func (f *fakeStreamer) stopped() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.stops...)
+}
+
+func (f *fakeStreamer) started() []p.StreamStart {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]p.StreamStart(nil), f.starts...)
+}
+
+// stoppedClosed: err carries the cause and ErrStreamStopped.
+func stoppedClosed(err, cause error) bool {
+	return errors.Is(err, cause) && errors.Is(err, ErrStreamStopped) && !errors.Is(err, ErrStreamNotCleared)
+}
+
+// causeOnly: err is the cause, nothing was stopped or left uncleared.
+func causeOnly(err, cause error) bool {
+	return errors.Is(err, cause) && !errors.Is(err, ErrStreamStopped) && !errors.Is(err, ErrStreamNotCleared)
 }
 
 func newStageStream(t *testing.T, e *env) (*StageStream, *fakeStreamer) {
@@ -75,6 +112,19 @@ func newStageStream(t *testing.T, e *env) (*StageStream, *fakeStreamer) {
 		t.Fatal(err)
 	}
 	return x, f
+}
+
+var target = StreamTarget{MaxDuration: time.Hour}
+
+// started: a StageStream whose stream runs with stage [u1] in the current room.
+func started(t *testing.T, e *env) (*StageStream, *fakeStreamer, string) {
+	t.Helper()
+	x, f := newStageStream(t, e)
+	e.setStage(stageChange(0, "u1"))
+	if _, err := x.Start(e.ctx, stageSubject, mark, target); err != nil {
+		t.Fatal(err)
+	}
+	return x, f, e.gate(e.currentEpoch()).RoomName
 }
 
 const mark = "🎙️ AskStage.tv  @probe"
@@ -89,23 +139,23 @@ func TestNewStageStreamRefusesMissingParts(t *testing.T) {
 	}
 }
 
-// The stage's on-air people, in stage order, become their provider sessions,
-// and Sync sends exactly that layout (with the overlay) to the room's stream.
-func TestSyncSendsOnAirSessions(t *testing.T) {
+// Start puts the stage's on-air people, in stage order, on the stream; Sync
+// then sends exactly the current stage.
+func TestStartThenSyncSendsOnAirSessions(t *testing.T) {
 	e, sessions, _ := twoConnected(t)
 	x, f := newStageStream(t, e)
 	room := e.gate(e.currentEpoch()).RoomName
 
 	e.setStage(stageChange(0, "u2", "u1"))
-	oa, err := x.Sync(e.ctx, stageSubject, mark)
+	oa, err := x.Start(e.ctx, stageSubject, mark, target)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := p.StreamLayout{OnAir: []string{sessions[1], sessions[0]}, Overlay: mark}
-	if oa.Room != room || !slices.Equal(oa.Layout.OnAir, want.OnAir) || oa.Layout.Overlay != mark || len(oa.Missing) != 0 || oa.Rev != 1 {
+	want := []string{sessions[1], sessions[0]}
+	if oa.Room != room || !slices.Equal(oa.Layout.OnAir, want) || len(oa.Missing) != 0 || oa.Rev != 1 {
 		t.Fatalf("%+v", oa)
 	}
-	if s := f.sent(); len(s) != 1 || s[0].Room != room || !slices.Equal(s[0].Layout.OnAir, want.OnAir) || s[0].Layout.Overlay != mark {
+	if s := f.started(); len(s) != 1 || s[0].Room != room || !slices.Equal(s[0].Layout.OnAir, want) || s[0].Layout.Overlay != mark || s[0].MaxDuration != time.Hour {
 		t.Fatalf("%+v", s)
 	}
 
@@ -114,8 +164,11 @@ func TestSyncSendsOnAirSessions(t *testing.T) {
 	if _, err := x.Sync(e.ctx, stageSubject, ""); err != nil {
 		t.Fatal(err)
 	}
-	if s := f.sent(); len(s) != 2 || !slices.Equal(s[1].Layout.OnAir, []string{sessions[0]}) || s[1].Layout.Overlay != "" {
+	if s := f.sent(); len(s) != 1 || s[0].Room != room || !slices.Equal(s[0].Layout.OnAir, []string{sessions[0]}) || s[0].Layout.Overlay != "" {
 		t.Fatalf("%+v", s)
+	}
+	if len(f.stopped()) != 0 {
+		t.Fatal("stopped")
 	}
 }
 
@@ -134,53 +187,48 @@ func TestSyncReportsMissingPeople(t *testing.T) {
 	}
 }
 
-// Fail closed: with nobody on air connected, no layout is sent (an empty
-// participant list could let the provider show every camera) and the stream
-// is stopped, so it cannot keep showing its last picture.
-func TestSyncNothingOnAir(t *testing.T) {
+// With nobody on air connected no layout is sent (an empty participant list
+// could let the provider show every camera). With no stream running nothing
+// is stopped either.
+func TestSyncNothingOnAirWithoutStream(t *testing.T) {
 	e, _, _ := twoConnected(t)
 	x, f := newStageStream(t, e)
-	room := e.gate(e.currentEpoch()).RoomName
-	if _, err := x.Sync(e.ctx, stageSubject, mark); !stoppedClosed(err, ErrNothingOnAir) {
+	if _, err := x.Sync(e.ctx, stageSubject, mark); !causeOnly(err, ErrNothingOnAir) {
 		t.Fatal("no stage yet:", err)
 	}
 	e.setStage(stageChange(0))
-	if _, err := x.Sync(e.ctx, stageSubject, mark); !stoppedClosed(err, ErrNothingOnAir) {
+	if _, err := x.Sync(e.ctx, stageSubject, mark); !causeOnly(err, ErrNothingOnAir) {
 		t.Fatal("empty stage:", err)
 	}
 	e.setStage(stageChange(1, "u9"))
 	oa, err := x.Sync(e.ctx, stageSubject, mark)
-	if !stoppedClosed(err, ErrNothingOnAir) || !slices.Equal(oa.Missing, []string{"u9"}) {
+	if !causeOnly(err, ErrNothingOnAir) || !slices.Equal(oa.Missing, []string{"u9"}) {
 		t.Fatal("nobody connected:", oa, err)
 	}
-	if len(f.sent()) != 0 {
-		t.Fatal("sent with nobody on air")
-	}
-	if s := f.stopped(); !slices.Equal(s, []string{room, room, room}) {
-		t.Fatal("each Sync must stop the stream:", s)
+	if len(f.sent()) != 0 || len(f.stopped()) != 0 {
+		t.Fatal("sent or stopped with no stream")
 	}
 }
 
 // The review's case: u1 is on air, then the host takes the last person off
 // the stage. The stale [u1] picture must not stay: no update is sent and the
-// stream is stopped.
+// stream is stopped, once (a stopped stream is not stopped again, so a stop
+// with nothing running cannot loop on the provider's answer).
 func TestSyncLastPersonOffStopsStream(t *testing.T) {
-	e, sessions, _ := twoConnected(t)
-	x, f := newStageStream(t, e)
-	room := e.gate(e.currentEpoch()).RoomName
-	e.setStage(stageChange(0, "u1"))
-	if _, err := x.Sync(e.ctx, stageSubject, mark); err != nil {
-		t.Fatal(err)
-	}
+	e, _, _ := twoConnected(t)
+	x, f, room := started(t, e)
 	e.setStage(stageChange(1))
 	if _, err := x.Sync(e.ctx, stageSubject, mark); !stoppedClosed(err, ErrNothingOnAir) {
 		t.Fatal(err)
 	}
-	if s := f.sent(); len(s) != 1 || !slices.Equal(s[0].Layout.OnAir, []string{sessions[0]}) {
-		t.Fatalf("%+v", s)
+	if _, err := x.Sync(e.ctx, stageSubject, mark); !causeOnly(err, ErrNothingOnAir) {
+		t.Fatal("second:", err)
 	}
-	if s := f.stopped(); !slices.Equal(s, []string{room}) {
-		t.Fatal(s)
+	if len(f.sent()) != 0 || !slices.Equal(f.stopped(), []string{room}) {
+		t.Fatal(f.sent(), f.stopped())
+	}
+	if len(x.live) != 0 {
+		t.Fatal("a stopped meeting stays tracked:", x.live)
 	}
 }
 
@@ -197,8 +245,8 @@ func TestSyncNeverSendsOffListPeople(t *testing.T) {
 		_, err := x.Sync(e.ctx, stageSubject, mark)
 		s := f.sent()
 		if err != nil {
-			if len(s) != before || !errors.Is(err, ErrStreamStopped) {
-				t.Fatal(i, "a failed Sync must send nothing and stop:", err)
+			if len(s) != before || !errors.Is(err, ErrNothingOnAir) {
+				t.Fatal(i, "a failed Sync must send nothing:", err)
 			}
 			continue
 		}
@@ -214,10 +262,252 @@ func TestSyncNeverSendsOffListPeople(t *testing.T) {
 	}
 }
 
+// A revoked person never reaches the stream, even while the stage still
+// lists them (SetStage may race a revocation), presence still shows them
+// (the departure lag) and their ban failed (they stay connected).
+func TestSyncRevokedNeverSent(t *testing.T) {
+	e, sessions, _ := twoConnected(t)
+	x, f := newStageStream(t, e)
+	room := e.gate(e.currentEpoch()).RoomName
+	e.setStage(stageChange(0, "u1", "u2"))
+	if _, err := x.Start(e.ctx, stageSubject, mark, target); err != nil {
+		t.Fatal(err)
+	}
+	e.tr.banErr.Store(p.NewError(p.KindUnavailable, "ban", 0))
+	e.revoke("u2", c.ReasonRevokedMisconduct)
+	if e.present(room) != 2 {
+		t.Fatal("u2 should still be listed")
+	}
+	oa, err := x.Sync(e.ctx, stageSubject, mark)
+	if err != nil || !slices.Equal(oa.Layout.OnAir, []string{sessions[0]}) || !slices.Equal(oa.Removed, []string{"u2"}) {
+		t.Fatal(oa, err)
+	}
+	if s := f.sent(); len(s) != 1 || !slices.Equal(s[0].Layout.OnAir, []string{sessions[0]}) {
+		t.Fatalf("%+v", s)
+	}
+	// Revoked and alone on the stage: nothing is sent, the stream stops.
+	e.setStage(stageChange(1, "u2"))
+	if _, err := x.Sync(e.ctx, stageSubject, mark); !stoppedClosed(err, ErrNothingOnAir) {
+		t.Fatal(err)
+	}
+	if len(f.sent()) != 1 || !slices.Equal(f.stopped(), []string{room}) {
+		t.Fatal(f.sent(), f.stopped())
+	}
+}
+
+// An ejection on the gate (without a revocation record) also keeps a person
+// off the stream.
+func TestSyncEjectedNeverSent(t *testing.T) {
+	e, sessions, _ := twoConnected(t)
+	x, f := newStageStream(t, e)
+	e.setStage(stageChange(0, "u2", "u1"))
+	e.editGate(func(g *GateRecord) {
+		g.Ejections = append(g.Ejections, EjectionEntry{UserID: "u2", Reason: c.ReasonRevokedMisconduct, RevokedAt: tStart})
+	})
+	oa, err := x.Sync(e.ctx, stageSubject, mark)
+	if err != nil || !slices.Equal(oa.Layout.OnAir, []string{sessions[0]}) || !slices.Equal(oa.Removed, []string{"u2"}) {
+		t.Fatal(oa, err)
+	}
+	if s := f.sent(); len(s) != 1 || !slices.Equal(s[0].Layout.OnAir, []string{sessions[0]}) {
+		t.Fatalf("%+v", s)
+	}
+}
+
+// A person with an open "come on air" prompt who has not accepted is not on
+// the on-air list, so they are never sent.
+func TestSyncPromptedNotSent(t *testing.T) {
+	e, sessions, _ := twoConnected(t)
+	x, f := newStageStream(t, e)
+	ch := stageChange(0, "u1")
+	ch.Prompt = &c.StagePrompt{PromptID: "pr1", UserID: "u2", QuestionID: "q1"}
+	e.setStage(ch)
+	if _, err := x.Sync(e.ctx, stageSubject, mark); err != nil {
+		t.Fatal(err)
+	}
+	if s := f.sent(); len(s) != 1 || !slices.Equal(s[0].Layout.OnAir, []string{sessions[0]}) {
+		t.Fatalf("%+v", s)
+	}
+}
+
+// Two devices of one person, end to end through Enter and the fake: the
+// device that joined later goes on air, and after the first device leaves
+// and the person rejoins on a third, the rejoined device goes on air.
+func TestSyncTwoDevicesNewestOnAir(t *testing.T) {
+	e, sessions, _ := twoConnected(t)
+	x, f := newStageStream(t, e)
+	e.clk.Add(time.Minute)
+	second := e.join(e.mustAdmit("u1", 3))
+	e.setStage(stageChange(0, "u1"))
+	if _, err := x.Sync(e.ctx, stageSubject, mark); err != nil {
+		t.Fatal(err)
+	}
+	e.leave(sessions[0])
+	e.clk.Add(time.Minute)
+	third := e.join(e.mustAdmit("u1", 4))
+	if _, err := x.Sync(e.ctx, stageSubject, mark); err != nil {
+		t.Fatal(err)
+	}
+	s := f.sent()
+	if len(s) != 2 || !slices.Equal(s[0].Layout.OnAir, []string{second}) || !slices.Equal(s[1].Layout.OnAir, []string{third}) {
+		t.Fatalf("%+v (second %s, third %s)", s, second, third)
+	}
+}
+
+// B2: a stream still tracked in an earlier room of the meeting (an epoch
+// rollover) is stopped once the current room is updated; if that stop
+// fails, the host is told and the old room stays tracked.
+func TestSyncStopsEarlierRoom(t *testing.T) {
+	e, _, _ := twoConnected(t)
+	x, f, room := started(t, e)
+	x.track(loc, "earlier-room")
+	f.stopErr = map[string]error{"earlier-room": p.NewError(p.KindUnavailable, "stop_stream", 0)}
+	if _, err := x.Sync(e.ctx, stageSubject, mark); !errors.Is(err, ErrStreamNotCleared) {
+		t.Fatal(err)
+	}
+	if !slices.Equal(x.live[loc], []string{room, "earlier-room"}) {
+		t.Fatal(x.live)
+	}
+	f.stopErr = nil
+	if _, err := x.Sync(e.ctx, stageSubject, mark); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(f.stopped(), []string{"earlier-room", "earlier-room"}) || !slices.Equal(x.live[loc], []string{room}) {
+		t.Fatal(f.stopped(), x.live)
+	}
+}
+
+// B2: Start and Sync share the lock, so a stage cleared while a start is in
+// flight is seen by the next Sync, which stops the started stream.
+func TestStartRacingSyncStops(t *testing.T) {
+	e, _, _ := twoConnected(t)
+	x, f := newStageStream(t, e)
+	room := e.gate(e.currentEpoch()).RoomName
+	e.setStage(stageChange(0, "u1", "u2"))
+	f.entered, f.hold = make(chan struct{}, 1), make(chan struct{})
+	var wg sync.WaitGroup
+	var startErr, syncErr error
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_, startErr = x.Start(e.ctx, stageSubject, mark, target)
+	}()
+	<-f.entered // the start is in flight, holding the lock
+	e.setStage(stageChange(1))
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_, syncErr = x.Sync(e.ctx, stageSubject, mark)
+	}()
+	close(f.hold)
+	wg.Wait()
+	if startErr != nil || !stoppedClosed(syncErr, ErrNothingOnAir) || !slices.Equal(f.stopped(), []string{room}) {
+		t.Fatal(startErr, syncErr, f.stopped())
+	}
+}
+
+// A start the provider definitely refused started nothing: no stop. A start
+// with an unknown outcome may be running: it is stopped.
+func TestStartFailures(t *testing.T) {
+	e, _, _ := twoConnected(t)
+	x, f := newStageStream(t, e)
+	room := e.gate(e.currentEpoch()).RoomName
+	e.setStage(stageChange(0, "u1"))
+	refused := p.NewError(p.KindStreamingNotAllowed, "start_stream", 0)
+	f.startErr = refused
+	if _, err := x.Start(e.ctx, stageSubject, mark, target); !causeOnly(err, refused) {
+		t.Fatal(err)
+	}
+	if len(f.stopped()) != 0 || len(x.live) != 0 {
+		t.Fatal(f.stopped(), x.live)
+	}
+	lost := p.NewError(p.KindUnknownOutcome, "start_stream", 0)
+	f.startErr = lost
+	if _, err := x.Start(e.ctx, stageSubject, mark, target); !stoppedClosed(err, lost) {
+		t.Fatal(err)
+	}
+	if !slices.Equal(f.stopped(), []string{room}) {
+		t.Fatal(f.stopped())
+	}
+	// A start whose picture cannot be built sends nothing.
+	e.setStage(stageChange(1))
+	if _, err := x.Start(e.ctx, stageSubject, mark, target); !causeOnly(err, ErrNothingOnAir) || len(f.started()) != 2 {
+		t.Fatal(err, f.started())
+	}
+}
+
+// A definite refusal of an update in a tracked room still stops it; an
+// untracked room's definite refusal stops nothing.
+func TestSyncUpdateRefused(t *testing.T) {
+	e, _, _ := twoConnected(t)
+	x, f := newStageStream(t, e)
+	e.setStage(stageChange(0, "u1"))
+	gone := p.NewError(p.KindNotFound, "update_stream", 0)
+	f.err = gone
+	if _, err := x.Sync(e.ctx, stageSubject, mark); !causeOnly(err, gone) || len(f.stopped()) != 0 {
+		t.Fatal(err, f.stopped())
+	}
+	e2, _, _ := twoConnected(t)
+	x2, f2, room := started(t, e2)
+	f2.err = gone
+	if _, err := x2.Sync(e2.ctx, stageSubject, mark); !stoppedClosed(err, gone) || !slices.Equal(f2.stopped(), []string{room}) {
+		t.Fatal(err, f2.stopped())
+	}
+}
+
+// Ended forgets a stream the provider reported ended: it is not stopped.
+func TestEndedForgetsStream(t *testing.T) {
+	e, _, _ := twoConnected(t)
+	x, f, room := started(t, e)
+	x.track(loc, "earlier-room")
+	x.Ended(stageSubject, "earlier-room")
+	if !slices.Equal(x.live[loc], []string{room}) {
+		t.Fatal(x.live)
+	}
+	x.Ended(stageSubject, room)
+	e.setStage(stageChange(1))
+	if _, err := x.Sync(e.ctx, stageSubject, mark); !causeOnly(err, ErrNothingOnAir) || len(f.stopped()) != 0 {
+		t.Fatal(err, f.stopped())
+	}
+}
+
+// M5: the stop runs on a fresh context: a request cancelled mid-update still
+// stops the stream.
+func TestSyncStopsOnCancelledContext(t *testing.T) {
+	e, _, _ := twoConnected(t)
+	x, f, room := started(t, e)
+	ctx, cancel := context.WithCancel(e.ctx)
+	lost := p.NewError(p.KindUnknownOutcome, "update_stream", 0)
+	f.err, f.onUpdate = lost, cancel
+	if _, err := x.Sync(ctx, stageSubject, mark); !stoppedClosed(err, lost) {
+		t.Fatal(err)
+	}
+	if !slices.Equal(f.stopped(), []string{room}) || f.stopCtx[0] != nil {
+		t.Fatal(f.stopped(), f.stopCtx)
+	}
+}
+
+// A stop that fails is reported as ErrStreamNotCleared with both errors, so
+// the host knows the stream may still show an old picture and retries.
+func TestSyncStopFails(t *testing.T) {
+	e, _, _ := twoConnected(t)
+	x, f, room := started(t, e)
+	stopErr := p.NewError(p.KindUnavailable, "stop_stream", 0)
+	f.stopErr = map[string]error{room: stopErr}
+	e.setStage(stageChange(1))
+	_, err := x.Sync(e.ctx, stageSubject, mark)
+	if !errors.Is(err, ErrNothingOnAir) || !errors.Is(err, stopErr) || !errors.Is(err, ErrStreamNotCleared) || errors.Is(err, ErrStreamStopped) {
+		t.Fatal(err)
+	}
+	f.stopErr = nil
+	if _, err := x.Sync(e.ctx, stageSubject, mark); !stoppedClosed(err, ErrNothingOnAir) {
+		t.Fatal("retry:", err)
+	}
+}
+
 func TestSyncRefusals(t *testing.T) {
 	e := newEnv(t)
 	x, f0 := newStageStream(t, e)
-	if _, err := x.Sync(e.ctx, stageSubject, mark); !errors.Is(err, c.ErrNoRoom) || errors.Is(err, ErrStreamNotCleared) {
+	if _, err := x.Sync(e.ctx, stageSubject, mark); !causeOnly(err, c.ErrNoRoom) {
 		t.Fatal("no room:", err)
 	}
 	other := stageSubject
@@ -229,121 +519,163 @@ func TestSyncRefusals(t *testing.T) {
 		t.Fatal("no room / unbound: nothing to send or stop")
 	}
 
-	e, _, _ = twoConnected(t)
-	x, f := newStageStream(t, e)
-	room := e.gate(e.currentEpoch()).RoomName
-	e.setStage(stageChange(0, "u1"))
-	if _, err := x.Sync(e.ctx, stageSubject, "two\nlines"); !stoppedClosed(err, p.ErrInvalidRequest) {
-		t.Fatal("bad overlay:", err)
-	}
-	down := p.NewError(p.KindUnavailable, "presence", 0)
-	e.tr.presenceErr.Store(down)
-	if _, err := x.Sync(e.ctx, stageSubject, mark); !stoppedClosed(err, down) {
-		t.Fatal("presence error:", err)
-	}
-	e.tr.presenceErr.Store(errCleared)
-	f.err = p.NewError(p.KindUnknownOutcome, "update_stream", 0)
-	if _, err := x.Sync(e.ctx, stageSubject, mark); !p.UnknownOutcome(err) || !errors.Is(err, ErrStreamStopped) {
-		t.Fatal("provider error:", err)
-	}
-	if len(f.sent()) != 1 {
-		t.Fatal("refusals must send nothing; the provider error was one send")
-	}
-	if s := f.stopped(); !slices.Equal(s, []string{room, room, room}) {
-		t.Fatal(s)
+	for name, setup := range map[string]func(*env, *fakeStreamer) error{
+		"bad overlay": func(*env, *fakeStreamer) error { return p.ErrInvalidRequest },
+		"presence": func(e *env, _ *fakeStreamer) error {
+			down := p.NewError(p.KindUnavailable, "presence", 0)
+			e.tr.presenceErr.Store(down)
+			return down
+		},
+		"provider": func(_ *env, f *fakeStreamer) error {
+			f.err = p.NewError(p.KindUnknownOutcome, "update_stream", 0)
+			return f.err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, _, _ := twoConnected(t)
+			x, f, room := started(t, e)
+			cause := setup(e, f)
+			overlay := mark
+			if name == "bad overlay" {
+				overlay = "two\nlines"
+			}
+			if _, err := x.Sync(e.ctx, stageSubject, overlay); !stoppedClosed(err, cause) {
+				t.Fatal(err)
+			}
+			if !slices.Equal(f.stopped(), []string{room}) {
+				t.Fatal(f.stopped())
+			}
+		})
 	}
 }
 
-// A stop that fails is reported as ErrStreamNotCleared with both errors, so
-// the host knows the stream may still show an old picture and retries.
-func TestSyncStopFails(t *testing.T) {
+// M3: a gate made under another provider account or mode is refused with no
+// room named, and only the streams this StageStream started are stopped.
+func TestSyncOtherAccount(t *testing.T) {
+	for name, edit := range map[string]func(*GateRecord){
+		"account": func(g *GateRecord) { g.Account = "other-account" },
+		"mode":    func(g *GateRecord) { g.Mode = string(p.ModeLive) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, _, _ := twoConnected(t)
+			x, f, room := started(t, e)
+			e.editGate(edit)
+			oa, err := x.Sync(e.ctx, stageSubject, mark)
+			if !stoppedClosed(err, errProvider) || oa.Room != "" || len(f.sent()) != 0 || !slices.Equal(f.stopped(), []string{room}) {
+				t.Fatal(oa, err, f.stopped())
+			}
+		})
+	}
+}
+
+// M3: a gate that is not open, or is past ClosesAt, is not streamed from.
+func TestSyncRoomClosing(t *testing.T) {
+	for name, act := range map[string]func(*env){
+		"closing": func(e *env) { e.editGate(func(g *GateRecord) { g.State = GateClosing }) },
+		"past":    func(e *env) { e.clk.Set(e.gate(e.currentEpoch()).ClosesAt) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, _, _ := twoConnected(t)
+			x, f, room := started(t, e)
+			act(e)
+			if _, err := x.Sync(e.ctx, stageSubject, mark); !stoppedClosed(err, ErrRoomClosing) {
+				t.Fatal(err)
+			}
+			if len(f.sent()) != 0 || !slices.Equal(f.stopped(), []string{room}) {
+				t.Fatal(f.sent(), f.stopped())
+			}
+		})
+	}
+}
+
+// m8: a stored on-air list longer than c.MaxOnAir is refused.
+func TestSyncStoredOnAirTooLong(t *testing.T) {
 	e, _, _ := twoConnected(t)
-	x, f := newStageStream(t, e)
-	stopErr := p.NewError(p.KindUnavailable, "stop_stream", 0)
-	f.stopErr = stopErr
-	_, err := x.Sync(e.ctx, stageSubject, mark)
-	if !errors.Is(err, ErrNothingOnAir) || !errors.Is(err, stopErr) || !errors.Is(err, ErrStreamNotCleared) || errors.Is(err, ErrStreamStopped) {
-		t.Fatal(err)
+	x, f, room := started(t, e)
+	var r RoomRecord
+	e.get(RoomKey(loc), &r)
+	for i := range c.MaxOnAir {
+		r.Stage.OnAir = append(r.Stage.OnAir, "u"+strconv.Itoa(10+i))
+	}
+	e.put(RoomKey(loc), &r)
+	if _, err := x.Sync(e.ctx, stageSubject, mark); !stoppedClosed(err, ErrInvalidRequest) || !slices.Equal(f.stopped(), []string{room}) {
+		t.Fatal(err, f.stopped())
 	}
 }
 
-// A room whose provider room changed since the last send (a new epoch) gets
-// both streams stopped: the one read and the one last sent to.
-func TestSyncStopsReadAndLastSentRooms(t *testing.T) {
-	e, _, _ := twoConnected(t)
-	x, f := newStageStream(t, e)
-	room := e.gate(e.currentEpoch()).RoomName
-	x.rooms[loc] = "earlier-room"
-	if _, err := x.Sync(e.ctx, stageSubject, mark); !stoppedClosed(err, ErrNothingOnAir) {
-		t.Fatal(err)
-	}
-	if s := f.stopped(); !slices.Equal(s, []string{room, "earlier-room"}) {
-		t.Fatal(s)
-	}
-}
-
-// A room record whose current epoch has no gate is treated as no room; with
-// nothing sent before there is no stream to stop, but once a picture was
-// sent, that stream is stopped.
+// A room record whose current epoch has no gate is treated as no room; the
+// stream that was started is stopped.
 func TestSyncWithoutGate(t *testing.T) {
 	e, _, _ := twoConnected(t)
-	x, f := newStageStream(t, e)
-	e.setStage(stageChange(0, "u1"))
-	room := e.gate(e.currentEpoch()).RoomName
+	x, f, room := started(t, e)
 	if err := e.db.RunReadwriteTransaction(e.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		return tx.Delete(ctx, EpochKey(loc, e.currentEpoch()))
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := x.Sync(e.ctx, stageSubject, mark); !errors.Is(err, c.ErrNoRoom) || errors.Is(err, ErrStreamStopped) {
-		t.Fatal(err)
-	}
-	if len(f.stopped()) != 0 {
-		t.Fatal("nothing to stop")
-	}
-	x.rooms[loc] = room
-	if _, err := x.Sync(e.ctx, stageSubject, mark); !stoppedClosed(err, c.ErrNoRoom) {
-		t.Fatal(err)
-	}
-	if s := f.stopped(); !slices.Equal(s, []string{room}) {
-		t.Fatal(s)
+	if _, err := x.Sync(e.ctx, stageSubject, mark); !stoppedClosed(err, c.ErrNoRoom) || !slices.Equal(f.stopped(), []string{room}) {
+		t.Fatal(err, f.stopped())
 	}
 }
 
-// A truncated presence listing is read as "everyone shown": the partial list
-// is used, not refused.
+// truncatedTransport lists the room's real presence but reports it
+// truncated, as a page cut would.
+type truncatedTransport struct{ p.Transport }
+
+func (t truncatedTransport) Presence(ctx context.Context, room string) ([]p.PresentParticipant, error) {
+	pp, err := t.Transport.Presence(ctx, room)
+	if err != nil {
+		return nil, err
+	}
+	return pp, p.ErrTruncated
+}
+
+// M6: a truncated presence listing is refused even when it lists the on-air
+// person: a partial page cannot tell which of their devices is newest.
 func TestSyncTruncatedPresence(t *testing.T) {
 	e, _, _ := twoConnected(t)
-	x, f := newStageStream(t, e)
-	e.setStage(stageChange(0, "u1"))
-	e.tr.presenceErr.Store(p.ErrTruncated)
-	if _, err := x.Sync(e.ctx, stageSubject, mark); !stoppedClosed(err, ErrNothingOnAir) {
-		t.Fatal("an empty truncated list is nobody connected:", err)
+	x, f, room := started(t, e)
+	e.svc.cf.transport = truncatedTransport{e.svc.cf.transport}
+	if _, err := x.Sync(e.ctx, stageSubject, mark); !stoppedClosed(err, p.ErrTruncated) {
+		t.Fatal(err)
 	}
-	if len(f.sent()) != 0 {
-		t.Fatal("sent")
+	if len(f.sent()) != 0 || !slices.Equal(f.stopped(), []string{room}) {
+		t.Fatal(f.sent(), f.stopped())
 	}
 }
 
-// One Sync at a time, across every room the StageStream serves.
+// M7: one call at a time, and every call reads the stage under the lock. A
+// Sync queued behind one that is still sending [u1, u2] sends the stage as it
+// is when it runs ([u1]), never the list it would have read while waiting.
 func TestSyncOneAtATime(t *testing.T) {
-	e, _, _ := twoConnected(t)
+	e, sessions, _ := twoConnected(t)
 	x, f := newStageStream(t, e)
-	e.setStage(stageChange(0, "u1"))
-	f.hold = make(chan struct{})
+	e.setStage(stageChange(0, "u1", "u2"))
+	f.entered, f.hold = make(chan struct{}, 4), make(chan struct{})
 	var wg sync.WaitGroup
-	for range 3 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, _ = x.Sync(e.ctx, stageSubject, mark)
-		}()
+	syncs := func(n int) {
+		for range n {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, _ = x.Sync(e.ctx, stageSubject, mark)
+			}()
+		}
 	}
-	time.Sleep(20 * time.Millisecond)
+	syncs(1)
+	<-f.entered // the first Sync holds the lock inside UpdateStream
+	syncs(2)
+	e.setStage(stageChange(1, "u1"))
 	close(f.hold)
 	wg.Wait()
-	if f.maxIn != 1 || len(f.sent()) != 3 {
-		t.Fatalf("max concurrent %d, sent %d", f.maxIn, len(f.sent()))
+	s := f.sent()
+	if f.maxIn != 1 || len(s) != 3 || !slices.Equal(s[0].Layout.OnAir, []string{sessions[0], sessions[1]}) {
+		t.Fatalf("max concurrent %d, sent %+v", f.maxIn, s)
+	}
+	for _, u := range s[1:] {
+		if !slices.Equal(u.Layout.OnAir, []string{sessions[0]}) {
+			t.Fatalf("a queued Sync sent an old list: %+v", s)
+		}
 	}
 }
 
@@ -379,18 +711,30 @@ func TestOnAirSessionsPicksNewest(t *testing.T) {
 	}
 }
 
+// m8: a malformed gate entry with an empty alias never matches a connection
+// whose alias is empty too.
+func TestOnAirSessionsEmptyAlias(t *testing.T) {
+	gate := &GateRecord{Participants: []ParticipantEntry{{UserID: "u1"}}}
+	sessions, missing := onAirSessions([]string{"u1"}, gate, []p.PresentParticipant{{SessionID: "s1"}})
+	if len(sessions) != 0 || !slices.Equal(missing, []string{"u1"}) {
+		t.Fatal(sessions, missing)
+	}
+}
+
 // A failed read of the room or of its gate is returned and nothing is sent.
-// The provider room cannot be read, so the stream last sent to is stopped;
-// with none sent before, the host is told the stream is not cleared.
+// With no stream running nothing is stopped; after a start, it is stopped.
 func TestSyncReadFaults(t *testing.T) {
-	for name, fault := range map[string]func(string, string) error{
-		"room": func(op, _ string) error {
-			if op == "read" {
-				return errors.New("injected read fault")
+	for name, fault := range map[string]func() func(string, string) error{
+		"room": func() func(string, string) error {
+			return func(op, _ string) error {
+				if op == "read" {
+					return errors.New("injected read fault")
+				}
+				return nil
 			}
-			return nil
 		},
-		"gate": failNth("read", "/epochs/", 1),
+		"gate":       func() func(string, string) error { return failNth("read", "/epochs/", 1) },
+		"revocation": func() func(string, string) error { return failNth("read", "/revocations/", 1) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			e, _, _ := twoConnected(t)
@@ -402,24 +746,23 @@ func TestSyncReadFaults(t *testing.T) {
 				e.db.fault = fn
 				e.db.mu.Unlock()
 			}
-			setFault(fault)
+			setFault(fault())
 			_, err := x.Sync(e.ctx, stageSubject, mark)
-			if err == nil || errors.Is(err, c.ErrNoRoom) || !errors.Is(err, ErrStreamNotCleared) {
-				t.Fatal("nothing sent before:", err)
+			if err == nil || errors.Is(err, c.ErrNoRoom) || errors.Is(err, ErrStreamStopped) || errors.Is(err, ErrStreamNotCleared) {
+				t.Fatal("no stream:", err)
 			}
 			if len(f.sent()) != 0 || len(f.stopped()) != 0 {
 				t.Fatal("sent or stopped")
 			}
 			setFault(nil)
-			if _, err := x.Sync(e.ctx, stageSubject, mark); err != nil {
+			if _, err := x.Start(e.ctx, stageSubject, mark, target); err != nil {
 				t.Fatal(err)
 			}
-			e.setStage(stageChange(1))
-			setFault(fault)
+			setFault(fault())
 			if _, err = x.Sync(e.ctx, stageSubject, mark); err == nil || !errors.Is(err, ErrStreamStopped) {
-				t.Fatal("after a send:", err)
+				t.Fatal("after a start:", err)
 			}
-			if len(f.sent()) != 1 || !slices.Equal(f.stopped(), []string{room}) {
+			if len(f.sent()) != 0 || !slices.Equal(f.stopped(), []string{room}) {
 				t.Fatal(f.sent(), f.stopped())
 			}
 		})
