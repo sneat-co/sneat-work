@@ -29,8 +29,16 @@ const (
 	RoomStatePath       = "/v0/meetingus/room_state"
 )
 
+// ProductGuard tells the endpoints whether a product is served over HTTP
+// (room4meetingus.ProductBinding.InProcessOnly). Every service the
+// endpoints use is one, so a new endpoint cannot forget it.
+type ProductGuard interface {
+	ServesHTTP(product coretypes.ExtID) bool
+}
+
 // RoomService is the room core used by the endpoints (*room4meetingus.Service).
 type RoomService interface {
+	ProductGuard
 	Enter(ctx context.Context, req room4meetingus.EnterRequest) (room4meetingus.EnterResult, error)
 	Status(ctx context.Context, req room4meetingus.StatusRequest) (room4meetingus.StatusResult, error)
 	State(ctx context.Context, req room4meetingus.StateRequest) (room4meetingus.StateResult, error)
@@ -60,6 +68,9 @@ func (r RoomRequest) Validate() error {
 	}
 	return nil
 }
+
+// roomRequest gives the endpoints the embedded RoomRequest of any request.
+func (r *RoomRequest) roomRequest() *RoomRequest { return r }
 
 func (r RoomRequest) location() room4meetingus.Location {
 	return room4meetingus.Location{Product: coretypes.ExtID(r.Product), SpaceID: coretypes.SpaceID(r.SpaceID), MeetingID: r.MeetingID}
@@ -220,15 +231,17 @@ func writeError(w http.ResponseWriter, err error) {
 func roomEndpoint[R any, PR interface {
 	*R
 	Validate() error
-}](do func(ctx context.Context, w http.ResponseWriter, userID string, req R) (any, error)) http.HandlerFunc {
-	return roomEndpointMax[R, PR](maxRoomBody, do)
+	roomRequest() *RoomRequest
+}](g ProductGuard, do func(ctx context.Context, w http.ResponseWriter, userID string, req R) (any, error)) http.HandlerFunc {
+	return roomEndpointMax[R, PR](g, maxRoomBody, do)
 }
 
 // roomEndpointMax is roomEndpoint with a body bound of limit bytes.
 func roomEndpointMax[R any, PR interface {
 	*R
 	Validate() error
-}](limit int64, do func(ctx context.Context, w http.ResponseWriter, userID string, req R) (any, error)) http.HandlerFunc {
+	roomRequest() *RoomRequest
+}](g ProductGuard, limit int64, do func(ctx context.Context, w http.ResponseWriter, userID string, req R) (any, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		noStore(w)
 		ctx, err := apicore.VerifyRequestAndCreateUserContext(w, r, verify.DefaultJsonWithAuthRequired)
@@ -246,6 +259,9 @@ func roomEndpointMax[R any, PR interface {
 			writeError(w, room4meetingus.ErrInvalidRequest)
 			return
 		}
+		if rr := PR(&req).roomRequest(); !g.ServesHTTP(coretypes.ExtID(rr.Product)) {
+			rr.Product = string(room4meetingus.UnservedProduct) // answered exactly as an unknown product
+		}
 		res, err := do(ctx, w, ctx.User().GetUserID(), req)
 		if err != nil {
 			writeError(w, err)
@@ -256,7 +272,7 @@ func roomEndpointMax[R any, PR interface {
 }
 
 func roomEnter(svc RoomService) http.HandlerFunc {
-	return roomEndpoint(func(ctx context.Context, w http.ResponseWriter, userID string, req RoomEnterRequest) (any, error) {
+	return roomEndpoint(svc, func(ctx context.Context, w http.ResponseWriter, userID string, req RoomEnterRequest) (any, error) {
 		res, err := svc.Enter(ctx, room4meetingus.EnterRequest{UserID: userID, Location: req.location(), RequestID: req.RequestID, Role: c.Role(req.Role)})
 		if err != nil {
 			return nil, err
@@ -276,7 +292,7 @@ func roomEnter(svc RoomService) http.HandlerFunc {
 }
 
 func roomEnterStatus(svc RoomService) http.HandlerFunc {
-	return roomEndpoint(func(ctx context.Context, _ http.ResponseWriter, userID string, req RoomEnterStatusRequest) (any, error) {
+	return roomEndpoint(svc, func(ctx context.Context, _ http.ResponseWriter, userID string, req RoomEnterStatusRequest) (any, error) {
 		res, err := svc.Status(ctx, room4meetingus.StatusRequest{UserID: userID, Location: req.location(), RequestID: req.RequestID})
 		if err != nil {
 			return nil, err
@@ -287,7 +303,7 @@ func roomEnterStatus(svc RoomService) http.HandlerFunc {
 }
 
 func roomState(svc RoomService) http.HandlerFunc {
-	return roomEndpoint(func(ctx context.Context, _ http.ResponseWriter, userID string, req RoomRequest) (any, error) {
+	return roomEndpoint(svc, func(ctx context.Context, _ http.ResponseWriter, userID string, req RoomRequest) (any, error) {
 		res, err := svc.State(ctx, room4meetingus.StateRequest{UserID: userID, Location: req.location()})
 		if err != nil {
 			return nil, err
