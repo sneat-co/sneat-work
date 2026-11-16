@@ -137,6 +137,10 @@ type ProductBinding struct {
 	// before show kinds existed. A show product sets c.ShowKinds. A decision
 	// of any other kind is malformed (authority_unavailable).
 	Kinds c.KindSet
+	// Retime allows the product to move its open rooms' close time
+	// (c.RoomTiming). Default false: refused, the behaviour before re-timing
+	// existed (CommittedMe).
+	Retime bool
 }
 
 // IntentFailure describes an entry whose intent could not be written.
