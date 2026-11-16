@@ -1,11 +1,13 @@
 package daily4meetingus
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The probe script (testdata/live-stream-probe.sh) is run here only against
@@ -18,18 +20,109 @@ const (
 	probeRTMPKey = "probe-test-stream-key-fedcba9876543210"
 )
 
-// fakeCurl logs each request's URL (from the --config file) to $FAKE_LOG and
-// answers {"error": $FAKE_ERR} (or {}) with HTTP $FAKE_STATUS (default 200).
+// fakeCurl records only request paths and body shapes. It checks the curl
+// bounds and produces static failures without invoking any HTTP client.
 const fakeCurl = `#!/usr/bin/env bash
+set -eu
+[[ $1 == --disable ]] || exit 91
 cfg=""
+connect_timeout="" max_time=""
 while [ $# -gt 0 ]; do
-	case $1 in --config) cfg=$2; shift ;; esac
+	case $1 in
+	--config) cfg=$2; shift ;;
+	--connect-timeout) connect_timeout=$2; shift ;;
+	--max-time) max_time=$2; shift ;;
+	esac
+	[[ $1 != *"$DAILY_API_KEY"* && $1 != *"$RTMP_KEY"* ]] || exit 92
 	shift
 done
-grep '^url = ' "$cfg" >>"$FAKE_LOG"
-cat >/dev/null
-if [ -n "${FAKE_ERR:-}" ]; then printf '{"error":"%s"}' "$FAKE_ERR"; else printf '{}'; fi
-printf '\n%s' "${FAKE_STATUS:-200}"
+[[ $connect_timeout == 3 && $max_time == 8 ]] || exit 93
+config=$(cat "$cfg")
+method=$(sed -n 's/^request = "\([A-Z]*\)"$/\1/p' <<<"$config")
+path=$(sed -n 's|^url = "https://api\.daily\.co/v1\(.*\)"$|\1|p' <<<"$config")
+[[ -n $method && -n $path ]] || exit 94
+body=$(cat)
+shape=empty
+if [[ -n $body ]]; then
+	shape=json
+	if [[ $body == *probe-invalid-key-* ]]; then
+		shape=bad-key
+		[[ $body != *"$RTMP_KEY"* ]] || shape=good-and-bad-keys
+	fi
+fi
+printf '%s %s %s\n' "$method" "$path" "$shape" >>"$FAKE_LOG"
+
+status=${FAKE_STATUS:-200}
+error=${FAKE_ERR:-}
+case "${FAKE_SCENARIO:-}:$method:$path:$shape" in
+malformed:*:*/start:*) printf '<html>%s</html>\n200' "$RTMP_KEY"; exit 0 ;;
+multiple-bodies:*:*/start:*) printf '{}{}\n200'; exit 0 ;;
+missing-body:*:*/start:*) printf '\n200'; exit 0 ;;
+missing-status:*:*/start:*) printf '200'; exit 0 ;;
+bad-status:*:*/start:*) printf '{}\nnot-a-status'; exit 0 ;;
+no-response:*:*/start:*) exit 7 ;;
+timeout:*:*/grouptest-call-1/live-streaming/update:*) printf '{}\n200'; exit 28 ;;
+http-500:*:*/grouptest-call-1/live-streaming/update:*) status=503; error=server-error ;;
+update-refused:*:*/grouptest-call-1/live-streaming/update:*) status=400; error=invalid-request-error ;;
+stop-refused:*:*/grouptest-call-1/live-streaming/stop:*) status=400; error=invalid-request-error ;;
+cleanup-fallback:*:*/grouptest-call-1/live-streaming/start:*) exit 56 ;;
+cleanup-fallback:*:*/grouptest-call-1/live-streaming/stop:json) status=400; error=invalid-request-error ;;
+cleanup-fallback:*:*/grouptest-call-1/live-streaming/stop:empty) status=404; error=not-found ;;
+partial-start:*:*/grouptest-call-1/live-streaming/start:good-and-bad-keys) exit 56 ;;
+missing-active-call:*:*/grouptest-call-1/live-streaming/start:good-and-bad-keys) status=404; error=not-found ;;
+interrupt:*:*/grouptest-call-1/live-streaming/start:*) kill -TERM "$FAKE_PROBE_PID" ;;
+cleanup-delete:DELETE:*) status=500; error=server-error ;;
+no-call:*:*/start:* | no-call:*:*/update:*) status=400; error=invalid-request-error ;;
+no-call:*:*/stop:*) status=404; error=not-found ;;
+echo-keys:*:*/start:*)
+	printf 'echoed config: %s, body: %s\n' "$config" "$body" >&2
+	printf '{"error":"%s","info":"%s/%s"}\n200' "$DAILY_API_KEY" "$RTMP_URL" "$RTMP_KEY"
+	exit 0 ;;
+esac
+if [[ $method == DELETE && $status == 200 ]]; then printf '\n204'; exit 0; fi
+if [[ -n $error ]]; then printf '{"error":"%s"}' "$error"; else printf '{}'; fi
+printf '\n%s' "$status"
+`
+
+// A real controlling terminal takes the interactive branch with fake curl
+// still on PATH. A deadline kills the PTY process group if the script hangs.
+const probePTY = `
+import errno, os, pty, select, signal, sys, termios, time
+
+pid, tty = pty.fork()
+if pid == 0:
+    mode = termios.tcgetattr(0)
+    mode[3] &= ~termios.ECHO
+    termios.tcsetattr(0, termios.TCSANOW, mode)
+    os.environ["FAKE_PROBE_PID"] = str(os.getpid())
+    os.execlp("bash", "bash", sys.argv[1])
+
+answers = os.environ.get("FAKE_ANSWERS", "y" * 12)
+os.write(tty, "".join(answer + "\n" for answer in answers).encode())
+deadline = time.monotonic() + 15
+try:
+    while select.select([tty], [], [], max(0, deadline - time.monotonic()))[0]:
+        try:
+            data = os.read(tty, 4096)
+        except OSError as err:
+            if err.errno != errno.EIO:
+                raise
+            break
+        if not data:
+            break
+        sys.stdout.buffer.write(data)
+        if time.monotonic() >= deadline:
+            raise TimeoutError("probe PTY deadline")
+    else:
+        raise TimeoutError("probe PTY deadline")
+except BaseException:
+    os.killpg(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+    raise
+finally:
+    os.close(tty)
+_, wait_status = os.waitpid(pid, 0)
+sys.exit(os.waitstatus_to_exitcode(wait_status))
 `
 
 type probeRun struct {
@@ -38,6 +131,18 @@ type probeRun struct {
 }
 
 func runProbe(t *testing.T, args []string, env ...string) probeRun {
+	t.Helper()
+	return runProbeCommand(t, "bash", args, env...)
+}
+
+func runInCallProbe(t *testing.T, env ...string) probeRun {
+	t.Helper()
+	return runProbeCommand(t, "python3", []string{"-c", probePTY}, append([]string{
+		"CALL_ROOM=grouptest-call-1", "SESSION_A=a1", "SESSION_B=b1",
+	}, env...)...)
+}
+
+func runProbeCommand(t *testing.T, tool string, args []string, env ...string) probeRun {
 	t.Helper()
 	for _, tool := range []string{"bash", "jq", "python3"} {
 		if _, err := exec.LookPath(tool); err != nil {
@@ -52,7 +157,9 @@ func runProbe(t *testing.T, args []string, env ...string) probeRun {
 		t.Fatal(err)
 	}
 	logPath := filepath.Join(dir, "requests.log")
-	cmd := exec.Command("bash", append(args, filepath.Join("testdata", "live-stream-probe.sh"))...)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, tool, append(args, filepath.Join("testdata", "live-stream-probe.sh"))...)
 	cmd.Env = append([]string{
 		"PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"HOME=" + dir,
@@ -62,6 +169,9 @@ func runProbe(t *testing.T, args []string, env ...string) probeRun {
 		"RTMP_KEY=" + probeRTMPKey,
 	}, env...)
 	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatal("offline probe exceeded its deadline")
+	}
 	code := 0
 	if ee, ok := err.(*exec.ExitError); ok {
 		code = ee.ExitCode()
@@ -69,6 +179,11 @@ func runProbe(t *testing.T, args []string, env ...string) probeRun {
 		t.Fatal(err)
 	}
 	logged, _ := os.ReadFile(logPath)
+	for _, secret := range []string{probeKey, probeRTMPKey, "rtmp://ingest.invalid/live"} {
+		if strings.Contains(string(out), secret) || strings.Contains(string(logged), secret) {
+			t.Fatal("probe exposed a synthetic secret; diagnostics omitted")
+		}
+	}
 	return probeRun{out: string(out), log: string(logged), code: code}
 }
 
@@ -186,5 +301,111 @@ func TestProbeExitCodeOnSuccessAndFailedCreate(t *testing.T) {
 	// A room that cannot be created stops the run: nothing after it is valid.
 	if r := runProbe(t, nil, "FAKE_STATUS=404", "FAKE_ERR=not-found"); r.code != 1 {
 		t.Errorf("create 404: exit %d, want 1\n%s", r.code, r.out)
+	}
+}
+
+func TestProbeOfflineInCallEvidence(t *testing.T) {
+	r := runInCallProbe(t)
+	if r.code != 0 {
+		t.Fatalf("exit %d\n%s", r.code, r.out)
+	}
+	for _, request := range []string{
+		"POST /rooms/grouptest-call-1/live-streaming/start json",
+		"POST /rooms/grouptest-call-1/live-streaming/update json",
+		"POST /rooms/grouptest-call-1/live-streaming/stop json",
+		"POST /rooms/grouptest-call-1/live-streaming/stop empty",
+		"POST /rooms/grouptest-call-1/live-streaming/start bad-key",
+		"POST /rooms/grouptest-call-1/live-streaming/start good-and-bad-keys",
+	} {
+		if !strings.Contains(r.log, request+"\n") {
+			t.Errorf("missing request %s\n%s", request, r.log)
+		}
+	}
+	for _, phase := range []string{"Q34-start", "Q34-update-add", "Q34-update-remove-B", "Q34-update-remove-A", "Q41-stop"} {
+		if !strings.Contains(r.out, "EVIDENCE "+phase+" ") {
+			t.Errorf("missing observation %s\n%s", phase, r.out)
+		}
+	}
+	assertProbeCleanup(t, r)
+}
+
+func TestProbeOfflineExpectedRefusals(t *testing.T) {
+	noCall := runProbe(t, nil, "FAKE_SCENARIO=no-call")
+	if noCall.code != 0 || !strings.Contains(noCall.out, "HTTP 400 error=invalid-request-error") || !strings.Contains(noCall.out, "HTTP 404 error=not-found") {
+		t.Errorf("no-call observations: exit %d\n%s", noCall.code, noCall.out)
+	}
+	fallback := runInCallProbe(t, "FAKE_SCENARIO=cleanup-fallback")
+	if fallback.code != 1 || !strings.Contains(fallback.out, "HTTP 404 error=not-found") || strings.Contains(fallback.out, "cleanup could not be confirmed") {
+		t.Errorf("stop fallback: exit %d\n%s", fallback.code, fallback.out)
+	}
+	assertProbeCleanup(t, fallback)
+}
+
+func TestProbeOfflineInvalidResponses(t *testing.T) {
+	for _, scenario := range []string{"malformed", "multiple-bodies", "missing-body", "missing-status", "bad-status", "no-response"} {
+		t.Run(scenario, func(t *testing.T) {
+			r := runProbe(t, nil, "FAKE_SCENARIO="+scenario)
+			if r.code != 1 || strings.Contains(r.out, "Q37 update, no call") || !strings.Contains(r.out, "trap: delete") {
+				t.Fatalf("exit %d\n%s", r.code, r.out)
+			}
+		})
+	}
+	if r := runProbe(t, nil, "FAKE_STATUS=403", "FAKE_ERR=authorization-error"); r.code != 1 || !strings.Contains(r.out, "HTTP 403 error=authorization-error") {
+		t.Fatalf("403: exit %d\n%s", r.code, r.out)
+	}
+}
+
+func TestProbeOfflineActiveFailures(t *testing.T) {
+	for _, tc := range []struct {
+		scenario, diagnostic, observationOmitted string
+		code                                     int
+	}{
+		{"timeout", "HTTP 000 error=- (no complete response)", "Q34-update-add", 1},
+		{"http-500", "HTTP 503 error=server-error", "Q34-update-add", 1},
+		{"update-refused", "successful response required before observation", "Q34-update-add", 1},
+		{"stop-refused", "FAILED: cleanup could not be confirmed", "Q41-stop", 1},
+		{"partial-start", "Q38 start, good + bad key -> HTTP 000", "", 1},
+		{"missing-active-call", "active-call start outcome cannot be observed", "", 1},
+		{"interrupt", "trap: delete", "Q34-start", 143},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			r := runInCallProbe(t, "FAKE_SCENARIO="+tc.scenario)
+			if r.code != tc.code || !strings.Contains(r.out, tc.diagnostic) {
+				t.Fatalf("exit %d, want %d and %q\n%s", r.code, tc.code, tc.diagnostic, r.out)
+			}
+			if tc.observationOmitted != "" && strings.Contains(r.out, "EVIDENCE "+tc.observationOmitted+" ") {
+				t.Errorf("unexpected observation for %s\n%s", tc.scenario, r.out)
+			}
+			assertProbeCleanup(t, r)
+		})
+	}
+}
+
+func TestProbeOfflineFailedDeleteAndNegativeObservation(t *testing.T) {
+	deleteFailure := runProbe(t, nil, "FAKE_SCENARIO=cleanup-delete")
+	if deleteFailure.code != 1 || !strings.Contains(deleteFailure.out, "FAILED: cleanup could not be confirmed") {
+		t.Errorf("delete: exit %d\n%s", deleteFailure.code, deleteFailure.out)
+	}
+	negative := runInCallProbe(t, "FAKE_ANSWERS=nyyyyyyyyyyyy")
+	if negative.code != 1 || !strings.Contains(negative.out, "FAILED: an operator observation was negative") {
+		t.Errorf("negative observation: exit %d\n%s", negative.code, negative.out)
+	}
+	assertProbeCleanup(t, negative)
+}
+
+func TestProbeOfflineSuppressesEchoedKeys(t *testing.T) {
+	r := runProbe(t, nil, "FAKE_SCENARIO=echo-keys")
+	if r.code != 0 || !strings.Contains(r.out, "error=unlisted") || strings.Contains(r.out, "echoed config") {
+		t.Errorf("redaction failed: exit %d\n%s", r.code, r.out)
+	}
+}
+
+func assertProbeCleanup(t *testing.T, r probeRun) {
+	t.Helper()
+	requests := strings.Split(strings.TrimSpace(r.log), "\n")
+	if len(requests) < 3 || requests[len(requests)-3] != "POST /rooms/grouptest-call-1/live-streaming/stop json" ||
+		requests[len(requests)-2] != "POST /rooms/grouptest-call-1/live-streaming/stop empty" ||
+		!strings.HasPrefix(requests[len(requests)-1], "DELETE /rooms/grouptest-probe-") {
+		t.Errorf("expected both stop forms and probe room deletion in order\n%s", r.log)
 	}
 }

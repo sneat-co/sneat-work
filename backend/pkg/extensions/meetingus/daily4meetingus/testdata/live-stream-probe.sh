@@ -41,10 +41,10 @@ case ":${SHELLOPTS:-}:" in *:xtrace:*) echo "refusing to run with xtrace on (it 
 # so an echoed destination or key cannot leak in any encoding. Secrets never
 # reach the process list: request bodies are built by jq from $ENV and piped
 # to curl, and curl's headers come from a process-substitution config file.
-# The exit status is 1 when any call was refused with HTTP 401/403/5xx or got no
-# answer (see FAILED), and when the room cannot be created.
-# Every start sends "maxDuration": 600, and the EXIT trap stops the CALL_ROOM
-# stream (with and without a body) and deletes the probe room.
+# The probe exits nonzero on an incomplete or unexpected response, a negative
+# operator observation, or unconfirmed cleanup. Every request has a timeout.
+# Starts send "maxDuration": 600 except the diagnostic that tests its omission.
+# The EXIT trap stops a possibly live CALL_ROOM stream and deletes the probe room.
 set -euo pipefail
 
 : "${DAILY_API_KEY:?}" "${RTMP_URL:?}" "${RTMP_KEY:?}"
@@ -61,11 +61,7 @@ MAX_DURATION=600
 
 # STATUS and ERR hold the outcome of the last call.
 STATUS="" ERR=""
-# FAILED is set when a call was refused at the account level (HTTP 401/403,
-# 5xx or no HTTP answer at all): a bad key, a revoked key or no network. The
-# probe then exits 1 so a run that learned nothing is never read as a pass.
-# Documented 4xx answers such as 400 and 404 are the data the probe collects.
-FAILED=""
+OBSERVATION_FAILED=0
 
 # cfgq S: S quoted as a curl config string (\ and " escaped).
 cfgq() {
@@ -75,10 +71,13 @@ cfgq() {
 
 # safe_code BODY: the provider's `error` field if it is one of Daily's
 # documented REST error types, "unlisted" for any other value, "-" when there
-# is none. An allowlist, so no part of an echoed secret can be printed.
+# is none. A response body must be exactly one JSON object. An allowlist keeps
+# arbitrary provider values out of diagnostics.
 safe_code() {
 	local code
-	code=$(printf '%s' "$1" | jq -r 'if type == "object" and (.error | type) == "string" then .error else "" end' 2>/dev/null || true)
+	code=$(printf '%s' "$1" | jq -ers '
+		if length != 1 or (.[0] | type) != "object" then error("invalid response")
+		elif (.[0].error | type) == "string" then .[0].error else "" end' 2>/dev/null) || return 1
 	case $code in
 	"") printf -- '-' ;;
 	authentication-error | authorization-error | json-parsing-error | invalid-request-error | not-found | rate-limit-error | server-error)
@@ -97,10 +96,11 @@ SESSION_ID='^[A-Za-z0-9-]{1,64}$'
 # call LABEL METHOD PATH [BODY_FUNCTION ARGS...]: sends the request (the body
 # is the stdout of BODY_FUNCTION) and prints "LABEL -> HTTP status error=code".
 call() {
-	local label=$1 method=$2 path=$3 out
+	local label=$1 method=$2 path=$3 cfg body out transport_failed=0
+	local -a curl_args=(--disable --connect-timeout 3 --max-time 8)
 	shift 3
 	[[ $path =~ $SAFE_PATH ]] || { echo "unsafe request path refused" >&2; exit 2; }
-	local cfg
+	STATUS="000" ERR="-"
 	cfg=$(
 		printf 'header = %s\n' "$(cfgq "Authorization: Bearer $DAILY_API_KEY")"
 		printf 'header = "Content-Type: application/json"\n'
@@ -110,16 +110,57 @@ call() {
 		printf 'silent\n'
 	)
 	if [ $# -gt 0 ]; then
-		out=$("$@" | curl --config <(printf '%s\n' "$cfg") --data-binary @- || true)
+		if ! body=$("$@" 2>/dev/null); then
+			printf '%s: could not build request body\n' "$label" >&2
+			return 1
+		fi
+		out=$(printf '%s' "$body" | curl "${curl_args[@]}" --config <(printf '%s\n' "$cfg") --data-binary @- 2>/dev/null) || transport_failed=1
 	else
-		out=$(curl --config <(printf '%s\n' "$cfg") </dev/null || true)
+		out=$(curl "${curl_args[@]}" --config <(printf '%s\n' "$cfg") </dev/null 2>/dev/null) || transport_failed=1
+	fi
+	if [ "$transport_failed" -ne 0 ] || [[ $out != *$'\n'* ]]; then
+		printf '%s -> HTTP 000 error=- (no complete response)\n' "$label" >&2
+		return 1
 	fi
 	STATUS=${out##*$'\n'}
-	case $STATUS in [0-9][0-9][0-9]) ;; *) STATUS="000" ;; esac
-	ERR=$(safe_code "${out%$'\n'*}")
-	out="" # the body is dropped here, unprinted
+	case $STATUS in
+	[1-5][0-9][0-9]) ;;
+	*)
+		STATUS="000"
+		printf '%s -> HTTP 000 error=- (invalid status)\n' "$label" >&2
+		return 1
+		;;
+	esac
+	body=${out%$'\n'*}
+	if [ "$STATUS" != 204 ] || [ -n "$body" ]; then
+		if ! ERR=$(safe_code "$body"); then
+			printf '%s -> HTTP %s error=- (invalid response body)\n' "$label" "$STATUS" >&2
+			return 1
+		fi
+	fi
 	printf '%s -> HTTP %s error=%s\n' "$label" "$STATUS" "$ERR"
-	case $STATUS in 401 | 403 | 5?? | 000) FAILED=1 ;; esac
+	# 400 and 404 are intentional observations for the negative probes. The
+	# callers that need a successful mutation check for 2xx separately.
+	case $STATUS in
+	2?? | 400 | 404) return 0 ;;
+	*) printf '%s: unexpected HTTP status\n' "$label" >&2; return 1 ;;
+	esac
+}
+
+successful_call() {
+	call "$@" || return 1
+	case $STATUS in
+	2??) return 0 ;;
+	*) printf '%s: successful response required before observation\n' "$1" >&2; return 1 ;;
+	esac
+}
+
+diagnostic_start() {
+	call "$@" || return 1
+	case $STATUS in
+	2?? | 400) return 0 ;;
+	*) printf '%s: active-call start outcome cannot be observed\n' "$1" >&2; return 1 ;;
+	esac
 }
 
 # instance ROOM: the instance id exactly as the client derives it.
@@ -170,26 +211,64 @@ observe() {
 		case $answer in y | n) break ;; esac
 	done
 	printf 'EVIDENCE %s %s: %s\n' "$1" "$2" "$answer"
+	[ "$answer" = y ] || OBSERVATION_FAILED=1
 }
 
-room="grouptest-probe-$(date +%s)"
+if [ -n "${CALL_ROOM:-}" ]; then
+	[[ $CALL_ROOM =~ $ROOM_NAME ]] || { echo "CALL_ROOM must match $ROOM_NAME" >&2; exit 2; }
+	[[ ${SESSION_A:-} =~ $SESSION_ID && ${SESSION_B:-} =~ $SESSION_ID ]] || { echo "SESSION_A and SESSION_B must match $SESSION_ID" >&2; exit 2; }
+	if [ -n "${CLIP_SESSION:-}" ] && ! [[ $CLIP_SESSION =~ $SESSION_ID ]]; then
+		echo "CLIP_SESSION must match $SESSION_ID" >&2
+		exit 2
+	fi
+	[ "$SESSION_A" != "$SESSION_B" ] || { echo "SESSION_A and SESSION_B must differ" >&2; exit 2; }
+	(exec </dev/tty) 2>/dev/null || { echo "the in-call steps need an interactive terminal (an operator records the evidence)" >&2; exit 2; }
+fi
+
+# Always try both stop forms. HTTP 400 alone does not confirm cleanup while
+# the provider's no-stream response is still provisional (README q40).
+stop_stream() {
+	local label=$1 target=$2 confirmed=0 failed=0
+	local path="/rooms/$target/live-streaming/stop"
+	if call "$label with instanceId" POST "$path" stop_body "$target"; then
+		case $STATUS in 2?? | 404) confirmed=1 ;; esac
+	else
+		failed=1
+	fi
+	if call "$label without body" POST "$path"; then
+		case $STATUS in 2?? | 404) confirmed=1 ;; esac
+	else
+		failed=1
+	fi
+	if [ "$confirmed" -eq 0 ]; then
+		printf '%s: stop could not be confirmed\n' "$label" >&2
+		return 1
+	fi
+	return "$failed"
+}
+
+room="grouptest-probe-$(date +%s)-$RANDOM"
 in_call=""
 cleanup() {
-	local rc=$?
-	set +e
+	local rc=$? failed=0
+	# A second INT or TERM must not interrupt the bounded cleanup requests.
+	trap '' INT TERM
 	if [ -n "$in_call" ]; then
-		call "trap: stop $in_call with instanceId" POST "/rooms/$in_call/live-streaming/stop" stop_body "$in_call"
-		call "trap: stop $in_call without body" POST "/rooms/$in_call/live-streaming/stop"
+		stop_stream "trap: stop $in_call" "$in_call" || failed=1
 	fi
-	call "trap: delete $room" DELETE "/rooms/$room"
-	if [ "$rc" -eq 0 ] && [ -n "$FAILED" ]; then
-		echo "FAILED: a call was refused (401/403/5xx or no answer); the results above are not valid" >&2
-		exit 1
+	if call "trap: delete $room" DELETE "/rooms/$room"; then
+		case $STATUS in 2?? | 404) ;; *) failed=1 ;; esac
+	else
+		failed=1
 	fi
+	[ "$failed" -eq 0 ] || echo "FAILED: cleanup could not be confirmed" >&2
+	[ "$OBSERVATION_FAILED" -eq 0 ] || echo "FAILED: an operator observation was negative" >&2
+	if [ "$rc" -eq 0 ] && { [ "$failed" -ne 0 ] || [ "$OBSERVATION_FAILED" -ne 0 ]; }; then rc=1; fi
 	exit "$rc"
 }
 trap cleanup EXIT
-trap 'exit 130' INT TERM
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 call "create $room" POST /rooms room_body "$room"
 [ "${STATUS:0:1}" = 2 ] || { echo "room create failed (HTTP $STATUS error=$ERR): stopping" >&2; exit 1; }
@@ -207,14 +286,6 @@ if [ -z "${CALL_ROOM:-}" ]; then
 	echo "== skipped in-call steps (set CALL_ROOM, SESSION_A and SESSION_B)"
 	exit 0
 fi
-[[ $CALL_ROOM =~ $ROOM_NAME ]] || { echo "CALL_ROOM must match $ROOM_NAME" >&2; exit 2; }
-[[ ${SESSION_A:-} =~ $SESSION_ID && ${SESSION_B:-} =~ $SESSION_ID ]] || { echo "SESSION_A and SESSION_B must match $SESSION_ID" >&2; exit 2; }
-if [ -n "${CLIP_SESSION:-}" ] && ! [[ $CLIP_SESSION =~ $SESSION_ID ]]; then
-	echo "CLIP_SESSION must match $SESSION_ID" >&2
-	exit 2
-fi
-[ "$SESSION_A" != "$SESSION_B" ] || { echo "SESSION_A and SESSION_B must differ" >&2; exit 2; }
-(exec </dev/tty) 2>/dev/null || { echo "the in-call steps need an interactive terminal (an operator records the evidence)" >&2; exit 2; }
 A=$(parts_json "$SESSION_A") AB=$(parts_json "$SESSION_A" "$SESSION_B") B=$(parts_json "$SESSION_B")
 in_call=$CALL_ROOM
 s="/rooms/$CALL_ROOM/live-streaming"
@@ -255,17 +326,17 @@ fi
 echo "== form in use: $form"
 observe Q34-start "the stream is live, A is seen and heard, B is NOT seen and NOT heard"
 observe Q35 "the overlay reads exactly '🎙️ AskStage.tv  @probe' at the bottom"
-call "Q41 second start, same instance" POST "$s/start" start_body "$CALL_ROOM" "$form" "$A" good
+diagnostic_start "Q41 second start, same instance" POST "$s/start" start_body "$CALL_ROOM" "$form" "$A" good
 observe Q41-second-start "still exactly one stream at the destination, unchanged"
 
 echo "== Q34/Q39: update adds B"
-call "Q34 update, A+B" POST "$s/update" update_body "$CALL_ROOM" "$AB"
+successful_call "Q34 update, A+B" POST "$s/update" update_body "$CALL_ROOM" "$AB"
 observe Q34-update-add "A AND B are both seen and heard"
 echo "== Q34: update REMOVES B (the host takes a caller off air)"
-call "Q34 update, A only (B removed)" POST "$s/update" update_body "$CALL_ROOM" "$A"
+successful_call "Q34 update, A only (B removed)" POST "$s/update" update_body "$CALL_ROOM" "$A"
 observe Q34-update-remove-B "B is NO LONGER seen and NO LONGER heard; A still is"
 echo "== Q34: update swaps to B only (the first-selected person is removed)"
-call "Q34 update, B only (A removed)" POST "$s/update" update_body "$CALL_ROOM" "$B"
+successful_call "Q34 update, B only (A removed)" POST "$s/update" update_body "$CALL_ROOM" "$B"
 observe Q34-update-remove-A "A is NO LONGER seen and NO LONGER heard; B is"
 
 if [ -n "${CLIP_SESSION:-}" ]; then
@@ -273,18 +344,19 @@ if [ -n "${CLIP_SESSION:-}" ]; then
 	# with startCustomTrack; the on-air list puts that session in the picture.
 	echo "== V6: on air = the clip session only (start the 20-second clip on the host page now)"
 	C=$(parts_json "$CLIP_SESSION")
-	call "V6 update, clip session only" POST "$s/update" update_body "$CALL_ROOM" "$C"
+	successful_call "V6 update, clip session only" POST "$s/update" update_body "$CALL_ROOM" "$C"
 	observe V6-clip "the clip is seen AND heard on the received stream; A and B (backstage) are NOT"
-	call "V6 update, back to A" POST "$s/update" update_body "$CALL_ROOM" "$A"
+	successful_call "V6 update, back to A" POST "$s/update" update_body "$CALL_ROOM" "$A"
 	observe V6-back "the picture is back to A; the clip is NO LONGER seen or heard"
 fi
 
-call "Q41 stop with instanceId" POST "$s/stop" stop_body "$CALL_ROOM"
+successful_call "Q41 stop with instanceId" POST "$s/stop" stop_body "$CALL_ROOM"
 observe Q41-stop "the stream ENDED at the destination"
 call "stop without body (cleanup)" POST "$s/stop"
 
 echo "== Q38: bad key (watch the webhook log for streaming.error / streaming.warning)"
-call "Q38 start, bad key" POST "$s/start" start_body "$CALL_ROOM" "$form" "$A" bad
-call "stop" POST "$s/stop" stop_body "$CALL_ROOM"
-call "Q38 start, good + bad key" POST "$s/start" start_body "$CALL_ROOM" "$form" "$A" good+bad
-call "stop" POST "$s/stop" stop_body "$CALL_ROOM"
+diagnostic_start "Q38 start, bad key" POST "$s/start" start_body "$CALL_ROOM" "$form" "$A" bad
+stop_stream "Q38 stop after bad key" "$CALL_ROOM"
+diagnostic_start "Q38 start, good + bad key" POST "$s/start" start_body "$CALL_ROOM" "$form" "$A" good+bad
+stop_stream "Q38 stop after good + bad key" "$CALL_ROOM"
+in_call=""
