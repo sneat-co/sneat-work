@@ -9,14 +9,19 @@ case ":${SHELLOPTS:-}:" in *:xtrace:*) echo "refusing to run with xtrace on (it 
 # Real-account probe for the PROVISIONAL live-streaming questions 34-43 in
 # README.md. Tests and CI never run it against an account: they run it only
 # against a fake curl on PATH (probe_script_test.go). It is executed against
-# the real test account once, by the sneat-apps#3585 run, with a TEST Daily key.
+# the real test account once, by hand, with a TEST Daily key.
 #
 # Required environment:
 #   DAILY_API_KEY   test account API key (read from the environment only)
 #   RTMP_URL        ingest URL of a test destination, without the key
 #   RTMP_KEY        a VALID stream key for RTMP_URL
-# Optional (the in-call steps, from a call the #3585 script keeps open; they
-# need an interactive terminal, because an operator records the evidence):
+# Optional (the in-call steps need a call that is ALREADY in progress, started
+# separately; the #3585 script does not keep one open, it deletes its room. To
+# start one: create a grouptest-* room (for example with the Daily dashboard or
+# POST /rooms), open its URL in two browsers or tabs with camera and microphone
+# on (A and B), read each provider session id from the page's participants()
+# output, then set CALL_ROOM, SESSION_A and SESSION_B. The steps need an
+# interactive terminal, because an operator records the evidence):
 #   CALL_ROOM       a grouptest-* room with a call in progress; it must match
 #                   ^grouptest-[a-z0-9-]{1,40}$ (it is put into URL paths)
 #   SESSION_A       provider session id of test camera A in that call
@@ -36,6 +41,8 @@ case ":${SHELLOPTS:-}:" in *:xtrace:*) echo "refusing to run with xtrace on (it 
 # so an echoed destination or key cannot leak in any encoding. Secrets never
 # reach the process list: request bodies are built by jq from $ENV and piped
 # to curl, and curl's headers come from a process-substitution config file.
+# The exit status is 1 when any call was refused with HTTP 401/403/5xx or got no
+# answer (see FAILED), and when the room cannot be created.
 # Every start sends "maxDuration": 600, and the EXIT trap stops the CALL_ROOM
 # stream (with and without a body) and deletes the probe room.
 set -euo pipefail
@@ -54,6 +61,11 @@ MAX_DURATION=600
 
 # STATUS and ERR hold the outcome of the last call.
 STATUS="" ERR=""
+# FAILED is set when a call was refused at the account level (HTTP 401/403,
+# 5xx or no HTTP answer at all): a bad key, a revoked key or no network. The
+# probe then exits 1 so a run that learned nothing is never read as a pass.
+# Documented 4xx answers such as 400 and 404 are the data the probe collects.
+FAILED=""
 
 # cfgq S: S quoted as a curl config string (\ and " escaped).
 cfgq() {
@@ -107,6 +119,7 @@ call() {
 	ERR=$(safe_code "${out%$'\n'*}")
 	out="" # the body is dropped here, unprinted
 	printf '%s -> HTTP %s error=%s\n' "$label" "$STATUS" "$ERR"
+	case $STATUS in 401 | 403 | 5?? | 000) FAILED=1 ;; esac
 }
 
 # instance ROOM: the instance id exactly as the client derives it.
@@ -162,17 +175,24 @@ observe() {
 room="grouptest-probe-$(date +%s)"
 in_call=""
 cleanup() {
+	local rc=$?
 	set +e
 	if [ -n "$in_call" ]; then
 		call "trap: stop $in_call with instanceId" POST "/rooms/$in_call/live-streaming/stop" stop_body "$in_call"
 		call "trap: stop $in_call without body" POST "/rooms/$in_call/live-streaming/stop"
 	fi
 	call "trap: delete $room" DELETE "/rooms/$room"
+	if [ "$rc" -eq 0 ] && [ -n "$FAILED" ]; then
+		echo "FAILED: a call was refused (401/403/5xx or no answer); the results above are not valid" >&2
+		exit 1
+	fi
+	exit "$rc"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 call "create $room" POST /rooms room_body "$room"
+[ "${STATUS:0:1}" = 2 ] || { echo "room create failed (HTTP $STATUS error=$ERR): stopping" >&2; exit 1; }
 
 echo "== Q37/Q40/Q41/Q42: no call in progress"
 call "Q37/Q42 start, no call, no participants" POST "/rooms/$room/live-streaming/start" start_body "$room" endpoints null good

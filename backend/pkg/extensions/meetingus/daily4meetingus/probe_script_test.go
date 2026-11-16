@@ -19,7 +19,7 @@ const (
 )
 
 // fakeCurl logs each request's URL (from the --config file) to $FAKE_LOG and
-// answers {"error": $FAKE_ERR} (or {}) with HTTP 200.
+// answers {"error": $FAKE_ERR} (or {}) with HTTP $FAKE_STATUS (default 200).
 const fakeCurl = `#!/usr/bin/env bash
 cfg=""
 while [ $# -gt 0 ]; do
@@ -29,7 +29,7 @@ done
 grep '^url = ' "$cfg" >>"$FAKE_LOG"
 cat >/dev/null
 if [ -n "${FAKE_ERR:-}" ]; then printf '{"error":"%s"}' "$FAKE_ERR"; else printf '{}'; fi
-printf '\n200'
+printf '\n%s' "${FAKE_STATUS:-200}"
 `
 
 type probeRun struct {
@@ -168,5 +168,23 @@ func TestProbeErrorCodesAreAllowListed(t *testing.T) {
 	}
 	if !strings.Contains(r.out, "skipped in-call steps") || strings.Contains(r.out, probeKey) {
 		t.Fatal(r.out)
+	}
+}
+
+// An account-level refusal anywhere must not look like a pass: exit 1.
+func TestProbeExitsNonZeroOnAuthFailure(t *testing.T) {
+	r := runProbe(t, nil, "FAKE_STATUS=401", "FAKE_ERR=authentication-error")
+	if r.code != 1 {
+		t.Errorf("401: exit %d, want 1\n%s", r.code, r.out)
+	}
+}
+
+func TestProbeExitCodeOnSuccessAndFailedCreate(t *testing.T) {
+	if r := runProbe(t, nil); r.code != 0 {
+		t.Errorf("200: exit %d, want 0\n%s", r.code, r.out)
+	}
+	// A room that cannot be created stops the run: nothing after it is valid.
+	if r := runProbe(t, nil, "FAKE_STATUS=404", "FAKE_ERR=not-found"); r.code != 1 {
+		t.Errorf("create 404: exit %d, want 1\n%s", r.code, r.out)
 	}
 }
