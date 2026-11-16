@@ -119,12 +119,19 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
    malformed decision id, `validUntil` less than `MinDecisionHorizon` (60 s)
    after now at tx1 and in State unless it reaches the edge first (see "Short
    horizon" below; only "after now" at tx2/tx3), malformed contact id,
-   kind the product binding does not admit (`ProductBinding.Kinds`; empty
-   means member/mentor, a show binding sets host/moderator/speaker/organizer,
-   which mirror the contact's Calendarius show role: the roles rule),
+   kind the product binding does not admit (`ProductBinding.Kinds` defaults
+   to member/mentor),
    `maxDevices` outside 1..`MaxDeviceSlot`, a
    room-only reason or an unknown reason from the product: all
    `authority_unavailable` (service).
+
+   A draft AskStage binding admits host, moderator and speaker from the
+   contact's Calendarius show role. It also proposes `organizer` for
+   backstage entry by a Space owner or admin without the show role.
+   Meetingus persists an allowed kind in `AdmissionRecord.kind` and in
+   the epoch gate's participant `kind`. This proposal expands that stored
+   vocabulary and raises `MaxKindSet` to six. Host wiring waits for
+   confirmation of the organizer kind and its stored meaning.
 7. **Non-members cause no schedule read**, except an authority `opens_later`,
    for which the schedule is read only to show the opening instant (a broken
    schedule leaves the refusal without an instant).
