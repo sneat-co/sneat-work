@@ -24,6 +24,9 @@ const (
 	connectionsCollection = "connections"
 	// revocationsCollection holds one revocation per revoked user of a room (C3).
 	revocationsCollection = "revocations"
+	// attendeesCollection holds one attendee record per person of a room
+	// who has something to record (AskStage sheet C).
+	attendeesCollection = "attendees"
 	// sweepsCollection is the lifecycle work queue (one record per epoch with work due).
 	sweepsCollection = "roomSweeps"
 	// parkedSweepsCollection holds queue rows Tick could not sweep (dead letters).
@@ -33,6 +36,11 @@ const (
 // RevocationKey is .../rooms/{id}/revocations/{userID}.
 func RevocationKey(l Location, userID string) *record.Key {
 	return record.NewKeyWithParentAndID(RoomKey(l), revocationsCollection, userID)
+}
+
+// AttendeeKey is .../rooms/{id}/attendees/{userID}.
+func AttendeeKey(l Location, userID string) *record.Key {
+	return record.NewKeyWithParentAndID(RoomKey(l), attendeesCollection, userID)
 }
 
 // SweepKey is ext/meetingus/roomSweeps/{digest(product, space, meeting, epoch)}.
