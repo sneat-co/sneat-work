@@ -9,6 +9,7 @@ package room4meetingus
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 
 	"github.com/dal-go/dalgo/dal"
@@ -19,9 +20,24 @@ import (
 )
 
 // ErrNothingOnAir: the stage lists nobody, or nobody it lists is connected.
-// Nothing is sent: an empty participant list could let the provider show
-// every camera in the room (fail closed).
+// No layout is sent: an empty participant list could let the provider show
+// every camera in the room. Not sending leaves the provider showing its LAST
+// picture, which may hold someone just taken off air, so StageStream.Sync
+// stops the stream instead (see Sync).
 var ErrNothingOnAir = errors.New("room4meetingus: nobody on air is connected")
+
+// ErrStreamStopped: Sync could not set the stream's picture to the stored
+// stage, so it stopped the stream (fail closed). It comes joined with the
+// cause. The host starts the stream again (StartStream) once the stage has
+// someone on air who is connected.
+var ErrStreamStopped = errors.New("room4meetingus: the stream was stopped: its picture could not be set to the stage")
+
+// ErrStreamNotCleared: Sync could not set the stream's picture AND could not
+// stop the stream, or could not tell which provider room to stop. The stream
+// may still show an old picture. It comes joined with the causes; the host
+// must call Sync again (or StopStream itself) until it no longer returns
+// this.
+var ErrStreamNotCleared = errors.New("room4meetingus: the stream may still show an old picture")
 
 // OnAir is the stream picture of a room's stored stage.
 type OnAir struct {
@@ -35,6 +51,13 @@ type OnAir struct {
 // epoch alias from the gate, then their newest listed connection (latest
 // JoinedAt; a tie goes to the larger session id). People without an alias or
 // a listed connection are returned in missing.
+//
+// Known working default: presence keeps listing a departed connection for up
+// to PresenceDepartureLag, so for one person with two devices a closed device
+// that joined later can win over the live one, and the stream shows that
+// person's frozen or black picture until a Sync after presence drops it. It
+// is the same person (no one off the stage is shown); the host syncs again
+// on presence changes to repair it.
 func onAirSessions(onAir []string, gate *GateRecord, present []p.PresentParticipant) (sessions, missing []string) {
 	for _, uid := range onAir {
 		pe, ok := gate.participant(uid)
@@ -63,6 +86,12 @@ func onAirSessions(onAir []string, gate *GateRecord, present []p.PresentParticip
 // (a truncated listing is used as it is: "everyone shown"). A room without a
 // record or gate is c.ErrNoRoom; nobody on air connected is ErrNothingOnAir
 // (with Missing filled in). The overlay is checked by StreamLayout.Validate.
+//
+// Only people on the stored stage's on-air list can be in the layout. The
+// answer names provider session ids and user ids: like SetStage and Stage,
+// this does no caller check of its own (only the product binding), so the
+// host MUST authenticate the caller and authorize them as the product's host
+// before calling it, or Sync, from any request path.
 func (s *Service) OnAirLayout(ctx context.Context, sub c.Subject, overlay string) (OnAir, error) {
 	loc := subjectLocation(sub)
 	if err := s.bound(loc); err != nil {
@@ -112,6 +141,11 @@ type StageStream struct {
 	room *Service
 	out  p.LiveStreamer
 	mu   sync.Mutex
+	// rooms: per location, the provider room this StageStream last sent a
+	// picture to, so a later failed Sync can stop that stream even when the
+	// room record cannot be read. One entry per meeting served; kept after a
+	// stop (stopping a stopped stream is success).
+	rooms map[Location]string
 }
 
 // NewStageStream needs the room service and the provider's live streamer.
@@ -119,17 +153,60 @@ func NewStageStream(room *Service, out p.LiveStreamer) (*StageStream, error) {
 	if room == nil || out == nil {
 		return nil, ErrInvalidConfig
 	}
-	return &StageStream{room: room, out: out}, nil
+	return &StageStream{room: room, out: out, rooms: map[Location]string{}}, nil
 }
 
 // Sync sends the room's current stage to its running stream with the given
-// overlay and returns what it sent. It sends nothing when OnAirLayout fails.
+// overlay and returns what it sent. It fails closed: the stream either shows
+// exactly the stored stage's connected on-air people, or it is stopped. When
+// the picture cannot be set for any reason (nobody on air connected, a read
+// or presence failure, a bad overlay, a provider refusal or unknown outcome)
+// it stops the room's stream and returns the cause joined with
+// ErrStreamStopped; if it cannot stop it, the cause joined with
+// ErrStreamNotCleared. A location not bound to a product is refused with
+// nothing sent or stopped, and a meeting with no room record and nothing
+// sent before has no stream to stop (c.ErrNoRoom alone). Like OnAirLayout,
+// the host must authorize the caller as the product's host first.
 func (x *StageStream) Sync(ctx context.Context, sub c.Subject, overlay string) (OnAir, error) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	oa, err := x.room.OnAirLayout(ctx, sub, overlay)
-	if err != nil {
-		return oa, err
+	loc := subjectLocation(sub)
+	if err := x.room.bound(loc); err != nil {
+		return OnAir{}, err
 	}
-	return oa, x.out.UpdateStream(ctx, p.StreamUpdate{Room: oa.Room, Layout: oa.Layout})
+	oa, err := x.room.OnAirLayout(ctx, sub, overlay)
+	if err == nil {
+		if err = x.out.UpdateStream(ctx, p.StreamUpdate{Room: oa.Room, Layout: oa.Layout}); err == nil {
+			x.rooms[loc] = oa.Room
+			return oa, nil
+		}
+	}
+	return oa, x.stop(ctx, loc, oa.Room, err)
+}
+
+// stop stops every stream that may show an old picture of loc: the room the
+// stage was read from and the room last sent to, when they differ.
+func (x *StageStream) stop(ctx context.Context, loc Location, read string, cause error) error {
+	var targets []string
+	for _, r := range []string{read, x.rooms[loc]} {
+		if r != "" && !slices.Contains(targets, r) {
+			targets = append(targets, r)
+		}
+	}
+	if len(targets) == 0 {
+		if errors.Is(cause, c.ErrNoRoom) {
+			return cause
+		}
+		return errors.Join(cause, ErrStreamNotCleared)
+	}
+	errs := []error{cause}
+	for _, r := range targets {
+		if err := x.out.StopStream(ctx, r); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) > 1 {
+		return errors.Join(append(errs, ErrStreamNotCleared)...)
+	}
+	return errors.Join(cause, ErrStreamStopped)
 }
