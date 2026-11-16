@@ -942,14 +942,14 @@ writes nothing.
 
 - Refused with `ErrInvalidRequest`: an unbound product or a malformed subject.
 - No room record: `Entered` and `Final` false, no intervals.
-- Otherwise it reads every epoch gate `1..CurrentEpoch` and the `connections/{alias}`
-  document of every participant of each gate (one read per gate set and one for all
-  documents; the gate caps participants at `MaxGateEntries`, epochs are capped at
-  `MaxEpochs`). A room epoch outside `1..MaxEpochs`, a missing gate, a gate or
-  connections document naming another epoch or alias, or evidence that breaks
-  `MeetingAttendance.Validate` (for example a participant without a known kind, a leave
-  before its join) fails closed with an error. A participant without a document never
-  connected.
+- Otherwise it reads every epoch gate `1..CurrentEpoch`, its provider locator, and
+  the `connections/{alias}` document of every participant. It batches the gates
+  together and the locators and connection documents together. `MaxEpochs` and
+  `MaxGateEntries` bound those reads. Each gate and locator must match the room's
+  subject and epoch, and the locator must match the gate's original provider scope.
+  Missing gates or locators, mismatched identities, duplicate session IDs within one
+  epoch, and evidence that fails `MeetingAttendance.Validate` return a storage error.
+  An absent connection document with no gate marker contributes no evidence.
 - `Intervals`: one per closed, attributed session (`SessionFact.attended()`, the same
   filter as `Intervals()`, with a leave): provider join (earliest) to provider leave
   (latest), with the participant's user id, contact id and kind, sorted by
@@ -963,8 +963,9 @@ writes nothing.
   to the product, carry no grant of access, and establish neither current presence nor
   paid time. They never become closed intervals without a provider leave.
 - `Final` only when every gate is closed (`ClosedAt`), no gate holds an `Unresolved`
-  connection marker or a `LiveSuperseded` alias, and every document is complete: no
-  open or unattributed session and no `Gaps()` (overflow, join unknown, duration
+  connection marker or a `LiveSuperseded` alias, every resolved marker matches its
+  connection facts, and every document is complete: no open or unattributed session
+  and no `Gaps()` (overflow, join unknown, duration
   unknown, conflict, lost leave, contradiction, any anomaly) and no `OverflowJoins`.
   This is stricter than "no open session": anything a later event or a manual review
   could change keeps it non-final.

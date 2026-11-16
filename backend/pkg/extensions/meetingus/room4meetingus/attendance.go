@@ -15,10 +15,10 @@ var _ c.AttendanceSource = (*Service)(nil)
 
 // Attendance implements c.AttendanceSource: the room's connection evidence
 // of the subject, read only through tx (nothing is written). It reads the
-// room record, every epoch gate 1..CurrentEpoch (at most MaxEpochs; beyond
-// it, or a missing or mismatched gate or connections document, it fails
-// closed with an error) and the connections document of every participant
-// alias of each gate (the gate caps participants at MaxGateEntries).
+// room record, every epoch gate 1..CurrentEpoch (at most MaxEpochs), its
+// provider locator, and the connections document of every participant alias
+// of each gate (the gate caps participants at MaxGateEntries). Mismatched
+// identity or duplicate session evidence within an epoch is a storage error.
 //
 // An unbound product or a malformed subject is ErrInvalidRequest. No room
 // record: Entered and Final false, no intervals. Final needs every epoch
@@ -45,6 +45,9 @@ func (s *Service) Attendance(ctx context.Context, tx c.ReadTx, sub c.Subject) (c
 	if room.CurrentEpoch < 1 || room.CurrentEpoch > MaxEpochs {
 		return c.MeetingAttendance{}, fmt.Errorf("%w: room epoch %d", errStorage, room.CurrentEpoch)
 	}
+	if room.Product != string(loc.Product) || room.SpaceID != string(loc.SpaceID) || room.MeetingID != loc.MeetingID {
+		return c.MeetingAttendance{}, fmt.Errorf("%w: room subject", errStorage)
+	}
 	gates := make([]*GateRecord, room.CurrentEpoch)
 	gateRecs := make([]record.Record, room.CurrentEpoch)
 	for i := range gates {
@@ -61,50 +64,76 @@ func (s *Service) Attendance(ctx context.Context, tx c.ReadTx, sub c.Subject) (c
 		rec   record.Record
 	}
 	var docs []aliasDoc
-	var docRecs []record.Record
+	var evidenceRecs []record.Record
+	type epochEvidence struct {
+		locator        LocatorRecord
+		locatorRec     record.Record
+		sessions       map[string]struct{}
+		pendingMarkers map[string][]ConnectionEntry
+	}
+	evidence := make([]epochEvidence, len(gates))
 	final := true
 	for i, g := range gates {
-		if !gateRecs[i].Exists() || g.Epoch != i+1 {
+		if !gateRecs[i].Exists() || g.Epoch != i+1 || g.Product != room.Product || g.SpaceID != room.SpaceID || g.MeetingID != room.MeetingID {
 			return c.MeetingAttendance{}, fmt.Errorf("%w: gate of epoch %d", errStorage, i+1)
+		}
+		epoch := &evidence[i]
+		// The locator binds the subject and epoch to the provider scope that
+		// created them, which may differ from the current configuration.
+		epoch.locatorRec = record.NewRecordWithData(LocatorKey(g.Account, g.Mode, g.RoomName), &epoch.locator)
+		evidenceRecs = append(evidenceRecs, epoch.locatorRec)
+		epoch.sessions = make(map[string]struct{})
+		epoch.pendingMarkers = make(map[string][]ConnectionEntry)
+		for _, marker := range g.Connections {
+			if !marker.Unresolved {
+				epoch.pendingMarkers[marker.Alias] = append(epoch.pendingMarkers[marker.Alias], marker)
+			}
 		}
 		out.Revision += int64(g.Seq)
 		final = final && finalGate(g)
 		for _, pe := range g.Participants {
 			d := aliasDoc{epoch: i + 1, pe: pe, doc: &ConnectionsRecord{}}
 			d.rec = record.NewRecordWithData(ConnectionsKey(loc, i+1, pe.Alias), d.doc)
-			docs, docRecs = append(docs, d), append(docRecs, d.rec)
+			docs, evidenceRecs = append(docs, d), append(evidenceRecs, d.rec)
 		}
 	}
-	if len(docRecs) > 0 { // a gate is created by an admission, but never ask a backend for zero documents
-		if err := tx.GetMulti(ctx, docRecs); err != nil {
-			return c.MeetingAttendance{}, err
+	if err := tx.GetMulti(ctx, evidenceRecs); err != nil {
+		return c.MeetingAttendance{}, err
+	}
+	for i, g := range gates {
+		epoch := &evidence[i]
+		lr := &epoch.locator
+		if !epoch.locatorRec.Exists() || lr.Account != g.Account || lr.Mode != g.Mode || lr.RoomName != g.RoomName ||
+			lr.Epoch != g.Epoch || lr.Product != g.Product || lr.SpaceID != g.SpaceID || lr.MeetingID != g.MeetingID {
+			return c.MeetingAttendance{}, fmt.Errorf("%w: provider locator of epoch %d", errStorage, i+1)
 		}
 	}
 	current := gates[len(gates)-1]
 	openKnown := current.State == GateOpen && current.ClosingAt == nil && current.ClosedAt == nil &&
 		current.Account == s.cf.account && current.Mode == string(s.cf.mode) &&
-		current.Product == string(loc.Product) && current.SpaceID == string(loc.SpaceID) && current.MeetingID == loc.MeetingID &&
 		!current.HasUnresolvedConnections() && len(current.LiveSuperseded) == 0 && len(current.Ejections) == 0
-	pendingAliases := make(map[string]struct{}, len(current.Connections))
-	for _, marker := range current.Connections {
-		pendingAliases[marker.Alias] = struct{}{}
-	}
 	var open []c.OpenConnection
-	openEpochSessions := map[string]struct{}{}
 	for _, d := range docs {
-		if !d.rec.Exists() { // the participant never connected
+		if !d.rec.Exists() { // any stored marker for this alias remains pending
 			continue
 		}
 		if d.doc.Epoch != d.epoch || d.doc.Alias != d.pe.Alias {
 			return c.MeetingAttendance{}, fmt.Errorf("%w: connections of epoch %d", errStorage, d.epoch)
 		}
 		final = final && d.doc.complete()
+		epoch := &evidence[d.epoch-1]
+		if markers := epoch.pendingMarkers[d.pe.Alias]; len(markers) != 0 && d.doc.matchesAttendanceMarkers(markers) {
+			delete(epoch.pendingMarkers, d.pe.Alias)
+		}
 		if openKnown && d.epoch == current.Epoch {
-			delete(pendingAliases, d.pe.Alias)
-			open, openKnown = d.doc.appendOpenConnections(open, openEpochSessions, d.pe)
+			open, openKnown = d.doc.appendOpenConnections(open, d.pe)
 		}
 		out.Revision += int64(d.doc.OverflowEvents)
 		for _, sf := range d.doc.Sessions {
+			if _, duplicate := epoch.sessions[sf.SessionID]; duplicate {
+				return c.MeetingAttendance{}, fmt.Errorf("%w: duplicate session in epoch %d", errStorage, d.epoch)
+			}
+			epoch.sessions[sf.SessionID] = struct{}{}
 			out.Revision += int64(sf.Joins + sf.Leaves)
 			if !sf.attended() || sf.LeaveAt == nil {
 				continue
@@ -114,9 +143,12 @@ func (s *Service) Attendance(ctx context.Context, tx c.ReadTx, sub c.Subject) (c
 				Start: *sf.JoinAt, End: *sf.LeaveAt})
 		}
 	}
+	for _, epoch := range evidence {
+		final = final && len(epoch.pendingMarkers) == 0
+	}
 	slices.SortFunc(out.Intervals, c.CompareIntervals)
 	out.Entered, out.Final = true, final
-	if openKnown && len(pendingAliases) == 0 {
+	if openKnown && len(evidence[current.Epoch-1].pendingMarkers) == 0 {
 		slices.SortFunc(open, func(a, b c.OpenConnection) int { return strings.Compare(a.SessionID, b.SessionID) })
 		out.OpenConnectionsKnown, out.OpenConnections = true, open
 	}
@@ -126,20 +158,33 @@ func (s *Service) Attendance(ctx context.Context, tx c.ReadTx, sub c.Subject) (c
 	return out, nil
 }
 
+// matchesAttendanceMarkers checks that each stored resolved marker describes
+// a distinct connection the writer would derive from this alias's facts.
+func (d ConnectionsRecord) matchesAttendanceMarkers(stored []ConnectionEntry) bool {
+	derived := d.Markers()
+	for _, marker := range stored {
+		i := slices.IndexFunc(derived, func(candidate ConnectionEntry) bool { return sameMarker(marker, candidate) })
+		if i < 0 {
+			return false
+		}
+		derived = slices.Delete(derived, i, i+1)
+	}
+	return true
+}
+
 // appendOpenConnections extends the current epoch's observation list.
 // Gaps includes readback-confirmed absence without a leave. A supersession
 // may also cover an open session before any newer receipt proves a
 // contradiction, so check the stored window directly.
-func (d ConnectionsRecord) appendOpenConnections(open []c.OpenConnection, seen map[string]struct{}, pe ParticipantEntry) ([]c.OpenConnection, bool) {
+func (d ConnectionsRecord) appendOpenConnections(open []c.OpenConnection, pe ParticipantEntry) ([]c.OpenConnection, bool) {
 	if len(d.Gaps()) != 0 || len(d.OverflowJoins) != 0 {
 		return nil, false
 	}
 	kind := c.ParticipantKind(pe.Kind)
 	for _, fact := range d.Sessions {
-		if _, duplicate := seen[fact.SessionID]; duplicate || fact.Unattributed {
+		if fact.Unattributed {
 			return nil, false
 		}
-		seen[fact.SessionID] = struct{}{}
 		if !fact.Open() {
 			continue
 		}

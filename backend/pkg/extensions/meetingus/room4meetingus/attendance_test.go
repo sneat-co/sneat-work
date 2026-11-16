@@ -3,6 +3,7 @@ package room4meetingus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -67,7 +68,8 @@ type attFixture struct {
 // mentor, each connected for 45 minutes on one device.
 func cleanFixture() *attFixture {
 	closed := tStart.Add(50 * time.Minute)
-	g := GateRecord{Epoch: 1, Product: string(product), SpaceID: string(space), MeetingID: meetingID, Seq: 9, ClosedAt: &closed,
+	g := GateRecord{Epoch: 1, Product: string(product), SpaceID: string(space), MeetingID: meetingID,
+		Account: "acct1", Mode: string(p.ModeTest), Seq: 9, ClosedAt: &closed,
 		State: GateClosed, Participants: []ParticipantEntry{
 			{UserID: "cust1", Alias: "aliasC", ContactID: "c-cust1", Kind: string(c.KindMember)},
 			{UserID: "ment1", Alias: "aliasM", ContactID: "c-ment1", Kind: string(c.KindMentor)},
@@ -86,14 +88,19 @@ func openedFixture() *attFixture {
 	f := cleanFixture()
 	g := &f.gates[0]
 	g.State, g.ClosedAt = GateOpen, nil
-	g.Account, g.Mode = "acct1", string(p.ModeTest)
 	return f
 }
 
 func (f *attFixture) store(e *env) {
 	e.put(RoomKey(loc), &f.room)
 	for i := range f.gates {
-		e.put(EpochKey(loc, i+1), &f.gates[i])
+		g := &f.gates[i]
+		g.RoomName = fmt.Sprintf("grpt-%040d", i+1)
+		e.put(EpochKey(loc, i+1), g)
+		e.put(LocatorKey(g.Account, g.Mode, g.RoomName), &LocatorRecord{
+			Account: g.Account, Mode: g.Mode, RoomName: g.RoomName,
+			Product: g.Product, SpaceID: g.SpaceID, MeetingID: g.MeetingID, Epoch: g.Epoch,
+		})
 	}
 	for epoch, docs := range f.docs {
 		for i := range docs {
@@ -191,7 +198,6 @@ func TestAttendanceOpenConnectionsUnknown(t *testing.T) {
 	for name, mutate := range map[string]func(*attFixture, *ConnectionsRecord, *SessionFact){
 		"closing epoch": func(f *attFixture, _ *ConnectionsRecord, _ *SessionFact) { f.gates[0].State = GateClosing },
 		"other account": func(f *attFixture, _ *ConnectionsRecord, _ *SessionFact) { f.gates[0].Account = "acct2" },
-		"other subject": func(f *attFixture, _ *ConnectionsRecord, _ *SessionFact) { f.gates[0].MeetingID = "other" },
 		"unresolved marker": func(f *attFixture, _ *ConnectionsRecord, _ *SessionFact) {
 			f.gates[0].Connections = []ConnectionEntry{{Alias: "aliasM", Unresolved: true}}
 		},
@@ -224,12 +230,6 @@ func TestAttendanceOpenConnectionsUnknown(t *testing.T) {
 		},
 		"overflowed join": func(_ *attFixture, d *ConnectionsRecord, sf *SessionFact) {
 			d.OverflowJoins = []SlotTime{{Slot: 2, At: *sf.JoinAt}}
-		},
-		"one session assigned to two people": func(_ *attFixture, _ *ConnectionsRecord, sf *SessionFact) {
-			sf.SessionID = "openC"
-		},
-		"session recorded as both closed and open": func(_ *attFixture, _ *ConnectionsRecord, sf *SessionFact) {
-			sf.SessionID = "sC1"
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -290,6 +290,99 @@ func TestAttendanceParticipantWithoutConnections(t *testing.T) {
 	f.store(e2)
 	if a := e2.mustAttendance(); !a.Entered || !a.Final || len(a.Intervals) != 0 || a.Revision != 9 {
 		t.Fatalf("%+v", a)
+	}
+}
+
+func TestAttendanceRejectsMismatchedStoredIdentity(t *testing.T) {
+	for name, mutate := range map[string]func(*attFixture){
+		"room subject":       func(f *attFixture) { f.room.MeetingID = "other" },
+		"historical subject": func(f *attFixture) { f.gates[0].MeetingID = "other" },
+		"historical account": func(f *attFixture) { f.gates[0].Account = "acct2" },
+		"historical mode":    func(f *attFixture) { f.gates[0].Mode = string(p.ModeLive) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			f := cleanFixture()
+			f.room.CurrentEpoch = 2
+			g := f.gates[0]
+			g.Epoch = 2
+			f.gates = append(f.gates, g)
+			f.store(e)
+			mutate(f)
+			e.put(RoomKey(loc), &f.room)
+			e.put(EpochKey(loc, 1), &f.gates[0])
+			a, err := e.attendance(attendanceSubject)
+			if !errors.Is(err, errStorage) || a.Final || len(a.Intervals) != 0 {
+				t.Fatalf("final=%v, intervals=%d, err=%v", a.Final, len(a.Intervals), err)
+			}
+		})
+	}
+}
+
+func TestAttendanceMarkerWithoutMatchingFact(t *testing.T) {
+	for name, tc := range map[string]struct {
+		fixture   func() *attFixture
+		mutate    func(*attFixture)
+		intervals int
+	}{
+		"closed epoch, no alias document": {cleanFixture, func(f *attFixture) {
+			f.docs[1] = f.docs[1][:1]
+		}, 1},
+		"open epoch, alias document lacks session": {openedFixture, func(*attFixture) {}, 2},
+		"open epoch, referenced session already left": {openedFixture, func(f *attFixture) {
+			f.gates[0].Connections[0].SessionID = "sM1"
+			f.gates[0].Connections[0].JoinedAt = *f.docs[1][1].Sessions[0].JoinAt
+		}, 2},
+		"open epoch, referenced session disagrees on slot": {openedFixture, func(f *attFixture) {
+			f.docs[1][1].Sessions = append(f.docs[1][1].Sessions, openSession("missing", 2, tStart))
+		}, 2},
+		"open epoch, referenced session disagrees on join": {openedFixture, func(f *attFixture) {
+			f.docs[1][1].Sessions = append(f.docs[1][1].Sessions, openSession("missing", 1, tStart.Add(time.Second)))
+		}, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			f := tc.fixture()
+			f.gates[0].Connections = []ConnectionEntry{{Alias: "aliasM", Slot: 1, SessionID: "missing", JoinedAt: tStart}}
+			tc.mutate(f)
+			f.store(e)
+			a := e.mustAttendance()
+			if a.Final || a.OpenConnectionsKnown || len(a.OpenConnections) != 0 || len(a.Intervals) != tc.intervals {
+				t.Fatalf("final=%v, open known=%v, open=%d, intervals=%d", a.Final, a.OpenConnectionsKnown, len(a.OpenConnections), len(a.Intervals))
+			}
+		})
+	}
+}
+
+func TestAttendanceRejectsDuplicateEpochSession(t *testing.T) {
+	for name, fixture := range map[string]func() *attFixture{
+		"two closed sessions": func() *attFixture {
+			f := cleanFixture()
+			// The starts differ, so the interval sort keys alone cannot detect this.
+			f.docs[1][1].Sessions[0].SessionID = "sC1"
+			return f
+		},
+		"closed and open session": func() *attFixture {
+			f := openedFixture()
+			f.docs[1][1].Sessions = append(f.docs[1][1].Sessions, openSession("sC1", 2, tStart))
+			return f
+		},
+		"two open sessions": func() *attFixture {
+			f := openedFixture()
+			for i := range f.docs[1] {
+				f.docs[1][i].Sessions = append(f.docs[1][i].Sessions, openSession("open", 2, tStart))
+			}
+			return f
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			fixture().store(e)
+			a, err := e.attendance(attendanceSubject)
+			if !errors.Is(err, errStorage) || a.Entered || a.Final || a.OpenConnectionsKnown || len(a.Intervals) != 0 || len(a.OpenConnections) != 0 {
+				t.Fatalf("%+v %v", a, err)
+			}
+		})
 	}
 }
 
@@ -366,13 +459,18 @@ func TestAttendanceMultiEpoch(t *testing.T) {
 	e := newEnv(t)
 	f := cleanFixture()
 	f.room.CurrentEpoch = 2
+	// Both epochs have intact locators from the same provider account, which
+	// differs from the service's current configuration.
+	f.gates[0].Account = "past-account"
 	g := f.gates[0]
 	g.Epoch, g.Seq = 2, 4
+	g.Participants = slices.Clone(g.Participants)
+	g.Participants[0].Alias, g.Participants[1].Alias = "aliasCX", "aliasMX"
 	f.gates = append(f.gates, g)
 	later := tStart.Add(2 * time.Hour)
-	f.docs[2] = []ConnectionsRecord{{Epoch: 2, Alias: "aliasC", Sessions: []SessionFact{
+	f.docs[2] = []ConnectionsRecord{{Epoch: 2, Alias: "aliasCX", Sessions: []SessionFact{
+		closedSession("sC1", 1, later, 5*time.Minute),
 		closedSession("sC3", 1, later.Add(10*time.Minute), 5*time.Minute),
-		closedSession("sC2", 2, later, 20*time.Minute),
 	}}}
 	f.store(e)
 	a := e.mustAttendance()
@@ -383,7 +481,7 @@ func TestAttendanceMultiEpoch(t *testing.T) {
 	for _, iv := range a.Intervals {
 		got = append(got, iv.SessionID)
 	}
-	if strings.Join(got, ",") != "sC1,sM1,sC2,sC3" || a.Intervals[2].Epoch != 2 || a.Intervals[2].UserID != "cust1" {
+	if strings.Join(got, ",") != "sC1,sM1,sC1,sC3" || a.Intervals[2].Epoch != 2 || a.Intervals[2].UserID != "cust1" {
 		t.Fatal(got, a.Intervals)
 	}
 	if a.Revision != 9+4+2*4 {
@@ -425,6 +523,13 @@ func TestAttendanceFailsClosed(t *testing.T) {
 		"beyond MaxEpochs":       {mut: func(f *attFixture) { f.room.CurrentEpoch = MaxEpochs + 1 }},
 		"missing gate":           {mut: func(f *attFixture) { f.room.CurrentEpoch = 2 }},
 		"gate of another epoch":  {mut: func(f *attFixture) { f.gates[0].Epoch = 3 }},
+		"provider locator of another epoch": {after: func(e *env) {
+			g := e.gate(1)
+			e.put(LocatorKey(g.Account, g.Mode, g.RoomName), &LocatorRecord{
+				Account: g.Account, Mode: g.Mode, RoomName: g.RoomName,
+				Product: g.Product, SpaceID: g.SpaceID, MeetingID: g.MeetingID, Epoch: 2,
+			})
+		}},
 		"connections of another alias": {after: func(e *env) {
 			e.put(ConnectionsKey(loc, 1, "aliasC"), &ConnectionsRecord{Epoch: 1, Alias: "aliasM"})
 		}},
@@ -489,7 +594,7 @@ func TestAttendanceOneToOneThroughFeed(t *testing.T) {
 	e.clk.Set(tStart)
 	e.mustApply(in("cust1", "sessCust", false))
 	e.mustApply(in("ment1", "sessMent", false))
-	if a := e.mustAttendance(); !a.Entered || a.Final || len(a.Intervals) != 0 {
+	if a := e.mustAttendance(); !a.Entered || a.Final || len(a.Intervals) != 0 || !a.OpenConnectionsKnown || len(a.OpenConnections) != 2 {
 		t.Fatalf("open sessions: %+v", a)
 	}
 	e.clk.Set(tStart.Add(45 * time.Minute))
