@@ -137,7 +137,40 @@ type ProductBinding struct {
 	// before show kinds existed. A show product sets c.ShowKinds. A decision
 	// of any other kind is malformed (authority_unavailable).
 	Kinds c.KindSet
+	// Room is the provider room profile of the product's rooms. Optional:
+	// empty is RoomGroup (12 connections, the behaviour before show rooms);
+	// a show product sets RoomShow (10).
+	Room RoomKind
 }
+
+// RoomKind selects a product's provider room profile.
+type RoomKind string
+
+const (
+	// RoomGroup is the group room: p.GroupProfile, p.MaxGroupConnections.
+	RoomGroup RoomKind = ""
+	// RoomShow is the show room: p.ShowProfile, p.MaxShowConnections.
+	RoomShow RoomKind = "show"
+)
+
+// Validate accepts only RoomGroup and RoomShow.
+func (k RoomKind) Validate() error {
+	if k != RoomGroup && k != RoomShow {
+		return ErrInvalidConfig
+	}
+	return nil
+}
+
+// Profile is the provider room profile of the kind, expiring at expiresAt.
+func (k RoomKind) Profile(expiresAt time.Time) p.RoomProfile {
+	if k == RoomShow {
+		return p.ShowProfile(expiresAt)
+	}
+	return p.GroupProfile(expiresAt)
+}
+
+// MaxConnections is the kind's connection cap.
+func (k RoomKind) MaxConnections() int { return k.Profile(time.Time{}).MaxConnections }
 
 // IntentFailure describes an entry whose intent could not be written.
 type IntentFailure struct {
@@ -355,7 +388,7 @@ func (cf *config) validate() error {
 	for id, b := range cf.products {
 		ok = ok && productPattern.MatchString(string(id)) && b.Authority != nil && b.Schedule != nil && b.Meetings != nil &&
 			b.Meetings.ExtensionID() == id && (!b.ConsentMemberStatusVisible || b.Disclosure != nil && b.Roster != nil) &&
-			b.Kinds.Validate() == nil
+			b.Kinds.Validate() == nil && b.Room.Validate() == nil
 	}
 	if !ok {
 		return ErrInvalidConfig
