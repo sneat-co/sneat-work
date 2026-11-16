@@ -955,6 +955,13 @@ writes nothing.
   (latest), with the participant's user id, contact id and kind, sorted by
   `contract4meetingus.CompareIntervals` (epoch, start, session id). Unattributed
   sessions are never intervals. Intervals are returned even when not final.
+- `OpenConnectionsKnown` and `OpenConnections` report a separate observation from the
+  current open epoch, through the same reads. Each entry is an attributed provider join
+  with its received time and no observed leave, sorted by session id. Unresolved,
+  conflicting, missing or superseded evidence produces unknown with an empty list.
+  A known empty list means storage reports no such join. The observations are private
+  to the product, carry no grant of access, and establish neither current presence nor
+  paid time. They never become closed intervals without a provider leave.
 - `Final` only when every gate is closed (`ClosedAt`), no gate holds an `Unresolved`
   connection marker or a `LiveSuperseded` alias, and every document is complete: no
   open or unattributed session and no `Gaps()` (overflow, join unknown, duration

@@ -50,6 +50,11 @@ func closedSession(id string, slot int, join time.Time, d time.Duration) Session
 		LeaveAt: tp(leave), LeaveAtMin: tp(leave), LeaveReceivedAt: tp(leave), Joins: 1, Leaves: 1}
 }
 
+func openSession(id string, slot int, join time.Time) SessionFact {
+	return SessionFact{SessionID: id, Slot: slot, SlotMax: slot, JoinAt: tp(join), JoinAtMax: tp(join),
+		JoinReceivedAt: tp(join.Add(time.Second)), Joins: 1}
+}
+
 // attFixture is a stored room: per epoch a gate and the connections
 // documents of its participants (fixtures, written straight to storage).
 type attFixture struct {
@@ -75,6 +80,14 @@ func cleanFixture() *attFixture {
 			{Epoch: 1, Alias: "aliasM", Sessions: []SessionFact{closedSession("sM1", 1, tStart.Add(time.Second), 45*time.Minute)}},
 		}},
 	}
+}
+
+func openedFixture() *attFixture {
+	f := cleanFixture()
+	g := &f.gates[0]
+	g.State, g.ClosedAt = GateOpen, nil
+	g.Account, g.Mode = "acct1", string(p.ModeTest)
+	return f
 }
 
 func (f *attFixture) store(e *env) {
@@ -140,6 +153,113 @@ func TestAttendanceClosedOneToOne(t *testing.T) {
 	// the port writes nothing: a second read sees the same evidence
 	if b := e.mustAttendance(); b.Revision != a.Revision || !slices.EqualFunc(a.Intervals, b.Intervals, sameInterval) {
 		t.Fatalf("%+v", b)
+	}
+}
+
+func TestAttendanceOpenConnectionsAndReconnect(t *testing.T) {
+	e := newEnv(t)
+	f := openedFixture()
+	f.store(e)
+	if a := e.mustAttendance(); !a.OpenConnectionsKnown || len(a.OpenConnections) != 0 || len(a.Intervals) != 2 {
+		t.Fatalf("closed sessions are not open observations: %+v", a)
+	}
+
+	rejoined := tStart.Add(46 * time.Minute)
+	f.docs[1][0].Sessions = append(f.docs[1][0].Sessions, openSession("sZ", 1, rejoined))
+	f.docs[1][1].Sessions = append(f.docs[1][1].Sessions, openSession("sA", 2, rejoined.Add(time.Second)))
+	f.store(e)
+	a := e.mustAttendance()
+	if !a.OpenConnectionsKnown || a.Final || len(a.OpenConnections) != 2 || len(a.Intervals) != 2 {
+		t.Fatalf("open observations stay separate from closed intervals: %+v", a)
+	}
+	cn := a.OpenConnections[1]
+	if a.OpenConnections[0].SessionID != "sA" || cn.SessionID != "sZ" || cn.Epoch != 1 || cn.UserID != "cust1" ||
+		cn.ContactID != "c-cust1" || cn.Kind != c.KindMember || !cn.JoinedAt.Equal(rejoined) ||
+		!cn.JoinReceivedAt.Equal(rejoined.Add(time.Second)) {
+		t.Fatalf("unexpected open connection evidence: %+v", a.OpenConnections)
+	}
+
+	f.docs[1][0].Sessions[1] = closedSession("sZ", 1, rejoined, time.Minute)
+	f.store(e)
+	if a := e.mustAttendance(); !a.OpenConnectionsKnown || len(a.OpenConnections) != 1 ||
+		a.OpenConnections[0].SessionID != "sA" || len(a.Intervals) != 3 {
+		t.Fatalf("only provider leave evidence moves a session to intervals: %+v", a)
+	}
+}
+
+func TestAttendanceOpenConnectionsUnknown(t *testing.T) {
+	for name, mutate := range map[string]func(*attFixture, *ConnectionsRecord, *SessionFact){
+		"closing epoch": func(f *attFixture, _ *ConnectionsRecord, _ *SessionFact) { f.gates[0].State = GateClosing },
+		"other account": func(f *attFixture, _ *ConnectionsRecord, _ *SessionFact) { f.gates[0].Account = "acct2" },
+		"other subject": func(f *attFixture, _ *ConnectionsRecord, _ *SessionFact) { f.gates[0].MeetingID = "other" },
+		"unresolved marker": func(f *attFixture, _ *ConnectionsRecord, _ *SessionFact) {
+			f.gates[0].Connections = []ConnectionEntry{{Alias: "aliasM", Unresolved: true}}
+		},
+		"marker without a document": func(f *attFixture, _ *ConnectionsRecord, _ *SessionFact) {
+			f.gates[0].Connections = []ConnectionEntry{{Alias: "missing"}}
+		},
+		"live supersession": func(f *attFixture, _ *ConnectionsRecord, _ *SessionFact) {
+			f.gates[0].LiveSuperseded = []string{"aliasM"}
+		},
+		"recorded ejection": func(f *attFixture, _ *ConnectionsRecord, _ *SessionFact) {
+			f.gates[0].Ejections = []EjectionEntry{{UserID: "ment1"}}
+		},
+		"unattributed": func(_ *attFixture, _ *ConnectionsRecord, sf *SessionFact) { sf.Unattributed = true },
+		"conflict":     func(_ *attFixture, _ *ConnectionsRecord, sf *SessionFact) { sf.SlotMax = 2 },
+		"missing receipt": func(_ *attFixture, _ *ConnectionsRecord, sf *SessionFact) {
+			sf.JoinReceivedAt = nil
+		},
+		"observed leave without timestamp": func(_ *attFixture, _ *ConnectionsRecord, sf *SessionFact) {
+			sf.Leaves = 1
+		},
+		"readback confirmed absence": func(_ *attFixture, d *ConnectionsRecord, sf *SessionFact) {
+			d.Absent = []SlotTime{{Slot: sf.Slot, At: *sf.JoinAt}}
+		},
+		"superseded session": func(_ *attFixture, d *ConnectionsRecord, sf *SessionFact) {
+			d.Supersessions = []Supersession{{Slot: sf.Slot, Through: *sf.JoinAt}}
+		},
+		"overflowed join": func(_ *attFixture, d *ConnectionsRecord, sf *SessionFact) {
+			d.OverflowJoins = []SlotTime{{Slot: 2, At: *sf.JoinAt}}
+		},
+		"one session assigned to two people": func(_ *attFixture, _ *ConnectionsRecord, sf *SessionFact) {
+			sf.SessionID = "openC"
+		},
+		"session recorded as both closed and open": func(_ *attFixture, _ *ConnectionsRecord, sf *SessionFact) {
+			sf.SessionID = "sC1"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			f := openedFixture()
+			f.docs[1][0].Sessions = append(f.docs[1][0].Sessions, openSession("openC", 2, tStart.Add(time.Minute)))
+			d := &f.docs[1][1]
+			d.Sessions = append(d.Sessions, openSession("openM", 1, tStart.Add(time.Minute)))
+			mutate(f, d, &d.Sessions[1])
+			f.store(e)
+			if a := e.mustAttendance(); a.OpenConnectionsKnown || len(a.OpenConnections) != 0 || len(a.Intervals) != 2 {
+				t.Fatalf("ambiguous open evidence must not change closed intervals: %+v", a)
+			}
+		})
+	}
+}
+
+func TestAttendanceOpenEvidenceUsesOnlyCurrentEpoch(t *testing.T) {
+	e := newEnv(t)
+	f := openedFixture()
+	current := f.gates[0]
+	current.Epoch = 2
+	f.room.CurrentEpoch = 2
+	f.gates[0].State = GateClosing
+	f.gates = append(f.gates, current)
+	f.docs[1][0].Sessions = append(f.docs[1][0].Sessions, openSession("old", 2, tStart))
+	f.docs[2] = []ConnectionsRecord{
+		{Epoch: 2, Alias: "aliasC", Sessions: []SessionFact{openSession("current", 1, tStart.Add(time.Hour))}},
+	}
+	f.store(e)
+	a := e.mustAttendance()
+	if !a.OpenConnectionsKnown || len(a.OpenConnections) != 1 || a.OpenConnections[0].Epoch != 2 ||
+		a.OpenConnections[0].SessionID != "current" || len(a.Intervals) != 2 {
+		t.Fatalf("only the current epoch's open observations are included: %+v", a)
 	}
 }
 

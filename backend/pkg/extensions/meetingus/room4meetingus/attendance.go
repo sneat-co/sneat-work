@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/dal-go/record"
 
@@ -23,7 +24,8 @@ var _ c.AttendanceSource = (*Service)(nil)
 // record: Entered and Final false, no intervals. Final needs every epoch
 // closed and complete evidence (see complete and finalGate). Intervals are
 // the closed, attributed sessions (unattributed ones never count), sorted by
-// c.CompareIntervals. Revision is the sum of the gates' Seq plus, over every
+// c.CompareIntervals. Open evidence uses only the current epoch and never
+// adds an interval or infers a leave. Revision is the sum of the gates' Seq plus, over every
 // connections document, its sessions' Joins+Leaves and its OverflowEvents:
 // every stored event delivery and every gate write raises it.
 func (s *Service) Attendance(ctx context.Context, tx c.ReadTx, sub c.Subject) (c.MeetingAttendance, error) {
@@ -78,6 +80,17 @@ func (s *Service) Attendance(ctx context.Context, tx c.ReadTx, sub c.Subject) (c
 			return c.MeetingAttendance{}, err
 		}
 	}
+	current := gates[len(gates)-1]
+	openKnown := current.State == GateOpen && current.ClosingAt == nil && current.ClosedAt == nil &&
+		current.Account == s.cf.account && current.Mode == string(s.cf.mode) &&
+		current.Product == string(loc.Product) && current.SpaceID == string(loc.SpaceID) && current.MeetingID == loc.MeetingID &&
+		!current.HasUnresolvedConnections() && len(current.LiveSuperseded) == 0 && len(current.Ejections) == 0
+	pendingAliases := make(map[string]struct{}, len(current.Connections))
+	for _, marker := range current.Connections {
+		pendingAliases[marker.Alias] = struct{}{}
+	}
+	var open []c.OpenConnection
+	openEpochSessions := map[string]struct{}{}
 	for _, d := range docs {
 		if !d.rec.Exists() { // the participant never connected
 			continue
@@ -86,6 +99,10 @@ func (s *Service) Attendance(ctx context.Context, tx c.ReadTx, sub c.Subject) (c
 			return c.MeetingAttendance{}, fmt.Errorf("%w: connections of epoch %d", errStorage, d.epoch)
 		}
 		final = final && d.doc.complete()
+		if openKnown && d.epoch == current.Epoch {
+			delete(pendingAliases, d.pe.Alias)
+			open, openKnown = d.doc.appendOpenConnections(open, openEpochSessions, d.pe)
+		}
 		out.Revision += int64(d.doc.OverflowEvents)
 		for _, sf := range d.doc.Sessions {
 			out.Revision += int64(sf.Joins + sf.Leaves)
@@ -99,10 +116,47 @@ func (s *Service) Attendance(ctx context.Context, tx c.ReadTx, sub c.Subject) (c
 	}
 	slices.SortFunc(out.Intervals, c.CompareIntervals)
 	out.Entered, out.Final = true, final
+	if openKnown && len(pendingAliases) == 0 {
+		slices.SortFunc(open, func(a, b c.OpenConnection) int { return strings.Compare(a.SessionID, b.SessionID) })
+		out.OpenConnectionsKnown, out.OpenConnections = true, open
+	}
 	if err := out.Validate(); err != nil { // stored evidence that breaks the port's invariants
 		return c.MeetingAttendance{}, fmt.Errorf("%w: %w", errStorage, err)
 	}
 	return out, nil
+}
+
+// appendOpenConnections extends the current epoch's observation list.
+// Gaps includes readback-confirmed absence without a leave. A supersession
+// may also cover an open session before any newer receipt proves a
+// contradiction, so check the stored window directly.
+func (d ConnectionsRecord) appendOpenConnections(open []c.OpenConnection, seen map[string]struct{}, pe ParticipantEntry) ([]c.OpenConnection, bool) {
+	if len(d.Gaps()) != 0 || len(d.OverflowJoins) != 0 {
+		return nil, false
+	}
+	kind := c.ParticipantKind(pe.Kind)
+	for _, fact := range d.Sessions {
+		if _, duplicate := seen[fact.SessionID]; duplicate || fact.Unattributed {
+			return nil, false
+		}
+		seen[fact.SessionID] = struct{}{}
+		if !fact.Open() {
+			continue
+		}
+		if pe.UserID == "" || kind.Validate() != nil || fact.SessionID == "" || fact.JoinAt.IsZero() ||
+			fact.JoinReceivedAt == nil || fact.JoinReceivedAt.IsZero() ||
+			fact.Leaves != 0 || fact.LeaveAtMin != nil || fact.LeaveReceivedAt != nil ||
+			slices.ContainsFunc(d.Supersessions, func(sp Supersession) bool {
+				return sp.applies(fact.Slot) && !fact.JoinAt.After(sp.Through)
+			}) {
+			return nil, false
+		}
+		open = append(open, c.OpenConnection{
+			Epoch: d.Epoch, UserID: pe.UserID, ContactID: pe.ContactID, Kind: kind, SessionID: fact.SessionID,
+			JoinedAt: *fact.JoinAt, JoinReceivedAt: *fact.JoinReceivedAt,
+		})
+	}
+	return open, true
 }
 
 // finalGate: the epoch is closed and its gate holds no unresolved

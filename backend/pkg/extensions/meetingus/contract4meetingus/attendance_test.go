@@ -53,3 +53,37 @@ func TestMeetingAttendanceValidate(t *testing.T) {
 		}
 	}
 }
+
+func TestMeetingAttendanceValidateOpenEvidence(t *testing.T) {
+	joined := time.Unix(1800003600, 0).UTC()
+	connection := OpenConnection{
+		Epoch: 2, UserID: "u1", ContactID: "c-u1", Kind: KindMember, SessionID: "s1",
+		JoinedAt: joined, JoinReceivedAt: joined.Add(time.Second),
+	}
+	second := connection
+	second.UserID, second.Kind, second.SessionID = "u2", KindMentor, "s2"
+	for name, mutate := range map[string]func(*MeetingAttendance){
+		"unknown with rows": func(a *MeetingAttendance) { a.OpenConnectionsKnown = false },
+		"final with rows":   func(a *MeetingAttendance) { a.Final = true },
+		"no room":           func(a *MeetingAttendance) { a.Entered = false },
+		"unbound epoch":     func(a *MeetingAttendance) { a.OpenConnections[0].Epoch = 0 },
+		"multiple epochs":   func(a *MeetingAttendance) { a.OpenConnections[1].Epoch = 1 },
+		"missing user":      func(a *MeetingAttendance) { a.OpenConnections[0].UserID = "" },
+		"missing session":   func(a *MeetingAttendance) { a.OpenConnections[0].SessionID = "" },
+		"unknown kind":      func(a *MeetingAttendance) { a.OpenConnections[0].Kind = "unknown" },
+		"missing join":      func(a *MeetingAttendance) { a.OpenConnections[0].JoinedAt = time.Time{} },
+		"missing receipt":   func(a *MeetingAttendance) { a.OpenConnections[0].JoinReceivedAt = time.Time{} },
+		"duplicate session": func(a *MeetingAttendance) { a.OpenConnections[1].SessionID = "s1" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := MeetingAttendance{Entered: true, OpenConnectionsKnown: true, OpenConnections: []OpenConnection{connection, second}}
+			if err := a.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			mutate(&a)
+			if err := a.Validate(); !errors.Is(err, ErrInvalidAttendance) {
+				t.Fatalf("expected invalid attendance, got %v", err)
+			}
+		})
+	}
+}
