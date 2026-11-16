@@ -265,9 +265,10 @@ until the exit trap stops it.
     if that start succeeds, and then runs the q34 phases on that stream.
 43. `maxDuration`: every start sends it (the port's
     `StreamStart.MaxDuration`, default `DefaultStreamMaxDuration` = 3 h,
-    bounds 1 min..4 h 5 min, whole seconds), so a lost or refused stop costs at most
-    that long rather than Daily's 15000 s default. Does REST accept it on
-    start, and does the stream end when it expires? The probe answers only the
+    bounds 1 min..4 h 5 min, whole seconds), intended to bound a stream when
+    a stop is lost or refused. Daily's claimed 15000 s default and actual
+    cutoff enforcement are UNVERIFIED here. Does REST accept it on start,
+    and does the stream end when it expires? The probe answers only the
     first half: the second needs an operator to keep one stream running past
     its 600 s and watch the destination, which the probe does not do (its
     trap stops every stream on exit). Also open: can a running stream's
