@@ -216,7 +216,11 @@ func TestAttendanceOpenConnectionsUnknown(t *testing.T) {
 			d.Absent = []SlotTime{{Slot: sf.Slot, At: *sf.JoinAt}}
 		},
 		"superseded session": func(_ *attFixture, d *ConnectionsRecord, sf *SessionFact) {
-			d.Supersessions = []Supersession{{Slot: sf.Slot, Through: *sf.JoinAt}}
+			// The old join was already known when slot 2 was superseded and
+			// no later receipt proves a contradiction. Check the window even
+			// when Gaps has no reason to reject the evidence.
+			sf.Slot, sf.SlotMax = 2, 2
+			d.Supersessions = []Supersession{{Slot: sf.Slot, At: sf.JoinReceivedAt.Add(time.Second), Through: *sf.JoinAt}}
 		},
 		"overflowed join": func(_ *attFixture, d *ConnectionsRecord, sf *SessionFact) {
 			d.OverflowJoins = []SlotTime{{Slot: 2, At: *sf.JoinAt}}
