@@ -3,6 +3,7 @@ package room4meetingus
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"time"
 
@@ -314,6 +315,7 @@ func WithProduct(b ProductBinding) Option {
 		if _, dup := cf.products[b.Product]; dup {
 			cf.bad = true
 		}
+		b.Kinds = slices.Clone(b.Kinds) // validated once: the caller's slice is not kept
 		cf.products[b.Product] = b
 	}
 }

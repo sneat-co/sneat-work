@@ -31,6 +31,11 @@ func TestKindSets(t *testing.T) {
 	if GroupKinds()[0] != KindMember {
 		t.Fatal("GroupKinds is shared")
 	}
+	s := ShowKinds()
+	s[0] = KindMember
+	if ShowKinds()[0] != KindHost {
+		t.Fatal("ShowKinds is shared")
+	}
 }
 
 func TestKindSetValidate(t *testing.T) {
