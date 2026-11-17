@@ -473,11 +473,24 @@ func TestTurnExpiryRolloverCarriesDeadlineAndQueueReadFailure(t *testing.T) {
 func TestTurnExpiryConcurrentSweepsAndReplacementFence(t *testing.T) {
 	e, st := expiryEnv(t)
 	st = acceptExpiryTurn(e, st)
-	var calls atomic.Int32
+	var preparationAttempts atomic.Int32
+	bothPrepared := make(chan struct{})
 	b := e.svc.cf.products[product]
 	original := b.TurnExpiry
 	b.TurnExpiry = expiryFunc(func(ctx context.Context, tx dal.ReadwriteTransaction, sub c.Subject, old c.Stage, now time.Time) (c.TurnExpiryPlan, error) {
-		calls.Add(1)
+		// Both first attempts have read the same due turn before either can
+		// apply. A conflict may retry preparation; only committed effects count.
+		n := preparationAttempts.Add(1)
+		if n == 2 {
+			close(bothPrepared)
+		}
+		if n <= 2 {
+			select {
+			case <-bothPrepared:
+			case <-ctx.Done():
+				return c.TurnExpiryPlan{}, ctx.Err()
+			}
+		}
 		return original.PrepareTurnExpiryInTx(ctx, tx, sub, old, now)
 	})
 	e.svc.cf.products[product] = b
@@ -492,26 +505,52 @@ func TestTurnExpiryConcurrentSweepsAndReplacementFence(t *testing.T) {
 	e.put(RoomKey(loc), &room)
 	e.clk.Set(st.Turn.EndsAt)
 	out, err := e.svc.SweepRoom(e.ctx, loc)
-	if err != nil || out.TurnsExpired != 0 || !out.NextDue.Equal(replacement.EndsAt) || calls.Load() != 0 {
+	if err != nil || out.TurnsExpired != 0 || !out.NextDue.Equal(replacement.EndsAt) || preparationAttempts.Load() != 0 {
 		t.Fatal(out, err)
 	}
+	beforeExpiry, err := e.svc.Stage(e.ctx, subject)
+	if err != nil || !reflect.DeepEqual(beforeExpiry, room.Stage) {
+		t.Fatal("replacement changed early", beforeExpiry, err)
+	}
 	e.clk.Set(replacement.EndsAt)
+	// The bound escapes a broken barrier; no sleeps choose the interleaving.
+	ctx, cancel := context.WithTimeout(e.ctx, 5*time.Second)
+	defer cancel()
 	start := make(chan struct{})
-	done := make(chan error, 2)
+	type result struct {
+		out SweepOutcome
+		err error
+	}
+	done := make(chan result, 2)
 	for i := 0; i < 2; i++ {
-		go func() { <-start; _, err := e.svc.SweepRoom(e.ctx, loc); done <- err }()
+		go func() { <-start; out, err := e.svc.SweepRoom(ctx, loc); done <- result{out, err} }()
 	}
 	close(start)
+	committed := 0
 	for i := 0; i < 2; i++ {
-		if err := <-done; err != nil {
-			t.Fatal(err)
+		r := <-done
+		if r.err != nil || r.out.TurnsExpired < 0 || r.out.TurnsExpired > 1 {
+			t.Fatal(r.out, r.err)
 		}
+		committed += r.out.TurnsExpired
 	}
-	if calls.Load() != 1 {
-		t.Fatal("duplicate product expiry", calls.Load())
+	if preparationAttempts.Load() < 2 || committed != 1 {
+		t.Fatal("attempts/committed", preparationAttempts.Load(), committed)
 	}
-	got, _ := e.svc.Stage(e.ctx, subject)
-	if got.Turn != nil || got.Rev != room.Stage.Rev+1 {
-		t.Fatal(got)
+	got, err := e.svc.Stage(e.ctx, subject)
+	wantOnAir := slices.DeleteFunc(slices.Clone(room.Stage.OnAir), func(uid string) bool { return uid == replacement.UserID })
+	if err != nil || got.Turn != nil || got.Rev != room.Stage.Rev+1 || !slices.Equal(got.OnAir, wantOnAir) || !reflect.DeepEqual(got.Prompt, room.Stage.Prompt) {
+		t.Fatal("committed replacement expiry", got, err)
+	}
+	replayed, err := e.svc.SweepRoom(e.ctx, loc)
+	if err != nil || replayed.TurnsExpired != 0 {
+		t.Fatal("replay", replayed, err)
+	}
+	afterReplay, err := e.svc.Stage(e.ctx, subject)
+	if err != nil || !reflect.DeepEqual(afterReplay, got) {
+		t.Fatal("replay changed stage", afterReplay, err)
+	}
+	if _, queued := e.sweepQueued(1); queued {
+		t.Fatal("expired closed-epoch obligation remains queued")
 	}
 }
