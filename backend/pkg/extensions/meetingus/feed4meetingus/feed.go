@@ -25,6 +25,7 @@ import (
 
 	"github.com/strongo/logus"
 
+	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
 	p "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/provider4meetingus"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/room4meetingus"
 )
@@ -75,6 +76,12 @@ type Config struct {
 	// Retry schedules a later Process of an event (see room4meetingus.EventRetry);
 	// nil logs an ERROR for each retry it cannot schedule.
 	Retry room4meetingus.EventRetry
+	// OnPresenceChanged is an optional in-process hint after a verified
+	// join or leave is newly committed. Subject and epoch identify the
+	// recorded event; callers must obtain any current state separately.
+	// The observer runs inline, may see a cancelled context, and must
+	// return promptly and allow concurrent calls. Delivery is best effort.
+	OnPresenceChanged func(context.Context, c.Subject, int)
 }
 
 // logRetry is the default Retry: nothing is scheduled; the ERROR asks for a
@@ -87,9 +94,20 @@ func (logRetry) RetryEvent(ctx context.Context, eventID string, notBefore time.T
 	return nil
 }
 
-// Feed is the provider-event inbox. It keeps no state of its own: every
-// instance over the same database behaves the same.
+// Feed is the provider-event inbox. It keeps no event state of its own.
 type Feed struct{ cf Config }
+
+func (f *Feed) notifyPresenceChanged(ctx context.Context, loc room4meetingus.Location, epoch int) {
+	if f.cf.OnPresenceChanged == nil {
+		return
+	}
+	defer func() {
+		if recover() != nil {
+			logus.Warningf(ctx, "meetingus feed: presence observer panicked")
+		}
+	}()
+	f.cf.OnPresenceChanged(ctx, c.Subject{Product: loc.Product, SpaceID: loc.SpaceID, MeetingID: loc.MeetingID}, epoch)
+}
 
 // New validates cfg and builds a Feed.
 func New(cfg Config) (*Feed, error) {
