@@ -142,8 +142,8 @@ func (s *Service) PrepareAttendeeChangesInTx(ctx context.Context, tx dal.Readwri
 			cur = after.Consents.Broadcast
 		}
 		change := ch.Answer != c.ConsentDeclined &&
-			!(ch.Answer == c.ConsentWithdrawn && cur == nil) &&
-			!(cur != nil && cur.Answer == ch.Answer && cur.Wording == ch.Wording)
+			(ch.Answer != c.ConsentWithdrawn || cur != nil) &&
+			(cur == nil || cur.Answer != ch.Answer || cur.Wording != ch.Wording)
 		if change {
 			now := s.now()
 			consent := &c.Consent{Answer: ch.Answer, At: now, Wording: ch.Wording}
