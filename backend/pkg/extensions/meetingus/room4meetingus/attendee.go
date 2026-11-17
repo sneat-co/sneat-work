@@ -187,6 +187,11 @@ func (s *Service) SetConsent(ctx context.Context, ch c.ConsentChange) (*c.Attend
 		}
 		return w.Apply(ctx, tx)
 	})
+	if err == nil {
+		// Like SetStage, successful no-op/replay operations also emit a hint.
+		// Prepared writes leave postcommit notification to their outer owner.
+		s.notifyStageInvalidation(ctx, ch.Subject)
+	}
 	return w.Attendee, err
 }
 
