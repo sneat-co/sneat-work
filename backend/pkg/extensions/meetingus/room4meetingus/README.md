@@ -7,6 +7,23 @@ Reusable entry core for the meetingus group room. Products plug in through
 `room_enter_status`, `room_state`) live in `api4meetingus` and are mounted only
 by `meetingus.ModuleWithRoom(...)`; `meetingus.Module()` is unchanged.
 
+## Stream-ended advisories
+
+`StageStream.Ended(subject, room)` remains source-compatible but is an advisory
+no-op: it neither removes stop targets nor sends a provider command. A delayed
+or duplicate event from an earlier start can name the same room as a newer
+start. Only the existing successful `StopStream` path retires local tracking.
+A genuine natural end can therefore leave a redundant stop target; provider
+refusals retain tracking and `ErrStreamNotCleared`, including Daily's currently
+unmapped no-stream 400 response. No event ordering or provider completion is
+inferred from this change.
+
+This does not add start identity, storage, a reconciliation queue or a host
+binding. Authoritative event correlation, uncertain-start retry policy,
+same-provider-instance stop/restart races, durable recovery and single-writer
+ownership remain separate pre-activation requirements. The controller still
+uses only in-memory room tracking; it does not become a lifecycle coordinator.
+
 ## Records (all client-denied)
 
 | Path | Record |

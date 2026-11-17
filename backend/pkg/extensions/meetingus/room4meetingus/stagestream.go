@@ -47,8 +47,8 @@ var ErrStreamStopped = errors.New("room4meetingus: the stream was stopped: its p
 // ErrStreamNotCleared: a stream StageStream may have running for the meeting
 // could not be stopped. It may still show an old picture. It comes joined
 // with the causes; the host calls Sync again until it no longer returns
-// this. The room stays tracked until a stop succeeds or the host reports the
-// provider's "stream ended" event (StageStream.Ended).
+// this. The room stays tracked until a stop succeeds; an unqualified
+// "stream ended" advisory cannot identify the active start.
 var ErrStreamNotCleared = errors.New("room4meetingus: the stream may still show an old picture")
 
 // OnAir is the stream picture of a room's stored stage.
@@ -207,7 +207,7 @@ func (s *Service) OnAirLayout(ctx context.Context, sub c.Subject, overlay string
 // change. Each retry reads a fresh snapshot; writes after that read can
 // still race the send. Event synchronization and recovery must be verified
 // before activation. Repeated stop refusals retain tracking and can continue
-// returning ErrStreamNotCleared until a stop succeeds or Ended is reported;
+// returning ErrStreamNotCleared until a stop succeeds;
 // an unmapped provider error is not evidence that nothing is streaming.
 type StageStream struct {
 	room *Service
@@ -215,7 +215,7 @@ type StageStream struct {
 	mu   sync.Mutex
 	// live: per meeting, the provider rooms whose stream this StageStream
 	// started or updated and has not seen stopped. A room leaves it on a
-	// successful stop or Ended; a meeting leaves the map when none is left.
+	// successful stop; a meeting leaves the map when none is left.
 	live map[Location][]string
 }
 
@@ -264,13 +264,15 @@ func (x *StageStream) Sync(ctx context.Context, sub c.Subject, overlay string) (
 	})
 }
 
-// Ended tells StageStream that the provider reported the room's stream
-// ended (its "stream ended" event), so it no longer needs stopping.
-func (x *StageStream) Ended(sub c.Subject, room string) {
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	x.forget(subjectLocation(sub), room)
-}
+// Ended accepts an unqualified advisory without changing tracking or sending
+// provider commands. A delayed event for an earlier start can name the same
+// room as its replacement, so this hint cannot prove the current stream ended.
+// Tracking is retained until StopStream succeeds, including after a genuine
+// natural end; provider stop refusals remain visible as ErrStreamNotCleared.
+//
+// Deprecated: retained for source compatibility only. Authoritative event
+// reconciliation requires a separately defined active-start correlation.
+func (x *StageStream) Ended(_ c.Subject, _ string) {}
 
 // run builds the picture, delivers the provider command and clears earlier
 // rooms under the same lock.

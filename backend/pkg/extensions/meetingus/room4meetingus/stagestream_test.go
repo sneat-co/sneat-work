@@ -617,19 +617,89 @@ func TestSyncNotFoundWithInvalidStopRetainsTracking(t *testing.T) {
 	}
 }
 
-// Ended forgets a stream the provider reported ended: it is not stopped.
-func TestEndedForgetsStream(t *testing.T) {
+// Even an apparently current advisory cannot substitute for a successful stop.
+func TestEndedRetainsStreamUntilStop(t *testing.T) {
 	e, _, _ := twoConnected(t)
 	x, f, room := started(t, e)
 	x.track(loc, "earlier-room")
 	x.Ended(stageSubject, "earlier-room")
-	if !slices.Equal(x.live[loc], []string{room}) {
+	if !slices.Equal(x.live[loc], []string{room, "earlier-room"}) {
 		t.Fatal(x.live)
 	}
 	x.Ended(stageSubject, room)
 	e.setStage(stageChange(1))
-	if _, err := x.Sync(e.ctx, stageSubject, mark); !causeOnly(err, ErrNothingOnAir) || len(f.stopped()) != 0 {
-		t.Fatal(err, f.stopped())
+	if _, err := x.Sync(e.ctx, stageSubject, mark); !stoppedClosed(err, ErrNothingOnAir) || !slices.Equal(f.stopped(), []string{room, "earlier-room"}) || len(x.live) != 0 || f.active[room] {
+		t.Fatal(err, f.stopped(), x.live, f.active)
+	}
+}
+
+// An advisory for the previous start cannot prove that the next same-room
+// stream ended. Exercise the subsequent provider stop, not just the map.
+func TestEndedDelayedAdvisoryRetainsRestartedStream(t *testing.T) {
+	for _, refuse := range []bool{false, true} {
+		t.Run(strconv.FormatBool(refuse), func(t *testing.T) {
+			e, _, _ := twoConnected(t)
+			x, f, room := started(t, e)
+			e.setStage(stageChange(1))
+			if _, err := x.Sync(e.ctx, stageSubject, mark); !stoppedClosed(err, ErrNothingOnAir) || f.active[room] {
+				t.Fatalf("stop first start: err=%v active=%v", err, f.active)
+			}
+			e.setStage(stageChange(2, "u1"))
+			if _, err := x.Start(e.ctx, stageSubject, mark, target); err != nil || !f.active[room] {
+				t.Fatalf("restart: err=%v active=%v", err, f.active)
+			}
+			x.Ended(stageSubject, room)
+			x.Ended(stageSubject, room)
+			if !slices.Equal(f.commands, []string{"start", "stop", "start"}) || !f.active[room] {
+				t.Fatalf("advisory sent a command or stopped restart: commands=%v active=%v", f.commands, f.active)
+			}
+			e.setStage(stageChange(3))
+			refused := p.NewError(p.KindUnavailable, "stop_stream", 0)
+			if refuse {
+				f.stopErr = map[string]error{room: refused}
+			}
+			_, err := x.Sync(e.ctx, stageSubject, mark)
+			if !slices.Equal(f.stopped(), []string{room, room}) {
+				t.Fatalf("restart cleanup omitted provider stop: err=%v stops=%v active=%v", err, f.stopped(), f.active)
+			}
+			if refuse {
+				if !errors.Is(err, ErrStreamNotCleared) || !errors.Is(err, refused) || !errors.Is(err, ErrNothingOnAir) || !f.active[room] || !slices.Equal(x.live[loc], []string{room}) {
+					t.Fatalf("refused stop lost recovery: err=%v live=%v active=%v", err, x.live, f.active)
+				}
+				x.Ended(stageSubject, room)
+				f.stopErr = nil
+				_, err = x.Sync(e.ctx, stageSubject, mark)
+				if !slices.Equal(f.stopped(), []string{room, room, room}) {
+					t.Fatalf("advisory suppressed retry: %v", f.stopped())
+				}
+			}
+			if !stoppedClosed(err, ErrNothingOnAir) || f.active[room] || len(x.live) != 0 {
+				t.Fatalf("successful cleanup: err=%v live=%v active=%v", err, x.live, f.active)
+			}
+		})
+	}
+}
+
+func TestEndedAdvisoryPreservesOtherTargets(t *testing.T) {
+	e, _, _ := twoConnected(t)
+	x, f, room := started(t, e)
+	other := stageSubject
+	other.Product = "other"
+	otherLoc := subjectLocation(other)
+	x.track(loc, "earlier-room")
+	x.track(otherLoc, room)
+	for _, hint := range []struct {
+		sub  c.Subject
+		room string
+	}{{stageSubject, "unknown-room"}, {other, "unknown-room"}, {stageSubject, "earlier-room"}, {other, room}} {
+		x.Ended(hint.sub, hint.room)
+	}
+	if !slices.Equal(x.live[loc], []string{room, "earlier-room"}) || !slices.Equal(x.live[otherLoc], []string{room}) || !slices.Equal(f.commands, []string{"start"}) {
+		t.Fatalf("advisories changed targets or sent commands: live=%v commands=%v", x.live, f.commands)
+	}
+	e.setStage(stageChange(1))
+	if _, err := x.Sync(e.ctx, stageSubject, mark); !stoppedClosed(err, ErrNothingOnAir) || !slices.Equal(f.stopped(), []string{room, "earlier-room"}) || !slices.Equal(x.live[otherLoc], []string{room}) {
+		t.Fatalf("subject cleanup did not preserve isolation: err=%v live=%v stops=%v", err, x.live, f.stopped())
 	}
 }
 
