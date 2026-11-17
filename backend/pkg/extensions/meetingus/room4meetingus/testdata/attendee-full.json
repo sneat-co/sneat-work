@@ -1,0 +1,22 @@
+{
+  "consentLog": [
+    {
+      "answer": "yes",
+      "at": "2027-01-15T09:00:00Z",
+      "purpose": "broadcast",
+      "wording": "broadcast-v1"
+    }
+  ],
+  "consents": {
+    "broadcast": {
+      "answer": "yes",
+      "at": "2027-01-15T09:00:00Z",
+      "wording": "broadcast-v1"
+    }
+  },
+  "removed": {
+    "at": "2027-01-15T09:12:00Z",
+    "by": "host01",
+    "reason": "revoked_misconduct"
+  }
+}

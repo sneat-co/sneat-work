@@ -32,6 +32,7 @@ uses only in-memory room tracking; it does not become a lifecycle coordinator.
 | `.../rooms/{id}/epochs/{e}` | `GateRecord`: the serialisation point of an epoch (meeting key, room name, provider state, participants, open admissions, credential ledger, connections) |
 | `.../epochs/{e}/admissions/{attemptID}` | `AdmissionRecord` |
 | `.../rooms/{id}/revocations/{userID}` | `RevocationRecord`: the product revoked the person (C3); permanent for the meeting, across epochs |
+| `.../rooms/{id}/attendees/{userID}` | `AttendeeRecord` (`c.Attendee`): `removed{at,by,reason}`, `consents.broadcast{answer,at,wording}`, `consentLog` (at most 10); AskStage sheet C, owner-approved in `owner-answers-20261114.md` (line 221). Created only when there is something to record, then updated field by field. Golden: `testdata/attendee-full.json`. CommittedMe never writes one |
 | `.../epochs/{e}/credentialLog/{attemptID}` | `CredentialEntry`: a retired credential moved out of the gate (audit tail) |
 | `.../epochs/{e}/connections/{alias}` | `ConnectionsRecord`: the alias's provider connection history, one `SessionFact` per provider session (written by `ApplyConnection`, see `feed4meetingus`) |
 | `ext/meetingus/entryAttempts/{userID~requestID}` | `AttemptRecord`: the intent, written first, with the room it names (product, space, meeting) as data |
@@ -56,11 +57,21 @@ no-unexpired-prompt before calling. A turn names someone on air and starts only 
 accepting the open, unexpired prompt (T9, which clears it), ending within
 `MaxTurn` (4 h); the running turn is carried unchanged. A new epoch carries
 the whole stage over. Shape and these transitions are checked here; who may
-change the stage is AskStage's (C3). Stage changes and `RevokeInTx` cannot
-share a transaction (take off air first, then revoke). No host wiring yet, and the
-provider is not told by this package. The sheet's attendee fields
-(`removed`, `consents.broadcast`, `consentLog`) are NOT built: today's
-layout has no attendee record (owner question, sneat-work PR text).
+change the stage is AskStage's (C3). To compose a stage change with attendee
+consent or removal atomically, call `PrepareConsentInTx` and/or
+`PrepareRemovalInTx` before `SetStageInTx`, then apply the prepared writes.
+All reads precede writes; a failed apply rolls back the stage, attendee,
+revocation and queued sweep together. Direct `RevokeInTx` still cannot follow
+a stage write because it needs reads.
+
+The attendee record uses the path and fields approved in the owner's
+`owner-answers-20261114.md` (storage answer at line 221, consent timing at line 235):
+`spaces/{space}/ext/meetingus/rooms/{product~meetingID}/attendees/{userID}`,
+with `removed`, `consents.broadcast` and `consentLog` as listed above.
+Broadcast consent is requested at **Offer to call in**; T9 is the later
+prompt acceptance, not the consent request. Consent wording and caller-role
+grant authority remain separate open decisions. These storage methods do
+not grant roles, mount a host route or activate a provider.
 
 The canonical `Meeting` (`spaces/{s}/ext/{product}/meetings/{meetingID}`) is
 created through the product's factory when absent, with the session roster's
@@ -818,6 +829,7 @@ reason and the instant).
 | Product (CommittedMe) | `RoomLifecycle.ScheduleChangedInTx(ctx, tx, c.ScheduleChange{Subject, Revision, Cancelled})` | In the move or cancel transaction, before its writes; on `errors.Is(err, c.ErrRoomOpen)` refuse the move (`*c.RoomOpenError.ClosesAt` says until when) |
 | Product | `RoomLifecycle.ScheduleChanged(ctx, c.Subject)` | After a committed move or cancel: a cancel closes a live room; a move of a live room waits for its normal close |
 | Product | `RoomLifecycle.RevokeInTx(ctx, tx, c.Revocation)` / `Revoke(ctx, c.Revocation)` | ONLY for an admin misconduct removal (D-310), with `Reason: revoked_misconduct` (or empty / `not_found` to not say why); in (before its writes) or after that mutation |
+| Product (AskStage) | `RoomAttendees.PrepareRemovalInTx` / `PrepareConsentInTx` (read only), then the product's own reads and writes, then `AttendeeWrite.Apply(ctx, tx)`; or `Remove` / `SetConsent` in their own transaction | Removal (T11) writes the revocation exactly as `RevokeInTx` does (first kept, epoch queued) plus `removed`, whose `at` and `reason` are the revocation's; the revocation stays what entry enforces. Consent (Offer to call in): `yes` and `withdrawn` are stored; `declined`, a withdrawal of nothing and a repeat store nothing; every change is accepted; past 10 entries the log keeps the first and the newest nine |
 | Product | `EntryAuthority` refuses the person's NEW entries from the moment they departed, were voted out or were refused funding | Never a revocation; the room never ejects them (`pg-room-departed-during-session`) |
 | Rules (sneat-firebase) | client-deny for `ext/meetingus/roomSweeps/**`, `ext/meetingus/roomSweepsParked/**` and `spaces/{s}/ext/meetingus/rooms/{id}/revocations/**` | Denied by the deployed rules (`firestore.rules:276-278` and `:168-178`); the rules test should name these paths (follow-up in sneat-firebase) |
 

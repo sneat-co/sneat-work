@@ -423,6 +423,12 @@ type RevocationRecord struct {
 	RevokedAt time.Time `json:"revokedAt" firestore:"revokedAt"`
 }
 
+// AttendeeRecord is spaces/{s}/ext/meetingus/rooms/{id}/attendees/{userID}:
+// the person's removal and broadcast consent (AskStage sheet C). Created only
+// when there is something to record; written field by field afterwards. A
+// CommittedMe room never has one.
+type AttendeeRecord = c.Attendee
+
 // ShownSlot is one slot a presence readback showed connected (GateRecord.Shown).
 type ShownSlot struct {
 	Alias     string    `json:"alias" firestore:"alias"`
