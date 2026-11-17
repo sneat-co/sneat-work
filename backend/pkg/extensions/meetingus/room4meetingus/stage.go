@@ -13,6 +13,7 @@ import (
 )
 
 var _ c.RoomStage = (*Service)(nil)
+var _ c.RoomStagePreparer = (*Service)(nil)
 
 // validStageChange checks the shape of ch (sheet C): valid ids, at most
 // c.MaxOnAir distinct people on air, complete prompt and turn, and the turn's
@@ -87,31 +88,41 @@ func allIDs(ids ...string) bool {
 // from its type, so every other field (and a CommittedMe room, which never
 // has a stage) is stored exactly as it was.
 func (s *Service) SetStageInTx(ctx context.Context, tx dal.ReadwriteTransaction, ch c.StageChange) (c.Stage, error) {
-	loc := subjectLocation(ch.Subject)
-	if err := s.bound(loc); err != nil {
+	w, err := s.PrepareStageInTx(ctx, tx, ch)
+	if err != nil {
 		return c.Stage{}, err
 	}
+	return w.Stage, w.Apply(ctx)
+}
+
+// PrepareStageInTx reads and validates a whole-room stage change, then returns
+// a write-only plan bound to tx. It does not notify observers before commit.
+func (s *Service) PrepareStageInTx(ctx context.Context, tx dal.ReadwriteTransaction, ch c.StageChange) (c.StageWrite, error) {
+	loc := subjectLocation(ch.Subject)
+	if err := s.bound(loc); err != nil {
+		return c.StageWrite{}, err
+	}
 	if !validStageChange(ch) {
-		return c.Stage{}, ErrInvalidRequest
+		return c.StageWrite{}, ErrInvalidRequest
 	}
 	room := &RoomRecord{}
 	rec := record.NewRecordWithData(RoomKey(loc), room)
 	if err := tx.GetMulti(ctx, []record.Record{rec}); err != nil {
-		return c.Stage{}, err
+		return c.StageWrite{}, err
 	}
 	if !rec.Exists() {
-		return c.Stage{}, c.ErrNoRoom
+		return c.StageWrite{}, c.ErrNoRoom
 	}
 	var prev c.Stage
 	if room.Stage != nil {
 		prev = *room.Stage
 	}
 	if ch.Rev != prev.Rev {
-		return c.Stage{}, c.ErrStageConflict
+		return c.StageWrite{}, c.ErrStageConflict
 	}
 	now := s.now()
 	if err := stageTransition(prev, ch, now); err != nil {
-		return c.Stage{}, err
+		return c.StageWrite{}, err
 	}
 	st := c.Stage{OnAir: append([]string{}, ch.OnAir...), Rev: prev.Rev + 1, By: ch.By, At: now}
 	if ch.Prompt != nil {
@@ -130,7 +141,19 @@ func (s *Service) SetStageInTx(ctx context.Context, tx dal.ReadwriteTransaction,
 		st.Turn = &tu
 	}
 	room.Stage = &st
-	return st, tx.Set(ctx, rec)
+	// Keep the result detached from the room captured by the write closure.
+	result := st
+	result.OnAir = append([]string{}, st.OnAir...)
+	if st.Prompt != nil {
+		pr := *st.Prompt
+		pr.ExtendedAt = clonePromptTime(st.Prompt.ExtendedAt)
+		result.Prompt = &pr
+	}
+	if st.Turn != nil {
+		tu := *st.Turn
+		result.Turn = &tu
+	}
+	return c.NewStageWrite(result, func(ctx context.Context) error { return tx.Set(ctx, rec) }), nil
 }
 
 // SetStage implements c.RoomStage.
