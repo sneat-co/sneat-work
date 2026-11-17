@@ -217,6 +217,11 @@ type StageStream struct {
 	// started or updated and has not seen stopped. A room leaves it on a
 	// successful stop; a meeting leaves the map when none is left.
 	live map[Location][]string
+	// pending: stop attempts that have not confirmed cleanup. Unlike a healthy
+	// active stream, even the current room must be stopped before another send.
+	// Values retain the initiating cause for retries (nil is also a pending
+	// cleanup). Process-local only, with the same restart limitations as live.
+	pending map[Location]map[string]error
 }
 
 // NewStageStream needs the room service and the provider's live streamer.
@@ -237,7 +242,8 @@ type StreamTarget struct {
 // Start starts the room's live stream showing the stored stage's connected,
 // entitled on-air people with the given overlay. Any stream it may have
 // running for the meeting in another provider room is stopped first. A
-// failed stop prevents the start and retains the earlier room for retry.
+// failed stop prevents the start and retains the room for retry, including
+// the current room when an earlier cleanup attempt failed.
 // If the start may have applied despite an error, its room is tracked and
 // stopped with the other tracked streams (see Sync).
 func (x *StageStream) Start(ctx context.Context, sub c.Subject, overlay string, to StreamTarget) (OnAir, error) {
@@ -256,7 +262,10 @@ func (x *StageStream) Start(ctx context.Context, sub c.Subject, overlay string, 
 // running it returns the cause alone. After a successful send to the
 // current room, a stream it still tracks in an older room of the meeting
 // (an earlier epoch) is stopped too. A location not bound to a product is
-// refused with nothing sent or stopped.
+// refused with nothing sent or stopped. Failed current-room cleanup is
+// retried before any update; after confirmed cleanup Sync reports
+// ErrStreamStopped and requires an explicit Start, retaining the original
+// initiating error when there was one.
 func (x *StageStream) Sync(ctx context.Context, sub c.Subject, overlay string) (OnAir, error) {
 	const stopEarlierFirst = false
 	return x.run(ctx, sub, overlay, stopEarlierFirst, func(ctx context.Context, oa OnAir) error {
@@ -287,6 +296,14 @@ func (x *StageStream) run(ctx context.Context, sub c.Subject, overlay string, st
 	if err != nil {
 		return oa, x.stop(ctx, loc, "", err)
 	}
+	if cause, pending := x.pending[loc][oa.Room]; !stopEarlierFirst && pending {
+		// Sync must not update a stream whose required cleanup failed. Once
+		// stopped, require an explicit Start rather than updating an absent stream.
+		if err := x.stop(ctx, loc, oa.Room, cause); err != nil {
+			return oa, err
+		}
+		return oa, ErrStreamStopped
+	}
 	if stopEarlierFirst {
 		if err := x.stop(ctx, loc, oa.Room, nil); err != nil {
 			return oa, err
@@ -304,14 +321,16 @@ func (x *StageStream) run(ctx context.Context, sub c.Subject, overlay string, st
 	return oa, x.stop(ctx, loc, oa.Room, nil)
 }
 
-// stop stops every tracked stream of loc except keep, on a fresh context so
+// stop stops every tracked stream of loc except a healthy keep room. A
+// previously failed stop overrides keep. It uses a fresh context so
 // a cancelled request still stops them. With a nil cause it returns nil when
 // all stopped. Otherwise the cause, joined with ErrStreamStopped when
 // something was stopped, or ErrStreamNotCleared when a stop failed.
 func (x *StageStream) stop(ctx context.Context, loc Location, keep string, cause error) error {
 	var targets []string
 	for _, r := range x.live[loc] {
-		if r != keep {
+		_, pending := x.pending[loc][r]
+		if r != keep || pending {
 			targets = append(targets, r)
 		}
 	}
@@ -323,6 +342,17 @@ func (x *StageStream) stop(ctx context.Context, loc Location, keep string, cause
 	errs := []error{cause}
 	for _, r := range targets {
 		if err := x.out.StopStream(sctx, r); err != nil {
+			if prior, pending := x.pending[loc][r]; pending {
+				errs = append(errs, prior)
+			} else {
+				if x.pending == nil {
+					x.pending = map[Location]map[string]error{}
+				}
+				if x.pending[loc] == nil {
+					x.pending[loc] = map[string]error{}
+				}
+				x.pending[loc][r] = cause
+			}
 			errs = append(errs, err)
 			continue
 		}
@@ -344,6 +374,10 @@ func (x *StageStream) track(loc Location, room string) {
 }
 
 func (x *StageStream) forget(loc Location, room string) {
+	delete(x.pending[loc], room)
+	if len(x.pending[loc]) == 0 {
+		delete(x.pending, loc)
+	}
 	rooms := slices.DeleteFunc(x.live[loc], func(r string) bool { return r == room })
 	if len(rooms) == 0 {
 		delete(x.live, loc)
