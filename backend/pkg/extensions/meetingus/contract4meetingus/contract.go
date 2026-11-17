@@ -123,6 +123,13 @@ const (
 	// it never counts toward session review (ruling 2026-11-13, pending
 	// founder confirmation: only genuine service failures force review).
 	ReasonRateLimited Reason = "rate_limited"
+	// ReasonTurnRequired (policy): a speaker enters only during their own
+	// accepted "come on air" turn (the stored stage's Turn, unexpired). A
+	// queued caller, or a speaker whose turn ended, is refused.
+	ReasonTurnRequired Reason = "turn_required"
+	// ReasonConsentRequired (policy): a speaker enters only with a current
+	// broadcast consent ("yes") on their attendee record.
+	ReasonConsentRequired Reason = "consent_required"
 )
 
 var productReasons = map[Reason]Class{
@@ -138,7 +145,7 @@ var roomReasons = map[Reason]Class{
 	ReasonScheduleUnavailable: ClassService, ReasonProviderUnavailable: ClassService, ReasonStorageUnavailable: ClassService,
 	ReasonAdmissionExpired: ClassService, ReasonDecisionExpired: ClassService, ReasonTokenTooShort: ClassService,
 	ReasonRoomBusy: ClassService, ReasonRateLimited: ClassRetry, ReasonPresenceUnavailable: ClassService,
-	ReasonCheckingDevices: ClassRetry,
+	ReasonCheckingDevices: ClassRetry, ReasonTurnRequired: ClassPolicy, ReasonConsentRequired: ClassPolicy,
 }
 
 // Class returns the reason's classification, or "" for an unknown reason.

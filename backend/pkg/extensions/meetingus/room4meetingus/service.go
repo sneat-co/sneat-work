@@ -220,6 +220,11 @@ func (s *Service) authorize(ctx context.Context, tx dal.ReadTransaction, b Produ
 	if v.reason == "" {
 		v.reason = shortHorizon(dec, sched, now, horizon, v.extension)
 	}
+	if v.reason == "" && dec.Kind == c.KindSpeaker {
+		if v.reason, err = speakerGate(ctx, tx, loc, userID, now); err != nil {
+			return verdict{}, err
+		}
+	}
 	return v, nil
 }
 

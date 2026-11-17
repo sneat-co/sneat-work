@@ -166,6 +166,15 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
    the epoch gate's participant `kind`. This proposal expands that stored
    vocabulary and raises `MaxKindSet` to six. Host wiring waits for
    confirmation of the organizer kind and its stored meaning.
+   **A speaker is checked by the room itself** (show kinds): their own
+   accepted, unexpired stage turn (`turn_required` otherwise) and a broadcast
+   "yes" on their attendee record (`consent_required` otherwise), at every
+   authorisation, so no product can admit a queued caller.
+   This gate restricts a speaker decision already returned by product authority;
+   it does not grant the speaker role. Consent wording still needs owner approval:
+   this gate checks the stored answer, not whether its wording ID is current.
+   A later refusal prevents the next token; it does not revoke an already issued
+   token or eject an active provider connection.
 7. **Non-members cause no schedule read**, except an authority `opens_later`,
    for which the schedule is read only to show the opening instant (a broken
    schedule leaves the refusal without an instant).
