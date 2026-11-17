@@ -519,12 +519,16 @@ func (e *entry) createEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st
 	if prior != nil {
 		writes = prior.closes
 	}
+	nextDue := gate.dueAt(now, cf)
+	if cf.products[e.loc.Product].TurnExpiry != nil && room.Stage != nil && room.Stage.Turn != nil {
+		nextDue = earlierDue(nextDue, room.Stage.Turn.EndsAt)
+	}
 	writes = append(writes,
 		record.NewRecordWithData(RoomKey(e.loc), room),
 		record.NewRecordWithData(EpochKey(e.loc, epoch), gate),
 		locRec,
 		record.NewRecordWithData(AdmissionKey(e.loc, epoch, adm.ID), &adm),
-		sweepRecord(e.loc, epoch, gate.dueAt(now, cf)), // the lifecycle work queue (Tick)
+		sweepRecord(e.loc, epoch, nextDue), // the lifecycle work queue (Tick)
 	)
 	if !meetingRec.Exists() {
 		canonicalMeeting(meetingRec, string(e.loc.SpaceID), v.sched.RosterContactIDs)
@@ -561,12 +565,20 @@ func (e *entry) joinEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st *
 	pe, _ := gate.participant(e.req.UserID)
 	var lazy []record.Record // a lifecycle transition this entry found due (F11)
 	r, roll, due := e.s.joinVerdict(gate, epoch, v, e.req.UserID, now)
+	var queued record.Record
+	if roll != "" || due {
+		var err error
+		queued, err = e.s.prepareSweepTrigger(ctx, tx, e.loc, epoch, now)
+		if err != nil {
+			return err
+		}
+	}
 	if roll != "" {
 		// the occurrence moved or the provider room failed: the old epoch
 		// closes and, outside the extension, this entry opens the next epoch
 		// under a new room name
 		if gate.beginClose(roll, now) {
-			lazy = append(w.records(e.loc, now), sweepRecord(e.loc, epoch, now))
+			lazy = append(w.records(e.loc, now), queued)
 		}
 		if r == "" {
 			return e.createEpoch(ctx, tx, st, v, meetingRec, att, attRec, now, &rollover{room: room, closes: lazy})
@@ -578,7 +590,7 @@ func (e *entry) joinEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st *
 	}
 	if due {
 		gate.beginClose(CloseEnded, now)
-		lazy = append(w.records(e.loc, now), sweepRecord(e.loc, epoch, now))
+		lazy = append(w.records(e.loc, now), queued)
 	}
 	switch {
 	case r != "":

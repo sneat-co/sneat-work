@@ -110,10 +110,13 @@ func (e *RateLimitedError) Is(target error) bool { return target == ErrRateLimit
 // ProductBinding binds one product's ports. Meetings is the product's
 // canonical meeting record factory; its ExtensionID must equal Product.
 type ProductBinding struct {
-	Product   coretypes.ExtID
-	Authority c.EntryAuthority
-	Schedule  c.ScheduleSource
-	Meetings  facade4meetingus.RecordFactory
+	// TurnExpiry opts this product into atomic turn-deadline scheduling and
+	// product-owned cleanup. Nil preserves the existing lifecycle behavior.
+	TurnExpiry c.TurnExpiryPreparer
+	Product    coretypes.ExtID
+	Authority  c.EntryAuthority
+	Schedule   c.ScheduleSource
+	Meetings   facade4meetingus.RecordFactory
 	// Agenda is the product's agenda plan (F16b). Optional: without it the
 	// room serves no agenda for the product (roomagenda4meetingus).
 	Agenda c.AgendaPlanSource

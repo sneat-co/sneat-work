@@ -151,6 +151,10 @@ func (w AttendeeWrite) Apply(ctx context.Context, tx dal.ReadwriteTransaction) e
 //     queues the room's sweep exactly as RoomLifecycle.RevokeInTx does, so a
 //     removal needs no separate RevokeInTx (whose read could not follow the
 //     stage write).
+//
+// When an opted-in turn-expiry stage change also owns a queue trigger, use
+// RoomStageAttendeePreparer instead: independent whole-queue writers for the
+// same epoch cannot be applied in one transaction.
 type RoomAttendees interface {
 	// PrepareAttendeeChangesInTx prepares one attendee write from one snapshot.
 	// Use this for consent and removal of the same person in one transaction.

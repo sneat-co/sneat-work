@@ -98,6 +98,10 @@ func (s *Service) SetStageInTx(ctx context.Context, tx dal.ReadwriteTransaction,
 // PrepareStageInTx reads and validates a whole-room stage change, then returns
 // a write-only plan bound to tx. It does not notify observers before commit.
 func (s *Service) PrepareStageInTx(ctx context.Context, tx dal.ReadwriteTransaction, ch c.StageChange) (c.StageWrite, error) {
+	return s.prepareStageInTx(ctx, tx, ch, true)
+}
+
+func (s *Service) prepareStageInTx(ctx context.Context, tx dal.ReadwriteTransaction, ch c.StageChange, queue bool) (c.StageWrite, error) {
 	loc := subjectLocation(ch.Subject)
 	if err := s.bound(loc); err != nil {
 		return c.StageWrite{}, err
@@ -153,7 +157,20 @@ func (s *Service) PrepareStageInTx(ctx context.Context, tx dal.ReadwriteTransact
 		tu := *st.Turn
 		result.Turn = &tu
 	}
-	return c.NewStageWrite(result, func(ctx context.Context) error { return tx.Set(ctx, rec) }), nil
+	var queued record.Record
+	if queue {
+		var err error
+		queued, err = s.prepareTurnQueue(ctx, tx, loc, room)
+		if err != nil {
+			return c.StageWrite{}, err
+		}
+	}
+	return c.NewStageWrite(result, func(ctx context.Context) error {
+		if queued == nil {
+			return tx.Set(ctx, rec)
+		}
+		return tx.SetMulti(ctx, []record.Record{rec, queued})
+	}), nil
 }
 
 // SetStage implements c.RoomStage.

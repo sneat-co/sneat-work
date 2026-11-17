@@ -11,7 +11,9 @@ import (
 // detached result snapshot; changing it does not change the pending write.
 // A plan must be applied only within the transaction attempt that prepared it.
 // Prepare at most one whole-room writer per attempt: independently prepared
-// room writes must not overwrite each other's snapshots.
+// room writes must not overwrite each other's snapshots. For stage plus
+// attendee changes with a shared sweep trigger use RoomStageAttendeePreparer;
+// independently prepared queue-owning plans cannot be composed for one epoch.
 type StageWrite struct {
 	Stage Stage
 	apply func(context.Context) error
@@ -51,3 +53,8 @@ func (w StageWrite) Apply(ctx context.Context) error {
 type RoomStagePreparer interface {
 	PrepareStageInTx(context.Context, dal.ReadwriteTransaction, StageChange) (StageWrite, error)
 }
+
+// HasApply reports whether a plan has a captured callback. This does not prove
+// that an arbitrary callback writes; the implementation remains trusted. It lets
+// consumers reject a zero/no-callback plan without changing zero-plan Apply.
+func (w StageWrite) HasApply() bool { return w.apply != nil }
