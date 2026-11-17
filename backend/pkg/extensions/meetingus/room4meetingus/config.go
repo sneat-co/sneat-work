@@ -169,7 +169,10 @@ type IntentFailure struct {
 // storage failure: client cancellation cannot fail it, the write runs
 // detached). The binding enqueues a delayed host task (the IntentFailure is
 // its whole payload) that, once storage recovers, calls
-// Service.SettleIntentFailure until it returns nil or ErrInvalidRequest.
+// Service.SettleIntentFailureOutcome until it returns a nil error. Its explicit
+// InvalidRequest outcome is terminal; every nonnil error retries, including
+// infrastructure errors wrapping ErrInvalidRequest. The legacy sentinel alone
+// is not terminal evidence.
 // That operation asks the product authority and records the outcome; the
 // binding itself never records anything and never treats the requester as
 // verified (plan R4.1 ruling 2: an unverified requester never forces review).
