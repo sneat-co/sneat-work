@@ -35,60 +35,17 @@ func (a attendeeRead) stored() *c.Attendee {
 
 // write stores after: the whole record when there was none (it is created
 // only now that there is something to record), else only the given fields.
+// Insert requires absence, so stale independent creations cannot overwrite it.
 func (a attendeeRead) write(ctx context.Context, tx dal.ReadwriteTransaction, after c.Attendee, fields []update.Update) error {
 	if !a.rec.Exists() {
-		return tx.Set(ctx, record.NewRecordWithData(a.rec.Key(), &after))
+		return tx.Insert(ctx, record.NewRecordWithData(a.rec.Key(), &after))
 	}
 	return tx.Update(ctx, a.rec.Key(), fields)
 }
 
 // PrepareRemovalInTx implements c.RoomAttendees.
 func (s *Service) PrepareRemovalInTx(ctx context.Context, tx dal.ReadwriteTransaction, r c.Removal) (c.AttendeeWrite, error) {
-	loc := subjectLocation(r.Subject)
-	if err := s.bound(loc); err != nil {
-		return c.AttendeeWrite{}, err
-	}
-	reason, ok := c.RevocationReason(r.Reason)
-	if !ok || !validIDs(r.UserID, r.By) {
-		return c.AttendeeWrite{}, ErrInvalidRequest
-	}
-	room, rev := &RoomRecord{}, &RevocationRecord{}
-	roomRec, revRec := record.NewRecordWithData(RoomKey(loc), room), record.NewRecordWithData(RevocationKey(loc, r.UserID), rev)
-	at := newAttendeeRead(loc, r.UserID)
-	if err := tx.GetMulti(ctx, []record.Record{roomRec, revRec, at.rec}); err != nil {
-		return c.AttendeeWrite{}, err
-	}
-	stored := at.stored()
-	if stored != nil && stored.Removed != nil && revRec.Exists() {
-		return c.NewAttendeeWrite(stored, stored, nil), nil // the first removal is kept
-	}
-	var writes []record.Record
-	if !revRec.Exists() { // exactly RevokeInTx's writes
-		*rev = RevocationRecord{UserID: r.UserID, Reason: reason, RevokedAt: s.now()}
-		writes = append(writes, revRec)
-		if roomRec.Exists() && room.CurrentEpoch >= 1 {
-			writes = append(writes, sweepRecord(loc, room.CurrentEpoch, rev.RevokedAt))
-		}
-	}
-	after := c.Attendee{}
-	if stored != nil {
-		after = *stored
-	}
-	writeAttendee := after.Removed == nil
-	if writeAttendee {
-		after.Removed = &c.AttendeeRemoval{At: rev.RevokedAt, By: r.By, Reason: revokedReason(rev.Reason)}
-	}
-	return c.NewAttendeeWrite(stored, &after, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		if len(writes) > 0 {
-			if err := tx.SetMulti(ctx, writes); err != nil {
-				return err
-			}
-		}
-		if !writeAttendee {
-			return nil
-		}
-		return at.write(ctx, tx, after, []update.Update{update.ByFieldName("removed", after.Removed)})
-	}), nil
+	return s.PrepareAttendeeChangesInTx(ctx, tx, c.AttendeeChanges{Removal: &r})
 }
 
 // Remove implements c.RoomAttendees.
@@ -110,47 +67,106 @@ func (s *Service) Remove(ctx context.Context, r c.Removal) (c.Attendee, error) {
 
 // PrepareConsentInTx implements c.RoomAttendees.
 func (s *Service) PrepareConsentInTx(ctx context.Context, tx dal.ReadwriteTransaction, ch c.ConsentChange) (c.AttendeeWrite, error) {
-	loc := subjectLocation(ch.Subject)
+	return s.PrepareAttendeeChangesInTx(ctx, tx, c.AttendeeChanges{Consent: &ch})
+}
+
+// PrepareAttendeeChangesInTx reads once and plans one attendee write. Even
+// when the record is initially absent, consent and removal cannot overwrite
+// each other. All validation and reads precede every write.
+func (s *Service) PrepareAttendeeChangesInTx(ctx context.Context, tx dal.ReadwriteTransaction, changes c.AttendeeChanges) (c.AttendeeWrite, error) {
+	ch, r := changes.Consent, changes.Removal
+	if ch == nil && r == nil {
+		return c.AttendeeWrite{}, ErrInvalidRequest
+	}
+	var sub c.Subject
+	var userID string
+	if ch != nil {
+		sub, userID = ch.Subject, ch.UserID
+		switch ch.Answer {
+		case c.ConsentYes, c.ConsentWithdrawn, c.ConsentDeclined:
+		default:
+			return c.AttendeeWrite{}, ErrInvalidRequest
+		}
+		if !validIDs(ch.UserID, ch.Wording) {
+			return c.AttendeeWrite{}, ErrInvalidRequest
+		}
+	}
+	var reason c.Reason
+	if r != nil {
+		if ch != nil && (ch.Subject != r.Subject || ch.UserID != r.UserID) {
+			return c.AttendeeWrite{}, ErrInvalidRequest
+		}
+		sub, userID = r.Subject, r.UserID
+		var ok bool
+		if reason, ok = c.RevocationReason(r.Reason); !ok || !validIDs(r.UserID, r.By) {
+			return c.AttendeeWrite{}, ErrInvalidRequest
+		}
+	}
+	loc := subjectLocation(sub)
 	if err := s.bound(loc); err != nil {
 		return c.AttendeeWrite{}, err
 	}
-	switch ch.Answer {
-	case c.ConsentYes, c.ConsentWithdrawn, c.ConsentDeclined:
-	default:
-		return c.AttendeeWrite{}, ErrInvalidRequest
+	at := newAttendeeRead(loc, userID)
+	room, rev := &RoomRecord{}, &RevocationRecord{}
+	roomRec, revRec := record.NewRecordWithData(RoomKey(loc), room), record.NewRecordWithData(RevocationKey(loc, userID), rev)
+	reads := []record.Record{at.rec}
+	if r != nil {
+		reads = append(reads, roomRec, revRec)
 	}
-	if !validIDs(ch.UserID, ch.Wording) {
-		return c.AttendeeWrite{}, ErrInvalidRequest
-	}
-	at := newAttendeeRead(loc, ch.UserID)
-	if err := tx.GetMulti(ctx, []record.Record{at.rec}); err != nil {
+	if err := tx.GetMulti(ctx, reads); err != nil {
 		return c.AttendeeWrite{}, err
 	}
 	stored := at.stored()
-	var cur *c.Consent
-	if stored != nil && stored.Consents != nil {
-		cur = stored.Consents.Broadcast
-	}
-	switch {
-	case ch.Answer == c.ConsentDeclined, // never stored (sheet C)
-		ch.Answer == c.ConsentWithdrawn && cur == nil,                      // nothing given, nothing to withdraw
-		cur != nil && cur.Answer == ch.Answer && cur.Wording == ch.Wording: // the stored answer again
-		return c.NewAttendeeWrite(stored, stored, nil), nil
-	}
-	now := s.now()
 	after := c.Attendee{}
 	if stored != nil {
 		after = *stored
 	}
-	consent := &c.Consent{Answer: ch.Answer, At: now, Wording: ch.Wording}
-	after.Consents = &c.AttendeeConsents{Broadcast: consent}
-	after.ConsentLog = appendConsentLog(after.ConsentLog,
-		c.ConsentLogEntry{Purpose: c.ConsentPurposeBroadcast, Answer: ch.Answer, At: now, Wording: ch.Wording})
+	var writes []record.Record
+	var fields []update.Update
+	if r != nil {
+		if !revRec.Exists() {
+			*rev = RevocationRecord{UserID: userID, Reason: reason, RevokedAt: s.now()}
+			writes = append(writes, revRec)
+			if roomRec.Exists() && room.CurrentEpoch >= 1 {
+				writes = append(writes, sweepRecord(loc, room.CurrentEpoch, rev.RevokedAt))
+			}
+		}
+		if after.Removed == nil {
+			after.Removed = &c.AttendeeRemoval{At: rev.RevokedAt, By: r.By, Reason: revokedReason(rev.Reason)}
+			fields = append(fields, update.ByFieldName("removed", after.Removed))
+		}
+	}
+	if ch != nil {
+		var cur *c.Consent
+		if after.Consents != nil {
+			cur = after.Consents.Broadcast
+		}
+		change := ch.Answer != c.ConsentDeclined &&
+			!(ch.Answer == c.ConsentWithdrawn && cur == nil) &&
+			!(cur != nil && cur.Answer == ch.Answer && cur.Wording == ch.Wording)
+		if change {
+			now := s.now()
+			consent := &c.Consent{Answer: ch.Answer, At: now, Wording: ch.Wording}
+			after.Consents = &c.AttendeeConsents{Broadcast: consent}
+			after.ConsentLog = appendConsentLog(after.ConsentLog,
+				c.ConsentLogEntry{Purpose: c.ConsentPurposeBroadcast, Answer: ch.Answer, At: now, Wording: ch.Wording})
+			fields = append(fields, update.ByFieldPath(update.FieldPath{"consents", "broadcast"}, consent),
+				update.ByFieldName("consentLog", after.ConsentLog))
+		}
+	}
+	if len(writes) == 0 && len(fields) == 0 {
+		return c.NewAttendeeWrite(stored, stored, nil), nil
+	}
 	return c.NewAttendeeWrite(stored, &after, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		return at.write(ctx, tx, after, []update.Update{
-			update.ByFieldPath(update.FieldPath{"consents", "broadcast"}, consent),
-			update.ByFieldName("consentLog", after.ConsentLog),
-		})
+		if len(writes) > 0 {
+			if err := tx.SetMulti(ctx, writes); err != nil {
+				return err
+			}
+		}
+		if len(fields) == 0 {
+			return nil
+		}
+		return at.write(ctx, tx, after, fields)
 	}), nil
 }
 

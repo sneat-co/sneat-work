@@ -60,6 +60,12 @@ the whole stage over. Shape and these transitions are checked here; who may
 change the stage is AskStage's (C3). To compose a stage change with attendee
 consent or removal atomically, call `PrepareConsentInTx` and/or
 `PrepareRemovalInTx` before `SetStageInTx`, then apply the prepared writes.
+For consent and removal of the **same attendee**, use
+`PrepareAttendeeChangesInTx` with both changes: it validates their room and
+user match, reads one snapshot and prepares one attendee write. Initial
+creation uses `Insert`, so separate stale preparations for an absent attendee
+fail closed instead of replacing each other. Existing attendee fields are
+updated individually; decline still stores no consent.
 All reads precede writes; a failed apply rolls back the stage, attendee,
 revocation and queued sweep together. Direct `RevokeInTx` still cannot follow
 a stage write because it needs reads.

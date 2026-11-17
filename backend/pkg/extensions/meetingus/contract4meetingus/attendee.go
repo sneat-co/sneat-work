@@ -102,6 +102,14 @@ type ConsentChange struct {
 	Wording string
 }
 
+// AttendeeChanges combines changes for one person in one room. At least one
+// change is required; when both are present their Subject and UserID must match.
+// It changes no stored shape and does not grant caller authority.
+type AttendeeChanges struct {
+	Consent *ConsentChange
+	Removal *Removal
+}
+
 // AttendeeWrite is a prepared attendee change: the record as read, the record
 // after the change, and the writes that store it.
 type AttendeeWrite struct {
@@ -135,7 +143,8 @@ func (w AttendeeWrite) Apply(ctx context.Context, tx dal.ReadwriteTransaction) e
 // methods only READ through tx; the product applies the returned
 // AttendeeWrite after all its other reads, so the change commits with the
 // rest of its step:
-//   - T9 accept: PrepareConsentInTx, then the room stage change
+//   - Offer to call in: PrepareConsentInTx, then any accompanying writes;
+//   - A combined attendee/stage change: prepare, then the room stage change
 //     (RoomStage.SetStageInTx reads and writes the room), then Apply;
 //   - T11 remove: PrepareRemovalInTx, then the stage change taking the person
 //     off air, then Apply. Apply also writes the revocation document and
@@ -143,6 +152,10 @@ func (w AttendeeWrite) Apply(ctx context.Context, tx dal.ReadwriteTransaction) e
 //     removal needs no separate RevokeInTx (whose read could not follow the
 //     stage write).
 type RoomAttendees interface {
+	// PrepareAttendeeChangesInTx prepares one attendee write from one snapshot.
+	// Use this for consent and removal of the same person in one transaction.
+	// Separate preparations for an absent attendee fail closed on duplicate creation.
+	PrepareAttendeeChangesInTx(ctx context.Context, tx dal.ReadwriteTransaction, changes AttendeeChanges) (AttendeeWrite, error)
 	// PrepareRemovalInTx reads the room, the person's revocation and their
 	// attendee record through tx, and writes nothing. Apply then writes, for
 	// whichever is missing: the revocation (as RevokeInTx: a first

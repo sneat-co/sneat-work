@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"reflect"
 	"strings"
@@ -541,5 +542,158 @@ func TestRemovalRestoresAMissingRevocation(t *testing.T) {
 	}
 	if res := e.enter("u1", 1); res.Reason != c.ReasonRevokedMisconduct {
 		t.Fatalf("%+v", res)
+	}
+}
+
+// Separate preparations must not silently overwrite the same new attendee.
+func TestSeparateAbsentAttendeeWritesDoNotLoseFields(t *testing.T) {
+	for _, removalFirst := range []bool{false, true} {
+		t.Run(fmt.Sprint("removalFirst=", removalFirst), func(t *testing.T) {
+			e := newEnv(t)
+			e.clk.Set(tStart)
+			e.mustAdmit("u2", 1)
+			beforeSweep, hadSweep := e.sweepQueued(1)
+			// Use the underlying DAL here: the strict transaction harness rejects
+			// duplicate full writes before the storage adapter can demonstrate them.
+			err := e.db.DB.RunReadwriteTransaction(e.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+				cw, err := e.svc.PrepareConsentInTx(ctx, tx, consentOf("u1", c.ConsentYes, "broadcast-v1"))
+				if err != nil {
+					return err
+				}
+				rw, err := e.svc.PrepareRemovalInTx(ctx, tx, removalOf("u1", "host01", c.ReasonRevokedMisconduct))
+				if err != nil {
+					return err
+				}
+				writes := []c.AttendeeWrite{cw, rw}
+				if removalFirst {
+					writes[0], writes[1] = writes[1], writes[0]
+				}
+				for _, w := range writes {
+					if err := w.Apply(ctx, tx); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			if err == nil {
+				t.Fatal("duplicate attendee creation should fail closed")
+			}
+			afterSweep, hasSweep := e.sweepQueued(1)
+			if e.attendee("u1") != nil || e.has(RevocationKey(loc, "u1")) || hasSweep != hadSweep || !reflect.DeepEqual(afterSweep, beforeSweep) {
+				t.Fatal("failed duplicate creation committed partial changes")
+			}
+		})
+	}
+}
+
+func TestCombinedAttendeeChangesWithStage(t *testing.T) {
+	for _, answer := range []c.ConsentAnswer{c.ConsentYes, c.ConsentDeclined, c.ConsentWithdrawn} {
+		t.Run(string(answer), func(t *testing.T) {
+			e := newEnv(t)
+			e.clk.Set(tStart)
+			e.mustAdmit("u2", 1)
+			if answer == c.ConsentWithdrawn {
+				e.consent("u1", c.ConsentYes, "broadcast-v1")
+			}
+			ch := consentOf("u1", answer, "broadcast-v1")
+			r := removalOf("u1", "host01", c.ReasonRevokedMisconduct)
+			err := e.db.RunReadwriteTransaction(e.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+				w, err := e.svc.PrepareAttendeeChangesInTx(ctx, tx, c.AttendeeChanges{Consent: &ch, Removal: &r})
+				if err != nil {
+					return err
+				}
+				if _, err := e.svc.SetStageInTx(ctx, tx, stageChange(0, "u_host01")); err != nil {
+					return err
+				}
+				return w.Apply(ctx, tx)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := e.attendee("u1")
+			if at == nil || at.Removed == nil || at.Removed.Reason != c.ReasonRevokedMisconduct || !e.has(RevocationKey(loc, "u1")) || !e.has(SweepKey(loc, 1)) {
+				t.Fatalf("removal missing: %+v", at)
+			}
+			if answer == c.ConsentDeclined {
+				if at.Consents != nil || len(at.ConsentLog) != 0 {
+					t.Fatal("decline stored consent")
+				}
+			} else {
+				wantLog := 1
+				if answer == c.ConsentWithdrawn {
+					wantLog = 2
+				}
+				if at.Consents == nil || at.Consents.Broadcast.Answer != answer || len(at.ConsentLog) != wantLog {
+					t.Fatalf("consent missing: %+v", at)
+				}
+			}
+			st, err := e.svc.Stage(e.ctx, stageSubject)
+			if err != nil || st == nil || st.Rev != 1 {
+				t.Fatalf("stage missing: %+v %v", st, err)
+			}
+		})
+	}
+}
+
+func TestCombinedAttendeeChangesRejectConflictsBeforeReads(t *testing.T) {
+	ch := consentOf("u1", c.ConsentYes, "broadcast-v1")
+	wrongUser := removalOf("u3", "host01", c.ReasonRevokedMisconduct)
+	wrongRoom := removalOf("u1", "host01", c.ReasonRevokedMisconduct)
+	wrongRoom.MeetingID = "other"
+	for _, changes := range []c.AttendeeChanges{{}, {Consent: &ch, Removal: &wrongUser}, {Consent: &ch, Removal: &wrongRoom}} {
+		e := newEnv(t)
+		err := e.db.RunReadwriteTransaction(e.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			_, err := e.svc.PrepareAttendeeChangesInTx(ctx, tx, changes)
+			return err
+		})
+		if !errors.Is(err, ErrInvalidRequest) || len(e.db.reads) != 0 || e.db.writtenJSON() != "" {
+			t.Fatalf("invalid combined request accessed storage: %v", err)
+		}
+	}
+}
+
+func TestCombinedAttendeeChangesRollBackWithStage(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		t.Run(fmt.Sprint("existing=", existing), func(t *testing.T) {
+			e := newEnv(t)
+			e.clk.Set(tStart)
+			e.mustAdmit("u2", 1)
+			beforeSweep, hadSweep := e.sweepQueued(1)
+			answer := c.ConsentYes
+			if existing {
+				e.consent("u1", c.ConsentYes, "broadcast-v1")
+				answer = c.ConsentWithdrawn
+			}
+			before := e.attendee("u1")
+			beforeStage := e.setStage(stageChange(0, "u_host01", "u1"))
+			ch := consentOf("u1", answer, "broadcast-v1")
+			r := removalOf("u1", "host01", c.ReasonRevokedMisconduct)
+			injected := errors.New("synthetic combined write failure")
+			e.db.fault = func(op, key string) error {
+				if op == "write" && strings.HasSuffix(key, "/attendees/u1") {
+					return injected
+				}
+				return nil
+			}
+			err := e.db.RunReadwriteTransaction(e.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+				w, err := e.svc.PrepareAttendeeChangesInTx(ctx, tx, c.AttendeeChanges{Consent: &ch, Removal: &r})
+				if err != nil {
+					return err
+				}
+				if _, err := e.svc.SetStageInTx(ctx, tx, stageChange(beforeStage.Rev, "u_host01")); err != nil {
+					return err
+				}
+				return w.Apply(ctx, tx)
+			})
+			e.db.fault = nil
+			if !errors.Is(err, injected) {
+				t.Fatalf("expected final combined-write failure, got %v", err)
+			}
+			st, err := e.svc.Stage(e.ctx, stageSubject)
+			afterSweep, hasSweep := e.sweepQueued(1)
+			if err != nil || !reflect.DeepEqual(st, &beforeStage) || !reflect.DeepEqual(e.attendee("u1"), before) || e.has(RevocationKey(loc, "u1")) || hasSweep != hadSweep || !reflect.DeepEqual(afterSweep, beforeSweep) {
+				t.Fatalf("partial combined transaction committed: %+v %v", st, err)
+			}
+		})
 	}
 }
