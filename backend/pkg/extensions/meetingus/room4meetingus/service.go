@@ -165,6 +165,9 @@ type verdict struct {
 	// extension: now is in the informal extension of the schedule (from
 	// EndsAt, before EndsAt + extension): only a reconnect may enter.
 	extension bool
+	// turnEndsAt is the verified speaker-only edge; it is never persisted
+	// as new state. The capped decision uses the existing admission field.
+	turnEndsAt time.Time
 }
 
 // authorize runs the product authority and then the schedule through the
@@ -217,13 +220,16 @@ func (s *Service) authorize(ctx context.Context, tx dal.ReadTransaction, b Produ
 		// the informal extension: reconnects only (joinEpoch, F11)
 		v.extension = true
 	}
-	if v.reason == "" {
-		v.reason = shortHorizon(dec, sched, now, horizon, v.extension)
-	}
 	if v.reason == "" && dec.Kind == c.KindSpeaker {
-		if v.reason, err = speakerGate(ctx, tx, loc, userID, now); err != nil {
+		if v.turnEndsAt, v.reason, err = speakerGate(ctx, tx, loc, userID, now); err != nil {
 			return verdict{}, err
 		}
+		if v.reason == "" {
+			v.dec.ValidUntil = earlier(v.dec.ValidUntil, v.turnEndsAt)
+		}
+	}
+	if v.reason == "" {
+		v.reason = shortHorizon(v.dec, v.effectiveEdge(edgeOf(sched, v.extension)), now, horizon)
 	}
 	return v, nil
 }
@@ -234,11 +240,21 @@ func (s *Service) authorize(ctx context.Context, tx dal.ReadTransaction, b Produ
 // edge is the scheduled end (new entries stop there), during the informal
 // extension the close. A product may therefore bound the original roster's
 // permission at the scheduled end and still admit it in the final minute.
-func shortHorizon(d c.EntryDecision, sched c.Schedule, now time.Time, horizon time.Duration, extension bool) c.Reason {
-	if d.ValidUntil.Sub(now) < min(horizon, edgeOf(sched, extension).Sub(now)) {
+func shortHorizon(d c.EntryDecision, edge, now time.Time, horizon time.Duration) c.Reason {
+	if d.ValidUntil.Sub(now) < min(horizon, edge.Sub(now)) {
 		return c.ReasonAuthorityUnavailable // shorter than the horizon and ends before the edge: malformed
 	}
 	return ""
+}
+
+// effectiveEdge preserves the ordinary schedule edge for all other kinds.
+// A speaker's verified turn may only shorten it, never relax the authority's
+// minimum validity requirement before that edge.
+func (v verdict) effectiveEdge(edge time.Time) time.Time {
+	if !v.turnEndsAt.IsZero() {
+		return earlier(edge, v.turnEndsAt)
+	}
+	return edge
 }
 
 // edgeOf is where new entries stop: the scheduled end, during the informal
@@ -257,7 +273,7 @@ func edgeOf(sched c.Schedule, extension bool) time.Time {
 // failure, and nothing is allocated. State does not apply it: as before, it
 // keeps showing the room open to the people in it.
 func tooLate(v verdict, now time.Time) c.Reason {
-	if !v.dec.ValidUntil.Before(edgeOf(v.sched, v.extension)) &&
+	if !v.dec.ValidUntil.Before(v.effectiveEdge(edgeOf(v.sched, v.extension))) &&
 		wholeSecond(earlier(v.dec.ValidUntil, closesAt(v.sched))).Sub(now) < MinTokenRemaining {
 		return c.ReasonEnded
 	}

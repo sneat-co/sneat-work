@@ -712,7 +712,9 @@ func recheck(v verdict, adm *AdmissionRecord, gate *GateRecord, now time.Time, r
 }
 
 // tokenCap is the latest instant a token may expire at: the earliest decision
-// validity and the room's close. The reason names what binds: ended when the
+// validity (already capped at a verified speaker turn) and the room's close.
+// The original admission ceiling never grows for a replacement turn.
+// The reason names what binds: ended when the
 // cap reaches the edge (the scheduled end, during the extension the close;
 // see shortHorizon), else decision_expired.
 func tokenCap(adm *AdmissionRecord, v verdict, gate *GateRecord, now time.Time) (time.Time, c.Reason) {
@@ -721,6 +723,7 @@ func tokenCap(adm *AdmissionRecord, v verdict, gate *GateRecord, now time.Time) 
 	if !now.Before(edge) {
 		edge = gate.ClosesAt
 	}
+	edge = v.effectiveEdge(edge)
 	if !at.Before(edge) {
 		return at, c.ReasonEnded
 	}
