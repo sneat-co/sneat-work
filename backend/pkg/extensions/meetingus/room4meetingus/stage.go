@@ -117,8 +117,10 @@ func (s *Service) SetStageInTx(ctx context.Context, tx dal.ReadwriteTransaction,
 	if ch.Prompt != nil {
 		pr := *ch.Prompt
 		pr.ExpiresAt = now.Add(c.PromptTTL)
+		pr.ExtendedAt = nil // clients cannot fabricate an extension on a new prompt
 		if prev.Prompt != nil && prev.Prompt.PromptID == pr.PromptID {
 			pr.ExpiresAt = prev.Prompt.ExpiresAt // the same prompt keeps its deadline
+			pr.ExtendedAt = clonePromptTime(prev.Prompt.ExtendedAt)
 		}
 		st.Prompt = &pr
 	}

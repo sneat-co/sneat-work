@@ -53,6 +53,8 @@ type StagePrompt struct {
 	UserID     string    `json:"userID" firestore:"userID"`
 	QuestionID string    `json:"questionID" firestore:"questionID"`
 	ExpiresAt  time.Time `json:"expiresAt" firestore:"expiresAt"`
+	// ExtendedAt is the server time of the one approved 30-second extension.
+	ExtendedAt *time.Time `json:"extendedAt,omitempty" firestore:"extendedAt,omitempty"`
 }
 
 // StageTurn is the caller's turn on air, ending at EndsAt.
