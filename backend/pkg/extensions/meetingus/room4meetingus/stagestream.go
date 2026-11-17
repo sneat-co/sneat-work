@@ -56,7 +56,7 @@ type OnAir struct {
 	Room    string         // the provider room name
 	Layout  p.StreamLayout // the on-air provider sessions, in stage order, and the overlay
 	Missing []string       // on-air user ids with no connection the provider lists
-	Removed []string       // on-air user ids left out: revoked or ejected
+	Removed []string       // on-air user ids left out: revoked, ejected or ineligible current caller
 	Rev     int            // the stage revision it was built from
 }
 
@@ -96,7 +96,8 @@ func onAirSessions(onAir []string, gate *GateRecord, present []p.PresentParticip
 
 // OnAirLayout builds the stream picture of the room's stored stage. In one
 // read transaction it reads the room record, its current epoch's gate and
-// the revocation of every on-air person; then the provider's presence. It
+// the revocation of every on-air person and the current turn caller's attendee
+// record; then the provider's presence. It
 // refuses (and so StageStream stops the stream):
 //   - a room without a record or gate: c.ErrNoRoom;
 //   - a gate made under another provider account or mode: errProvider, with
@@ -111,7 +112,11 @@ func onAirSessions(onAir []string, gate *GateRecord, present []p.PresentParticip
 //
 // A revoked or ejected person is left out (Removed) even when the stage
 // still lists them and presence still shows them. The overlay is checked by
-// StreamLayout.Validate.
+// StreamLayout.Validate. The current turn identifies the caller: their turn
+// must still be unexpired and their attendee record must hold broadcast yes
+// with no removal. Other on-air entries retain their existing host/guest
+// behavior; absence of a caller turn does not invent a new role. This snapshot
+// guard does not schedule Sync at expiry or eject an existing connection.
 //
 // The answer names provider session ids and user ids: like SetStage and
 // Stage, this does no caller check of its own (only the product binding), so
@@ -126,8 +131,10 @@ func (s *Service) OnAirLayout(ctx context.Context, sub c.Subject, overlay string
 	}
 	room, gate := &RoomRecord{}, &GateRecord{}
 	revoked := map[string]bool{}
+	var caller *c.Attendee
 	if err := s.ro(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
 		clear(revoked)
+		caller = nil
 		rec := record.NewRecordWithData(RoomKey(loc), room)
 		if err := tx.GetMulti(ctx, []record.Record{rec}); err != nil {
 			return err
@@ -152,6 +159,13 @@ func (s *Service) OnAirLayout(ctx context.Context, sub c.Subject, overlay string
 				revoked[room.Stage.OnAir[i]] = true
 			}
 		}
+		if room.Stage != nil && room.Stage.Turn != nil {
+			at := newAttendeeRead(loc, room.Stage.Turn.UserID)
+			if err := tx.GetMulti(ctx, []record.Record{at.rec}); err != nil {
+				return err
+			}
+			caller = at.stored()
+		}
 		return nil
 	}); err != nil {
 		return OnAir{}, err
@@ -173,7 +187,12 @@ func (s *Service) OnAirLayout(ctx context.Context, sub c.Subject, overlay string
 	}
 	var entitled []string
 	for _, uid := range room.Stage.OnAir {
-		if revoked[uid] || gate.ejectionOf(uid) >= 0 {
+		turn := room.Stage.Turn
+		ineligibleCaller := turn != nil && turn.UserID == uid &&
+			(!s.now().Before(turn.EndsAt) || caller == nil || caller.Removed != nil ||
+				caller.Consents == nil || caller.Consents.Broadcast == nil ||
+				caller.Consents.Broadcast.Answer != c.ConsentYes)
+		if revoked[uid] || gate.ejectionOf(uid) >= 0 || ineligibleCaller {
 			out.Removed = append(out.Removed, uid)
 			continue
 		}
