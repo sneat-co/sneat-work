@@ -23,7 +23,9 @@ type fakeStreamer struct {
 	updates  []p.StreamUpdate
 	stops    []string
 	stopCtx  []error // ctx.Err() seen by each StopStream
-	err      error   // UpdateStream's answer
+	commands []string
+	active   map[string]bool // accepted starts survive replacing the controller
+	err      error           // UpdateStream's answer
 	startErr error
 	stopErr  map[string]error // per room
 	inside   int              // concurrent Start/UpdateStream calls right now
@@ -57,6 +59,13 @@ func (f *fakeStreamer) StartStream(_ context.Context, s p.StreamStart) error {
 	defer f.mu.Unlock()
 	f.inside--
 	f.starts = append(f.starts, s)
+	f.commands = append(f.commands, "start")
+	if f.startErr == nil {
+		if f.active == nil {
+			f.active = make(map[string]bool)
+		}
+		f.active[s.Room] = true
+	}
 	return f.startErr
 }
 
@@ -69,6 +78,7 @@ func (f *fakeStreamer) UpdateStream(_ context.Context, u p.StreamUpdate) error {
 	defer f.mu.Unlock()
 	f.inside--
 	f.updates = append(f.updates, u)
+	f.commands = append(f.commands, "update")
 	return f.err
 }
 
@@ -77,7 +87,12 @@ func (f *fakeStreamer) StopStream(ctx context.Context, room string) error {
 	defer f.mu.Unlock()
 	f.stops = append(f.stops, room)
 	f.stopCtx = append(f.stopCtx, ctx.Err())
-	return f.stopErr[room]
+	f.commands = append(f.commands, "stop")
+	err := f.stopErr[room]
+	if err == nil {
+		delete(f.active, room)
+	}
+	return err
 }
 
 func (f *fakeStreamer) sent() []p.StreamUpdate {
@@ -439,6 +454,85 @@ func TestStartRacingSyncStops(t *testing.T) {
 	wg.Wait()
 	if startErr != nil || !stoppedClosed(syncErr, ErrNothingOnAir) || !slices.Equal(f.stopped(), []string{room}) {
 		t.Fatal(startErr, syncErr, f.stopped())
+	}
+}
+
+func TestQueuedSyncStopsAfterLastPersonLeaves(t *testing.T) {
+	e, sessions, _ := twoConnected(t)
+	x, f, room := started(t, e)
+	f.entered, f.hold = make(chan struct{}, 2), make(chan struct{})
+	release := sync.OnceFunc(func() { close(f.hold) })
+	defer release()
+
+	syncStage := func() (<-chan struct{}, <-chan error) {
+		submitted, done := make(chan struct{}), make(chan error, 1)
+		go func() {
+			close(submitted)
+			_, err := x.Sync(e.ctx, stageSubject, mark)
+			done <- err
+		}()
+		return submitted, done
+	}
+	_, inFlight := syncStage()
+	select {
+	case <-f.entered:
+	case err := <-inFlight:
+		t.Fatalf("first Sync returned before sending a layout: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("first Sync did not reach the provider barrier")
+	}
+	queued, afterRemoval := syncStage()
+	<-queued
+	e.setStage(stageChange(1))
+	release()
+
+	if err := <-inFlight; err != nil {
+		t.Fatalf("in-flight Sync: %v", err)
+	}
+	if err := <-afterRemoval; !stoppedClosed(err, ErrNothingOnAir) {
+		t.Fatalf("queued Sync: %v", err)
+	}
+	if got := f.sent(); len(got) != 1 || got[0].Room != room || !slices.Equal(got[0].Layout.OnAir, []string{sessions[0]}) {
+		t.Fatalf("updates = %+v, want only the in-flight layout", got)
+	}
+	if !slices.Equal(f.commands, []string{"start", "update", "stop"}) || !slices.Equal(f.stopped(), []string{room}) || len(x.live) != 0 || f.active[room] {
+		t.Fatalf("commands=%v stops=%v tracked=%v provider active=%v", f.commands, f.stopped(), x.live, f.active)
+	}
+}
+
+func TestReplacementStageStreamCannotRetryAnUntrackedStop(t *testing.T) {
+	e, _, _ := twoConnected(t)
+	original, f, room := started(t, e)
+	e.setStage(stageChange(1))
+	refused := p.NewError(p.KindUnavailable, "stop_stream", 0)
+	f.stopErr = map[string]error{room: refused}
+	if _, err := original.Sync(e.ctx, stageSubject, mark); !errors.Is(err, refused) || !errors.Is(err, ErrStreamNotCleared) {
+		t.Fatalf("original Sync: %v", err)
+	}
+	if !slices.Equal(original.live[loc], []string{room}) || !f.active[room] {
+		t.Fatalf("refusal: tracked=%v provider active=%v", original.live, f.active)
+	}
+
+	// Keep the persisted room/stage and fake provider while replacing the
+	// controller, which initializes its own empty process-local tracking.
+	replacement, err := NewStageStream(e.svc, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.stopErr = nil
+	if _, err := replacement.Sync(e.ctx, stageSubject, mark); !causeOnly(err, ErrNothingOnAir) {
+		t.Fatalf("replacement Sync: %v", err)
+	}
+	if !slices.Equal(f.commands, []string{"start", "stop"}) || len(replacement.live) != 0 || !f.active[room] {
+		t.Fatalf("replacement: commands=%v tracked=%v provider active=%v", f.commands, replacement.live, f.active)
+	}
+
+	// The original controller still has enough information to retry.
+	if _, err := original.Sync(e.ctx, stageSubject, mark); !stoppedClosed(err, ErrNothingOnAir) {
+		t.Fatalf("original retry: %v", err)
+	}
+	if !slices.Equal(f.commands, []string{"start", "stop", "stop"}) || !slices.Equal(f.stopped(), []string{room, room}) || len(original.live) != 0 || f.active[room] {
+		t.Fatalf("retry: commands=%v stops=%v tracked=%v provider active=%v", f.commands, f.stopped(), original.live, f.active)
 	}
 }
 
