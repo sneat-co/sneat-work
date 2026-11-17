@@ -110,6 +110,11 @@ func (e *RateLimitedError) Is(target error) bool { return target == ErrRateLimit
 // ProductBinding binds one product's ports. Meetings is the product's
 // canonical meeting record factory; its ExtensionID must equal Product.
 type ProductBinding struct {
+	// RequireBroadcastConsent excludes every on-air participant without valid
+	// affirmative broadcast consent. This trusted, nonstored product binding
+	// cannot be overridden by a request. False preserves absent-consent behavior
+	// for noncallers; present withdrawal/removal/malformed consent always excludes.
+	RequireBroadcastConsent bool
 	// TurnExpiry opts this product into atomic turn-deadline scheduling and
 	// product-owned cleanup. Nil preserves the existing lifecycle behavior.
 	TurnExpiry c.TurnExpiryPreparer

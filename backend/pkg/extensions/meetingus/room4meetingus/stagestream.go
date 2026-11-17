@@ -56,7 +56,7 @@ type OnAir struct {
 	Room    string         // the provider room name
 	Layout  p.StreamLayout // the on-air provider sessions, in stage order, and the overlay
 	Missing []string       // on-air user ids with no connection the provider lists
-	Removed []string       // on-air user ids left out: revoked, ejected or ineligible current caller
+	Removed []string       // on-air user ids left out: revoked, ejected or ineligible for broadcast
 	Rev     int            // the stage revision it was built from
 }
 
@@ -96,8 +96,7 @@ func onAirSessions(onAir []string, gate *GateRecord, present []p.PresentParticip
 
 // OnAirLayout builds the stream picture of the room's stored stage. In one
 // read transaction it reads the room record, its current epoch's gate and
-// the revocation of every on-air person and the current turn caller's attendee
-// record; then the provider's presence. It
+// the revocation and attendee record of every on-air person; then the provider's presence. It
 // refuses (and so StageStream stops the stream):
 //   - a room without a record or gate: c.ErrNoRoom;
 //   - a gate made under another provider account or mode: errProvider, with
@@ -114,8 +113,9 @@ func onAirSessions(onAir []string, gate *GateRecord, present []p.PresentParticip
 // still lists them and presence still shows them. The overlay is checked by
 // StreamLayout.Validate. The current turn identifies the caller: their turn
 // must still be unexpired and their attendee record must hold broadcast yes
-// with no removal. Other on-air entries retain their existing host/guest
-// behavior; absence of a caller turn does not invent a new role. This snapshot
+// with no removal. Present withdrawn or malformed broadcast consent and attendee
+// removal exclude any participant. RequireBroadcastConsent also excludes absent
+// consent; otherwise absence remains compatible for noncallers. This snapshot
 // guard does not schedule Sync at expiry or eject an existing connection.
 //
 // The answer names provider session ids and user ids: like SetStage and
@@ -131,10 +131,10 @@ func (s *Service) OnAirLayout(ctx context.Context, sub c.Subject, overlay string
 	}
 	room, gate := &RoomRecord{}, &GateRecord{}
 	revoked := map[string]bool{}
-	var caller *c.Attendee
+	attendees := map[string]*c.Attendee{}
 	if err := s.ro(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
 		clear(revoked)
-		caller = nil
+		clear(attendees)
 		rec := record.NewRecordWithData(RoomKey(loc), room)
 		if err := tx.GetMulti(ctx, []record.Record{rec}); err != nil {
 			return err
@@ -159,12 +159,22 @@ func (s *Service) OnAirLayout(ctx context.Context, sub c.Subject, overlay string
 				revoked[room.Stage.OnAir[i]] = true
 			}
 		}
-		if room.Stage != nil && room.Stage.Turn != nil {
-			at := newAttendeeRead(loc, room.Stage.Turn.UserID)
-			if err := tx.GetMulti(ctx, []record.Record{at.rec}); err != nil {
-				return err
+		if room.Stage != nil && len(room.Stage.OnAir) <= c.MaxOnAir {
+			reads := make([]record.Record, 0, len(room.Stage.OnAir))
+			ats := make([]attendeeRead, 0, len(room.Stage.OnAir))
+			for _, uid := range room.Stage.OnAir {
+				at := newAttendeeRead(loc, uid)
+				ats = append(ats, at)
+				reads = append(reads, at.rec)
 			}
-			caller = at.stored()
+			if len(reads) > 0 {
+				if err := tx.GetMulti(ctx, reads); err != nil {
+					return err
+				}
+			}
+			for i, at := range ats {
+				attendees[room.Stage.OnAir[i]] = at.stored()
+			}
 		}
 		return nil
 	}); err != nil {
@@ -188,11 +198,11 @@ func (s *Service) OnAirLayout(ctx context.Context, sub c.Subject, overlay string
 	var entitled []string
 	for _, uid := range room.Stage.OnAir {
 		turn := room.Stage.Turn
-		ineligibleCaller := turn != nil && turn.UserID == uid &&
-			(!s.now().Before(turn.EndsAt) || caller == nil || caller.Removed != nil ||
-				caller.Consents == nil || caller.Consents.Broadcast == nil ||
-				caller.Consents.Broadcast.Answer != c.ConsentYes)
-		if revoked[uid] || gate.ejectionOf(uid) >= 0 || ineligibleCaller {
+		isCaller := turn != nil && turn.UserID == uid
+		ineligibleCaller := isCaller && !s.now().Before(turn.EndsAt)
+		requireConsent := isCaller || s.cf.products[loc.Product].RequireBroadcastConsent
+		if revoked[uid] || gate.ejectionOf(uid) >= 0 || ineligibleCaller ||
+			!broadcastEligible(attendees[uid], requireConsent) {
 			out.Removed = append(out.Removed, uid)
 			continue
 		}
@@ -207,6 +217,23 @@ func (s *Service) OnAirLayout(ctx context.Context, sub c.Subject, overlay string
 		return out, ErrNothingOnAir
 	}
 	return out, out.Layout.Validate()
+}
+
+// broadcastEligible applies the stored producer's consent shape to every selected
+// participant. Legacy products may omit consent, but cannot override present
+// withdrawal, removal, or malformed evidence. No role is inferred from absence.
+func broadcastEligible(at *c.Attendee, required bool) bool {
+	if at == nil {
+		return !required
+	}
+	if at.Removed != nil {
+		return false
+	}
+	if at.Consents == nil || at.Consents.Broadcast == nil {
+		return !required
+	}
+	consent := at.Consents.Broadcast
+	return consent.Answer == c.ConsentYes && !consent.At.IsZero() && validIDs(consent.Wording)
 }
 
 // StageStream starts, updates and stops rooms' live streams from their
