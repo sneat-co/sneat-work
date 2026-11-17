@@ -7,6 +7,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
+	"github.com/strongo/logus"
 
 	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
 )
@@ -136,7 +137,22 @@ func (s *Service) SetStage(ctx context.Context, ch c.StageChange) (st c.Stage, e
 		st, err = s.SetStageInTx(ctx, tx, ch)
 		return err
 	})
+	if err == nil {
+		s.notifyStageInvalidation(ctx, ch.Subject)
+	}
 	return st, err
+}
+
+func (s *Service) notifyStageInvalidation(ctx context.Context, sub c.Subject) {
+	if s.cf.invalidate == nil {
+		return
+	}
+	defer func() {
+		if recover() != nil {
+			logus.Warningf(ctx, "meetingus room: stage invalidation observer panicked")
+		}
+	}()
+	s.cf.invalidate(ctx, sub)
 }
 
 // Stage implements c.RoomStage.

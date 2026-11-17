@@ -200,6 +200,7 @@ type config struct {
 	limiter      RateLimiter
 	sweep        time.Duration // the longest an open epoch goes without a lifecycle sweep (Tick)
 	feed         *ProviderFeed
+	invalidate   func(context.Context, c.Subject)
 	bad          bool
 }
 
@@ -289,6 +290,15 @@ func WithProduct(b ProductBinding) Option {
 
 // WithIntentRecovery sets the intent-write failure hook (required).
 func WithIntentRecovery(r IntentRecovery) Option { return func(cf *config) { cf.recovery = r } }
+
+// WithStageInvalidation sets an optional, best-effort in-process hint after
+// SetStage commits a revision or Revoke commits a new revocation. The InTx
+// methods leave notification to the transaction owner. The observer runs
+// inline, may receive a canceled context, and must return promptly and
+// allow concurrent calls. Delivery is neither durable nor ordered.
+func WithStageInvalidation(fn func(context.Context, c.Subject)) Option {
+	return func(cf *config) { cf.invalidate = fn }
+}
 
 // WithTokenLifetime sets the entry token lifetime: whole seconds, at least
 // MinTokenRemaining+10s, at most p.MaxTokenLifetime.
