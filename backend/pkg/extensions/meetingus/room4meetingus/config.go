@@ -214,6 +214,12 @@ type ProviderFeed struct {
 	// the host). Optional: without it the feed logs an ERROR per retry it
 	// could not schedule and relies on a sweeper over ListUnprocessed.
 	Retry EventRetry
+	// OnPresenceChanged is an optional, best-effort in-process hint after a
+	// verified join or leave is newly committed. Subject and epoch identify
+	// the recorded event. Callers must obtain current state separately.
+	// The observer runs inline, may see a cancelled context, and must
+	// return promptly and allow concurrent calls.
+	OnPresenceChanged func(context.Context, c.Subject, int)
 }
 
 // EventRetry is the port through which the provider feed asks the host to
