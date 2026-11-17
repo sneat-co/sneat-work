@@ -218,7 +218,9 @@ func (s *Service) OnAirLayout(ctx context.Context, sub c.Subject, overlay string
 // remembers which provider rooms may be streaming in process memory. Two
 // replicas calling Sync for one room could deliver an older list after a
 // newer one, and a replica that did not start a stream cannot stop it. A
-// restarted worker forgets its streams. Provider MaxDuration cutoff is an
+// restarted worker forgets its streams; RecoverKnownLocation can stop existing
+// epoch candidates only for locations the host supplies, without fleet discovery
+// or cross-process fencing. Provider MaxDuration cutoff is an
 // unverified recovery assumption; activation requires verified cutoff and
 // host recovery rather than relying on in-memory tracking after restart.
 //
@@ -241,6 +243,9 @@ type StageStream struct {
 	// Values retain the initiating cause for retries (nil is also a pending
 	// cleanup). Process-local only, with the same restart limitations as live.
 	pending map[Location]map[string]error
+	// recovery blocks sends until explicit known-location recovery succeeds.
+	// Like live/pending this barrier is process-local, not a durable fence.
+	recovery map[Location]error
 }
 
 // NewStageStream needs the room service and the provider's live streamer.
@@ -281,7 +286,7 @@ func (x *StageStream) Start(ctx context.Context, sub c.Subject, overlay string, 
 // running it returns the cause alone. After a successful send to the
 // current room, a stream it still tracks in an older room of the meeting
 // (an earlier epoch) is stopped too. A location not bound to a product is
-// refused with nothing sent or stopped. Failed current-room cleanup is
+// refused with nothing sent or stopped. Failed cleanup in any tracked epoch is
 // retried before any update; after confirmed cleanup Sync reports
 // ErrStreamStopped and requires an explicit Start, retaining the original
 // initiating error when there was one.
@@ -311,17 +316,24 @@ func (x *StageStream) run(ctx context.Context, sub c.Subject, overlay string, st
 	if err := x.room.bound(loc); err != nil {
 		return OnAir{}, err
 	}
+	if cause, required := x.recovery[loc]; required {
+		return OnAir{}, errors.Join(ErrStreamNotCleared, cause)
+	}
 	oa, err := x.room.OnAirLayout(ctx, sub, overlay)
 	if err != nil {
 		return oa, x.stop(ctx, loc, "", err)
 	}
-	if cause, pending := x.pending[loc][oa.Room]; !stopEarlierFirst && pending {
-		// Sync must not update a stream whose required cleanup failed. Once
-		// stopped, require an explicit Start rather than updating an absent stream.
-		if err := x.stop(ctx, loc, oa.Room, cause); err != nil {
+	if len(x.pending[loc]) > 0 {
+		var causes []error
+		for _, cause := range x.pending[loc] {
+			causes = append(causes, cause)
+		}
+		if err := x.stop(ctx, loc, "", nil); err != nil {
 			return oa, err
 		}
-		return oa, ErrStreamStopped
+		if !stopEarlierFirst {
+			return oa, errors.Join(append(causes, ErrStreamStopped)...)
+		}
 	}
 	if stopEarlierFirst {
 		if err := x.stop(ctx, loc, oa.Room, nil); err != nil {
