@@ -53,6 +53,7 @@ func (l *logSink) all() string {
 var logs = &logSink{}
 
 func TestMain(m *testing.M) {
+	installNetworkGuard()
 	logus.AddLogEntryHandler(logs)
 	os.Exit(m.Run())
 }

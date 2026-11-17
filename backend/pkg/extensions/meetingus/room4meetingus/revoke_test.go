@@ -198,6 +198,38 @@ func TestRevokeBanFailuresAreRetried(t *testing.T) {
 	}
 }
 
+func TestRevokeInvalidationPanicKeepsEjectionRetry(t *testing.T) {
+	var e *env
+	hints := 0
+	e, _, _ = twoConnected(t, WithStageInvalidation(func(_ context.Context, sub c.Subject) {
+		hints++
+		var r RevocationRecord
+		if sub != stageSubject || !e.get(RevocationKey(loc, "u2"), &r) || r.Reason != c.ReasonRevokedMisconduct {
+			t.Fatalf("observer did not see the committed revocation: subject=%+v record=%+v", sub, r)
+		}
+		gate := e.gate(1)
+		if queued, ok := e.sweepQueued(1); !ok || !queued.DueAt.Equal(e.clk.Now()) || e.tr.bans.Load() != 0 ||
+			gate.ejectionOf("u2") >= 0 {
+			t.Fatalf("observer should run before the due sweep: queued=%+v bans=%d", queued, e.tr.bans.Load())
+		}
+		panic("synthetic observer panic")
+	}))
+	e.clk.Set(tStart.Add(6 * time.Minute))
+	e.tr.banErr.Store(p.NewError(p.KindUnknownOutcome, "ban", 503))
+	e.revoke("u2", c.ReasonRevokedMisconduct)
+
+	failed := e.ejection("u2")
+	if hints != 1 || e.tr.bans.Load() != 1 || failed.Attempts != 1 || failed.BannedAt != nil || !failed.NextAt.After(e.clk.Now()) {
+		t.Fatalf("observer panic interrupted the first sweep: hints=%d bans=%d ejection=%+v", hints, e.tr.bans.Load(), failed)
+	}
+	clearErr(&e.tr.banErr)
+	e.clk.Set(failed.NextAt)
+	e.tick()
+	if done := e.ejection("u2"); hints != 1 || e.tr.bans.Load() != 2 || done.BannedAt == nil {
+		t.Fatalf("scheduled retry did not ban: hints=%d bans=%d ejection=%+v", hints, e.tr.bans.Load(), done)
+	}
+}
+
 // A provider that reports a ban it did not apply: presence lags departures
 // (PresenceDepartureLag), so a readback that still shows the person soon
 // after the ban proves nothing; one PresenceDepartureLag after it does, and

@@ -3,6 +3,7 @@ package room4meetingus
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"time"
 
@@ -132,6 +133,11 @@ type ProductBinding struct {
 	// Roster is the session's expected members and mentor for that list
 	// (required when ConsentMemberStatusVisible, unused otherwise).
 	Roster c.SessionRosterSource
+	// Kinds are the participant kinds the product's decisions may carry.
+	// Optional: empty means c.GroupKinds (member and mentor), the behaviour
+	// before show kinds existed. A show product sets c.ShowKinds. A decision
+	// of any other kind is malformed (authority_unavailable).
+	Kinds c.KindSet
 }
 
 // IntentFailure describes an entry whose intent could not be written.
@@ -194,6 +200,7 @@ type config struct {
 	limiter      RateLimiter
 	sweep        time.Duration // the longest an open epoch goes without a lifecycle sweep (Tick)
 	feed         *ProviderFeed
+	invalidate   func(context.Context, c.Subject)
 	bad          bool
 }
 
@@ -207,6 +214,12 @@ type ProviderFeed struct {
 	// the host). Optional: without it the feed logs an ERROR per retry it
 	// could not schedule and relies on a sweeper over ListUnprocessed.
 	Retry EventRetry
+	// OnPresenceChanged is an optional, best-effort in-process hint after a
+	// verified join or leave is newly committed. Subject and epoch identify
+	// the recorded event. Callers must obtain current state separately.
+	// The observer runs inline, may see a cancelled context, and must
+	// return promptly and allow concurrent calls.
+	OnPresenceChanged func(context.Context, c.Subject, int)
 }
 
 // EventRetry is the port through which the provider feed asks the host to
@@ -276,12 +289,22 @@ func WithProduct(b ProductBinding) Option {
 		if _, dup := cf.products[b.Product]; dup {
 			cf.bad = true
 		}
+		b.Kinds = slices.Clone(b.Kinds) // validated once: the caller's slice is not kept
 		cf.products[b.Product] = b
 	}
 }
 
 // WithIntentRecovery sets the intent-write failure hook (required).
 func WithIntentRecovery(r IntentRecovery) Option { return func(cf *config) { cf.recovery = r } }
+
+// WithStageInvalidation sets an optional, best-effort in-process hint after
+// SetStage commits a revision or Revoke commits a new revocation. The InTx
+// methods leave notification to the transaction owner. The observer runs
+// inline, may receive a canceled context, and must return promptly and
+// allow concurrent calls. Delivery is neither durable nor ordered.
+func WithStageInvalidation(fn func(context.Context, c.Subject)) Option {
+	return func(cf *config) { cf.invalidate = fn }
+}
 
 // WithTokenLifetime sets the entry token lifetime: whole seconds, at least
 // MinTokenRemaining+10s, at most p.MaxTokenLifetime.
@@ -349,7 +372,8 @@ func (cf *config) validate() error {
 		within(cf.sweep, 5*time.Second, 10*time.Minute)
 	for id, b := range cf.products {
 		ok = ok && productPattern.MatchString(string(id)) && b.Authority != nil && b.Schedule != nil && b.Meetings != nil &&
-			b.Meetings.ExtensionID() == id && (!b.ConsentMemberStatusVisible || b.Disclosure != nil && b.Roster != nil)
+			b.Meetings.ExtensionID() == id && (!b.ConsentMemberStatusVisible || b.Disclosure != nil && b.Roster != nil) &&
+			b.Kinds.Validate() == nil
 	}
 	if !ok {
 		return ErrInvalidConfig

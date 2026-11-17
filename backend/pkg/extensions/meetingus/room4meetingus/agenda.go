@@ -3,6 +3,7 @@ package room4meetingus
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
@@ -38,6 +39,7 @@ func (s *Service) LimitUser(ctx context.Context, op Op, userID string) error {
 // Product returns the binding of a product.
 func (s *Service) Product(id coretypes.ExtID) (ProductBinding, bool) {
 	b, ok := s.cf.products[id]
+	b.Kinds = slices.Clone(b.Kinds) // the caller cannot change the room's kinds
 	return b, ok
 }
 
@@ -92,13 +94,23 @@ type Member struct {
 // including a decision about another space, so a caller answers a uniform
 // not_found; an authority failure or a malformed decision (which grants
 // nothing) is ErrServiceUnavailable.
+//
+// The binding used is the one this Service holds for loc.Product. The b
+// passed in must be that same product's binding: a binding for another
+// product, or for a product this Service does not bind, authorises nothing
+// (ok false, no authority asked).
 func (s *Service) AuthorizeMember(ctx context.Context, tx dal.ReadTransaction, b ProductBinding, userID string, loc Location, now time.Time) (Member, bool, error) {
+	bound, isBound := s.cf.products[loc.Product]
+	if !isBound || b.Product != loc.Product {
+		return Member{}, false, nil
+	}
+	b = bound
 	q := c.EntryQuery{UserID: userID, Product: loc.Product, SpaceID: loc.SpaceID, MeetingID: loc.MeetingID, Role: c.RoleParticipant, At: now}
 	dec, err := b.Authority.AuthorizeEntry(ctx, readOnly{tx: tx}, q)
 	if err != nil {
 		return Member{}, false, fmt.Errorf("%w: %w: %w", ErrServiceUnavailable, errAuthority, err)
 	}
-	switch checkDecision(dec, loc, now, 0) {
+	switch checkDecision(dec, b.Kinds, loc, now, 0) {
 	case "":
 		return Member{ContactID: dec.ContactID, Kind: dec.Kind}, true, nil
 	case c.ReasonAuthorityUnavailable:

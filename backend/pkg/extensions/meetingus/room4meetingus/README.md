@@ -7,6 +7,23 @@ Reusable entry core for the meetingus group room. Products plug in through
 `room_enter_status`, `room_state`) live in `api4meetingus` and are mounted only
 by `meetingus.ModuleWithRoom(...)`; `meetingus.Module()` is unchanged.
 
+## Stream-ended advisories
+
+`StageStream.Ended(subject, room)` remains source-compatible but is an advisory
+no-op: it neither removes stop targets nor sends a provider command. A delayed
+or duplicate event from an earlier start can name the same room as a newer
+start. Only the existing successful `StopStream` path retires local tracking.
+A genuine natural end can therefore leave a redundant stop target; provider
+refusals retain tracking and `ErrStreamNotCleared`, including Daily's currently
+unmapped no-stream 400 response. No event ordering or provider completion is
+inferred from this change.
+
+This does not add start identity, storage, a reconciliation queue or a host
+binding. Authoritative event correlation, uncertain-start retry policy,
+same-provider-instance stop/restart races, durable recovery and single-writer
+ownership remain separate pre-activation requirements. The controller still
+uses only in-memory room tracking; it does not become a lifecycle coordinator.
+
 ## Records (all client-denied)
 
 | Path | Record |
@@ -119,9 +136,19 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
    malformed decision id, `validUntil` less than `MinDecisionHorizon` (60 s)
    after now at tx1 and in State unless it reaches the edge first (see "Short
    horizon" below; only "after now" at tx2/tx3), malformed contact id,
-   kind other than member/mentor, `maxDevices` outside 1..`MaxDeviceSlot`, a
+   kind the product binding does not admit (`ProductBinding.Kinds` defaults
+   to member/mentor),
+   `maxDevices` outside 1..`MaxDeviceSlot`, a
    room-only reason or an unknown reason from the product: all
    `authority_unavailable` (service).
+
+   A draft AskStage binding admits host, moderator and speaker from the
+   contact's Calendarius show role. It also proposes `organizer` for
+   backstage entry by a Space owner or admin without the show role.
+   Meetingus persists an allowed kind in `AdmissionRecord.kind` and in
+   the epoch gate's participant `kind`. This proposal expands that stored
+   vocabulary and raises `MaxKindSet` to six. Host wiring waits for
+   confirmation of the organizer kind and its stored meaning.
 7. **Non-members cause no schedule read**, except an authority `opens_later`,
    for which the schedule is read only to show the opening instant (a broken
    schedule leaves the refusal without an instant).
