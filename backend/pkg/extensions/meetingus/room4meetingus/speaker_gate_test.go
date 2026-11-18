@@ -38,7 +38,7 @@ func (e *env) promptAndTurn(endsAt time.Time) {
 func (e *env) refusedWith(uid string, n int, want c.Reason) {
 	e.t.Helper()
 	res := e.enter(uid, n)
-	if res.Outcome != OutcomeRefused || res.Reason != want || res.Class != c.ClassPolicy || res.Credential.Reveal() != "" {
+	if res.Outcome != OutcomeRefused || res.Reason != want || res.Class != want.Class() || res.Credential.Reveal() != "" {
 		e.t.Fatalf("want %s: %+v", want, res)
 	}
 }
