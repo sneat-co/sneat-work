@@ -97,7 +97,7 @@ func onAirSessions(onAir []string, gate *GateRecord, present []p.PresentParticip
 // OnAirLayout builds the stream picture of the room's stored stage. In one
 // read transaction it reads the room record, its current epoch's gate and
 // the revocation of every on-air person. Show rooms also read each person's
-// current broadcast consent in that transaction before reading provider presence. It
+// current broadcast consent again after reading provider presence. It
 // refuses (and so StageStream stops the stream):
 //   - a room without a record or gate: c.ErrNoRoom;
 //   - a gate made under another provider account or mode: errProvider, with
@@ -126,71 +126,97 @@ func (s *Service) OnAirLayout(ctx context.Context, sub c.Subject, overlay string
 	if err := s.bound(loc); err != nil {
 		return OnAir{}, err
 	}
-	room, gate := &RoomRecord{}, &GateRecord{}
+	var room *RoomRecord
+	var gate *GateRecord
+	var out OnAir
 	excluded := map[string]bool{}
 	showRoom := s.cf.products[loc.Product].Room == RoomShow
-	if err := s.ro(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
-		clear(excluded)
-		rec := record.NewRecordWithData(RoomKey(loc), room)
-		if err := tx.GetMulti(ctx, []record.Record{rec}); err != nil {
-			return err
-		}
-		if !rec.Exists() {
-			return c.ErrNoRoom
-		}
-		recs := []record.Record{record.NewRecordWithData(EpochKey(loc, room.CurrentEpoch), gate)}
-		var revocations []record.Record
-		var attendees []attendeeRead
-		if room.Stage != nil && len(room.Stage.OnAir) <= c.MaxOnAir {
-			for _, uid := range room.Stage.OnAir {
-				rev := record.NewRecordWithData(RevocationKey(loc, uid), &RevocationRecord{})
-				revocations = append(revocations, rev)
-				recs = append(recs, rev)
-				if showRoom {
-					a := newAttendeeRead(loc, uid)
-					attendees = append(attendees, a)
-					recs = append(recs, a.rec)
+	read := func() error {
+		return s.ro(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+			room, gate = &RoomRecord{}, &GateRecord{}
+			clear(excluded)
+			rec := record.NewRecordWithData(RoomKey(loc), room)
+			if err := tx.GetMulti(ctx, []record.Record{rec}); err != nil {
+				return err
+			}
+			if !rec.Exists() {
+				return c.ErrNoRoom
+			}
+			recs := []record.Record{record.NewRecordWithData(EpochKey(loc, room.CurrentEpoch), gate)}
+			var revocations []record.Record
+			var attendees []attendeeRead
+			if room.Stage != nil && len(room.Stage.OnAir) <= c.MaxOnAir {
+				for _, uid := range room.Stage.OnAir {
+					rev := record.NewRecordWithData(RevocationKey(loc, uid), &RevocationRecord{})
+					revocations = append(revocations, rev)
+					recs = append(recs, rev)
+					if showRoom {
+						a := newAttendeeRead(loc, uid)
+						attendees = append(attendees, a)
+						recs = append(recs, a.rec)
+					}
 				}
 			}
-		}
-		if err := tx.GetMulti(ctx, recs); err != nil {
-			return err
-		}
-		if !recs[0].Exists() {
-			return c.ErrNoRoom
-		}
-		for i, r := range revocations {
-			if r.Exists() {
-				excluded[room.Stage.OnAir[i]] = true
+			if err := tx.GetMulti(ctx, recs); err != nil {
+				return err
 			}
-		}
-		for i, a := range attendees {
-			att := a.stored()
-			if att == nil || att.Removed != nil || att.Consents == nil || att.Consents.Broadcast == nil ||
-				att.Consents.Broadcast.Answer != c.ConsentYes || att.Consents.Broadcast.At.IsZero() || !idPattern.MatchString(att.Consents.Broadcast.Wording) {
-				excluded[room.Stage.OnAir[i]] = true
+			if !recs[0].Exists() {
+				return c.ErrNoRoom
 			}
+			for i, r := range revocations {
+				if r.Exists() {
+					excluded[room.Stage.OnAir[i]] = true
+				}
+			}
+			for i, a := range attendees {
+				att := a.stored()
+				if att == nil || att.Removed != nil || att.Consents == nil || att.Consents.Broadcast == nil ||
+					att.Consents.Broadcast.Answer != c.ConsentYes || att.Consents.Broadcast.At.IsZero() || !idPattern.MatchString(att.Consents.Broadcast.Wording) {
+					excluded[room.Stage.OnAir[i]] = true
+				}
+			}
+			return nil
+		})
+	}
+	validate := func() error {
+		if gate.Account != s.cf.account || gate.Mode != string(s.cf.mode) {
+			logus.Errorf(ctx, "meetingus stage stream: epoch room belongs to another provider account or mode; not streamed: session=%s epoch=%d", gate.MeetingID, gate.Epoch)
+			return errProvider
+		}
+		out = OnAir{Room: gate.RoomName, Layout: p.StreamLayout{Overlay: overlay}}
+		if gate.State != GateOpen || !s.now().Before(gate.ClosesAt) {
+			return ErrRoomClosing
+		}
+		if room.Stage == nil {
+			return ErrNothingOnAir
+		}
+		out.Rev = room.Stage.Rev
+		if len(room.Stage.OnAir) > c.MaxOnAir {
+			return ErrInvalidRequest
 		}
 		return nil
-	}); err != nil {
-		return OnAir{}, err
 	}
-	if gate.Account != s.cf.account || gate.Mode != string(s.cf.mode) {
-		logus.Errorf(ctx, "meetingus stage stream: epoch room belongs to another provider account or mode; not streamed: session=%s epoch=%d", gate.MeetingID, gate.Epoch)
-		return OnAir{}, errProvider
+	if err := read(); err != nil {
+		return out, err
 	}
-	out := OnAir{Room: gate.RoomName, Layout: p.StreamLayout{Overlay: overlay}}
-	if gate.State != GateOpen || !s.now().Before(gate.ClosesAt) {
-		return out, ErrRoomClosing
+	if err := validate(); err != nil {
+		return out, err
 	}
-	if room.Stage == nil {
-		return out, ErrNothingOnAir
+	observedEpoch, observedRoom := room.CurrentEpoch, gate.RoomName
+	present, err := s.cf.transport.Presence(ctx, observedRoom)
+	if err == nil && showRoom {
+		// Presence may block. A participant can withdraw consent, be removed
+		// or change turns while the provider prepares its response.
+		if err := read(); err != nil {
+			return OnAir{}, err
+		}
+		if err := validate(); err != nil {
+			return out, err
+		}
+		if room.CurrentEpoch != observedEpoch || gate.RoomName != observedRoom {
+			return out, ErrRoomClosing
+		}
 	}
-	out.Rev = room.Stage.Rev
-	if len(room.Stage.OnAir) > c.MaxOnAir {
-		return out, ErrInvalidRequest
-	}
-	present, err := s.cf.transport.Presence(ctx, gate.RoomName)
 	if turn := room.Stage.Turn; showRoom && turn != nil && !s.now().Before(turn.EndsAt) {
 		excluded[turn.UserID] = true
 	}
@@ -310,8 +336,17 @@ func (x *StageStream) run(ctx context.Context, sub c.Subject, overlay string, st
 		return oa, x.stop(ctx, loc, "", err)
 	}
 	if stopEarlierFirst {
+		priorRooms := len(x.live[loc])
 		if err := x.stop(ctx, loc, oa.Room, nil); err != nil {
 			return oa, err
+		}
+		if x.room.cf.products[loc.Product].Room == RoomShow && len(x.live[loc]) < priorRooms {
+			// Stopping an old provider room can block after layout construction.
+			// Resolve a fresh picture immediately before dispatching the new start.
+			oa, err = x.room.OnAirLayout(ctx, sub, overlay)
+			if err != nil {
+				return oa, x.stop(ctx, loc, "", err)
+			}
 		}
 	}
 	if err = send(ctx, oa); err != nil {

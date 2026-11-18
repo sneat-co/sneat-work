@@ -32,8 +32,9 @@ type fakeStreamer struct {
 	maxIn    int              // the most seen at once
 	entered  chan struct{}    // when set, gets one value per Start/UpdateStream entry
 	hold     chan struct{}    // when set, Start/UpdateStream wait on it
-	onStart  func()           // runs inside StartStream
-	onUpdate func()           // runs inside UpdateStream
+	onStop   func()
+	onStart  func() // runs inside StartStream
+	onUpdate func() // runs inside UpdateStream
 }
 
 func (f *fakeStreamer) enter() {
@@ -83,6 +84,9 @@ func (f *fakeStreamer) UpdateStream(_ context.Context, u p.StreamUpdate) error {
 }
 
 func (f *fakeStreamer) StopStream(ctx context.Context, room string) error {
+	if f.onStop != nil {
+		f.onStop()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.stops = append(f.stops, room)
@@ -1063,4 +1067,46 @@ func TestShowStreamStopsWhenConsentCannotBeRead(t *testing.T) {
 	if !errors.Is(err, ErrStreamStopped) || !slices.Equal(f.stopped(), []string{room}) || len(f.sent()) != 0 {
 		t.Fatalf("unreadable consent: %v stops %v", err, f.stopped())
 	}
+}
+
+func TestShowStreamRechecksEvidenceAfterProviderIO(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		change func(*env)
+		want   error
+	}{
+		{"consent withdrawn", func(e *env) { e.consent("u1", c.ConsentWithdrawn, "words") }, ErrNothingOnAir},
+		{"room closing", func(e *env) { e.editGate(func(g *GateRecord) { g.State = GateClosing }) }, ErrRoomClosing},
+		{"room replaced", func(e *env) { e.editGate(func(g *GateRecord) { g.RoomName = "replacement-room" }) }, ErrRoomClosing},
+		{"gate missing", func(e *env) {
+			epoch := e.currentEpoch()
+			if err := e.db.RunReadwriteTransaction(e.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+				return tx.Delete(ctx, EpochKey(loc, epoch))
+			}); err != nil {
+				e.t.Fatal(err)
+			}
+		}, c.ErrNoRoom},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			e, _, _ := twoConnected(t, withRoomKind(RoomShow))
+			e.setStage(stageChange(0, "u1"))
+			e.consent("u1", c.ConsentYes, "words")
+			x, f := newStageStream(t, e)
+			e.tr.presenceHook = func() { test.change(e) }
+			if _, err := x.Start(e.ctx, stageSubject, mark, target); !errors.Is(err, test.want) || len(f.started()) != 0 {
+				t.Fatal(err, f.started())
+			}
+		})
+	}
+	t.Run("withdrawal while stopping an earlier stream", func(t *testing.T) {
+		e, _, _ := twoConnected(t, withRoomKind(RoomShow))
+		e.setStage(stageChange(0, "u1"))
+		e.consent("u1", c.ConsentYes, "words")
+		x, f := newStageStream(t, e)
+		x.track(loc, "old-room")
+		f.onStop = func() { e.consent("u1", c.ConsentWithdrawn, "words") }
+		if _, err := x.Start(e.ctx, stageSubject, mark, target); !errors.Is(err, ErrNothingOnAir) || len(f.started()) != 0 || !slices.Equal(f.stopped(), []string{"old-room"}) {
+			t.Fatal(err, f.started(), f.stopped())
+		}
+	})
 }
