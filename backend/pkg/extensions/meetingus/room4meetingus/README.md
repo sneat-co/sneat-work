@@ -24,6 +24,12 @@ same-provider-instance stop/restart races, durable recovery and single-writer
 ownership remain separate pre-activation requirements. The controller still
 uses only in-memory room tracking; it does not become a lifecycle coordinator.
 
+## Finding public show rooms after a restart
+
+A trusted operator can page through `Service.ListStreamRecoveryCandidates` for an explicitly bound `RoomShow` product. The read uses Meetingus's existing provider locators, returns only locations in the configured provider account and mode, and sends no provider commands. Continue until `After` is empty, including when a filtered page contains zero locations. Deduplicate locations across pages because each provider epoch has its own locator.
+
+The list includes closed shows. It provides neither a point-in-time snapshot across pages nor evidence of which streams are currently active. A missing locator cannot be discovered by scanning locators. Before acting on a recovery inventory, establish exclusive dispatch ownership and quiesce new starts. A timed-out request, an expired application lease or a successfully submitted provider stop cannot establish that a previous writer has no outstanding command. Keep ambiguous operations unavailable for takeover until the original writer and its outstanding sends have been fenced.
+
 ## Records (all client-denied)
 
 | Path | Record |
