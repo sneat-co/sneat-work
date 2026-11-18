@@ -159,13 +159,12 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
    room-only reason or an unknown reason from the product: all
    `authority_unavailable` (service).
 
-   A draft AskStage binding admits host, moderator and speaker from the
-   contact's Calendarius show role. It also proposes `organizer` for
-   backstage entry by a Space owner or admin without the show role.
-   Meetingus persists an allowed kind in `AdmissionRecord.kind` and in
-   the epoch gate's participant `kind`. This proposal expands that stored
-   vocabulary and raises `MaxKindSet` to six. Host wiring waits for
-   confirmation of the organizer kind and its stored meaning.
+   AskStage uses the contact’s Calendarius show role for host, moderator
+   and speaker admission. A Space owner or admin without a role on the
+   show may enter backstage as `organizer`. Hosting, moderating and going
+   on air each require their own authorization. Meetingus records the
+   admitted kind in `AdmissionRecord.kind` and the epoch gate’s participant
+   `kind`. Other products choose the kinds their rooms admit.
    **A speaker is checked by the room itself** (show kinds): their own
    accepted, unexpired stage turn (`turn_required` otherwise) and a broadcast
    "yes" on their attendee record (`consent_required` otherwise), at every
