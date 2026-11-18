@@ -12,6 +12,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
+	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/strongo/logus"
 
@@ -353,3 +354,6 @@ func (l *logLimiter) allow(room room4meetingus.Location, now time.Time) (bool, i
 	l.rooms[room] = &logRoom{at: now}
 	return true, skipped
 }
+
+// ServesHTTP delegates to the room (room4meetingus.ProductBinding.InProcessOnly).
+func (s *Service) ServesHTTP(product coretypes.ExtID) bool { return s.room.ServesHTTP(product) }
