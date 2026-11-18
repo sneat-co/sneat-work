@@ -15,22 +15,21 @@ import (
 // 7): the stored stage must hold the person's accepted, unexpired turn, and
 // their attendee record a broadcast "yes". It runs at every authorisation
 // (entry, the later entry transactions, reconnects and State), so a turn that
-// ended or a consent withdrawn stops the next token. It returns "" when the
-// speaker may enter.
-func speakerGate(ctx context.Context, tx dal.ReadTransaction, loc Location, userID string, now time.Time) (c.Reason, error) {
+// ended or a consent withdrawn stops the next token. It returns the accepted turn deadline when the speaker may enter.
+func speakerGate(ctx context.Context, tx dal.ReadTransaction, loc Location, userID string, now time.Time) (time.Time, c.Reason, error) {
 	room := &RoomRecord{}
 	roomRec := record.NewRecordWithData(RoomKey(loc), room)
 	att := newAttendeeRead(loc, userID)
 	if err := tx.GetMulti(ctx, []record.Record{roomRec, att.rec}); err != nil {
-		return "", err
+		return time.Time{}, "", err
 	}
 	if !roomRec.Exists() || room.Stage == nil || room.Stage.Turn == nil ||
 		room.Stage.Turn.UserID != userID || !now.Before(room.Stage.Turn.EndsAt) {
-		return c.ReasonTurnRequired, nil
+		return time.Time{}, c.ReasonTurnRequired, nil
 	}
 	if a := att.stored(); a == nil || a.Consents == nil || a.Consents.Broadcast == nil ||
 		a.Consents.Broadcast.Answer != c.ConsentYes {
-		return c.ReasonConsentRequired, nil
+		return time.Time{}, c.ReasonConsentRequired, nil
 	}
-	return "", nil
+	return room.Stage.Turn.EndsAt, "", nil
 }

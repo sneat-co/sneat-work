@@ -170,6 +170,7 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
    accepted, unexpired stage turn (`turn_required` otherwise) and a broadcast
    "yes" on their attendee record (`consent_required` otherwise), at every
    authorisation, so no product can admit a queued caller.
+   A speaker's join credential expires by the end of the accepted turn.
    This gate restricts a speaker decision already returned by product authority;
    it does not grant the speaker role. Consent wording still needs owner approval:
    this gate checks the stored answer, not whether its wording ID is current.

@@ -144,3 +144,26 @@ func TestSpeakerGateReadFaults(t *testing.T) {
 		})
 	}
 }
+
+func TestSpeakerCredentialEndsWithTurn(t *testing.T) {
+	for _, remaining := range []time.Duration{45 * time.Second, MinTokenRemaining, MinTokenRemaining - time.Second} {
+		t.Run(remaining.String(), func(t *testing.T) {
+			e := speakerEnv(t)
+			end := tStart.Add(remaining)
+			e.promptAndTurn(end)
+			e.consent("u2", c.ConsentYes, "broadcast-v1")
+			// The product's own decision may extend beyond the turn. The
+			// room owns this deadline independently.
+			if remaining < MinTokenRemaining {
+				e.refusedWith("u2", 2, c.ReasonTurnRequired)
+				return
+			}
+			res := e.mustAdmit("u2", 2)
+			if !res.CredentialExpiresAt.Equal(end) || !e.admission("u2", 2).PlannedExpiry.Equal(end) {
+				t.Fatalf("credential %s, planned %s, turn %s", res.CredentialExpiresAt, e.admission("u2", 2).PlannedExpiry, end)
+			}
+			e.clk.Set(end)
+			e.refusedWith("u2", 3, c.ReasonTurnRequired)
+		})
+	}
+}

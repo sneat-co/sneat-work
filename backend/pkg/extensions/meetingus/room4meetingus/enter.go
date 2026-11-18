@@ -717,6 +717,9 @@ func recheck(v verdict, adm *AdmissionRecord, gate *GateRecord, now time.Time, r
 // see shortHorizon), else decision_expired.
 func tokenCap(adm *AdmissionRecord, v verdict, gate *GateRecord, now time.Time) (time.Time, c.Reason) {
 	at, _ := earliest(adm.DecisionValidUntil, v.dec.ValidUntil, gate.ClosesAt)
+	if at.Equal(v.turnEndsAt) {
+		return at, c.ReasonTurnRequired
+	}
 	edge := gate.EndsAt
 	if !now.Before(edge) {
 		edge = gate.ClosesAt
