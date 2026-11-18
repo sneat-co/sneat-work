@@ -565,12 +565,19 @@ func (c *Client) Presence(ctx context.Context, room string) ([]p.PresentParticip
 		data = data[:maxPresence]
 	}
 	out := make([]p.PresentParticipant, 0, len(data))
+	sessionOwners := make(map[string]string, len(data))
 	at := map[string]int{} // user id -> index in out
 	for _, x := range data {
 		alias, slot, ok := p.SplitUserID(x.UserID)
 		if x.Room != room || !p.ValidOpaqueID(x.ID) || !ok || x.JoinTime.Unix() <= 0 || x.JoinTime.Year() >= 2100 {
 			return nil, mismatch(op)
 		}
+		// An ejection addresses the session ID. Reject conflicting ownership
+		// before per-device deduplication can hide the earlier row.
+		if owner, seen := sessionOwners[x.ID]; seen && owner != x.UserID {
+			return nil, mismatch(op)
+		}
+		sessionOwners[x.ID] = x.UserID
 		pp := p.PresentParticipant{SessionID: x.ID, UserID: x.UserID, Alias: alias, Slot: slot, JoinedAt: x.JoinTime}
 		if i, dup := at[x.UserID]; dup {
 			if x.JoinTime.After(out[i].JoinedAt) {

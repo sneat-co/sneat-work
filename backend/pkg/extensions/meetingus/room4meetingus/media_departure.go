@@ -142,13 +142,18 @@ func (s *Service) clearSessions(ctx context.Context, target departureTarget, rec
 	if err != nil {
 		return err
 	}
+	owners := make(map[string]string, len(present))
 	var sessions []string
 	for _, person := range present {
 		alias, slot, ok := p.SplitUserID(person.UserID)
 		if !ok || alias != person.Alias || slot != person.Slot || !p.ValidOpaqueID(person.SessionID) {
 			return errProvider
 		}
-		if alias.String() == target.alias {
+		if owner, seen := owners[person.SessionID]; seen && owner != person.UserID {
+			return errProvider
+		}
+		owners[person.SessionID] = person.UserID
+		if alias.String() == target.alias && !slices.Contains(sessions, person.SessionID) {
 			sessions = append(sessions, person.SessionID)
 		}
 	}

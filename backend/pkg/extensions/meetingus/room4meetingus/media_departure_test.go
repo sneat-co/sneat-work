@@ -288,3 +288,28 @@ type invalidDeparturePresence struct{ p.Transport }
 func (invalidDeparturePresence) Presence(context.Context, string) ([]p.PresentParticipant, error) {
 	return []p.PresentParticipant{{SessionID: "foreign"}}, nil
 }
+
+type contradictorySessions struct{ p.Transport }
+
+func (c contradictorySessions) Presence(ctx context.Context, name string) ([]p.PresentParticipant, error) {
+	rows, err := c.Transport.Presence(ctx, name)
+	if len(rows) == 2 {
+		rows[0].SessionID = rows[1].SessionID
+	}
+	return rows, err
+}
+func TestDepartureNeverEjectsAmbiguousSession(t *testing.T) {
+	e := newPromptEnv(t)
+	a := e.mustAdmit("u1", 1)
+	b := e.mustAdmit("u2", 2)
+	room := e.gate(1).RoomName
+	for _, pass := range []EnterResult{a, b} {
+		if _, err := e.fake.Join(room, pass.Credential.Reveal()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.svc.cf.transport = contradictorySessions{e.tr}
+	if err := e.svc.ConfirmDeparture(e.ctx, loc, "u1", fixedFence(e.clk.Now())); !errors.Is(err, errProvider) || e.tr.ejects.Load() != 0 {
+		t.Fatalf("ambiguous participant session: %v, %d ejections", err, e.tr.ejects.Load())
+	}
+}
