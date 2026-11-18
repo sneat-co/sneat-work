@@ -3,6 +3,7 @@ package room4meetingus
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"time"
 
@@ -132,6 +133,11 @@ type ProductBinding struct {
 	// Roster is the session's expected members and mentor for that list
 	// (required when ConsentMemberStatusVisible, unused otherwise).
 	Roster c.SessionRosterSource
+	// Kinds are the participant kinds the product's decisions may carry.
+	// Optional: empty means c.GroupKinds (member and mentor), the behaviour
+	// before show kinds existed. A show product sets c.ShowKinds. A decision
+	// of any other kind is malformed (authority_unavailable).
+	Kinds c.KindSet
 }
 
 // IntentFailure describes an entry whose intent could not be written.
@@ -276,6 +282,7 @@ func WithProduct(b ProductBinding) Option {
 		if _, dup := cf.products[b.Product]; dup {
 			cf.bad = true
 		}
+		b.Kinds = slices.Clone(b.Kinds) // validated once: the caller's slice is not kept
 		cf.products[b.Product] = b
 	}
 }
@@ -349,7 +356,8 @@ func (cf *config) validate() error {
 		within(cf.sweep, 5*time.Second, 10*time.Minute)
 	for id, b := range cf.products {
 		ok = ok && productPattern.MatchString(string(id)) && b.Authority != nil && b.Schedule != nil && b.Meetings != nil &&
-			b.Meetings.ExtensionID() == id && (!b.ConsentMemberStatusVisible || b.Disclosure != nil && b.Roster != nil)
+			b.Meetings.ExtensionID() == id && (!b.ConsentMemberStatusVisible || b.Disclosure != nil && b.Roster != nil) &&
+			b.Kinds.Validate() == nil
 	}
 	if !ok {
 		return ErrInvalidConfig

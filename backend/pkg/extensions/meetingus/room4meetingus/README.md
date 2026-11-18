@@ -119,9 +119,18 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
    malformed decision id, `validUntil` less than `MinDecisionHorizon` (60 s)
    after now at tx1 and in State unless it reaches the edge first (see "Short
    horizon" below; only "after now" at tx2/tx3), malformed contact id,
-   kind other than member/mentor, `maxDevices` outside 1..`MaxDeviceSlot`, a
+   kind the product binding does not admit (`ProductBinding.Kinds` defaults
+   to member/mentor),
+   `maxDevices` outside 1..`MaxDeviceSlot`, a
    room-only reason or an unknown reason from the product: all
    `authority_unavailable` (service).
+
+   AskStage uses the contact’s Calendarius show role for host, moderator
+   and speaker admission. A Space owner or admin without a role on the
+   show may enter backstage as `organizer`. Hosting, moderating and going
+   on air each require their own authorization. Meetingus records the
+   admitted kind in `AdmissionRecord.kind` and the epoch gate’s participant
+   `kind`. Other products choose the kinds their rooms admit.
 7. **Non-members cause no schedule read**, except an authority `opens_later`,
    for which the schedule is read only to show the opening instant (a broken
    schedule leaves the refusal without an instant).

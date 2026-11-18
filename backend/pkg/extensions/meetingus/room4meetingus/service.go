@@ -185,7 +185,7 @@ func (s *Service) authorize(ctx context.Context, tx dal.ReadTransaction, b Produ
 		return verdict{}, fmt.Errorf("%w: %w", errAuthority, err)
 	}
 	subject := c.Subject{Product: loc.Product, SpaceID: loc.SpaceID, MeetingID: loc.MeetingID}
-	if r := checkDecision(dec, loc, now, 0); r != "" {
+	if r := checkDecision(dec, b.Kinds, loc, now, 0); r != "" {
 		v := verdict{dec: dec, reason: r, byAuthority: !dec.Allowed && r.Class() == c.ClassPolicy}
 		if r == c.ReasonOpensLater { // a member before the window: the opening instant is shown
 			if sched, err := b.Schedule.Schedule(ctx, ro, subject); err == nil && validSchedule(sched, loc) {
@@ -289,7 +289,7 @@ func liveSchedule(ctx context.Context, tx dal.ReadTransaction, loc Location, sch
 
 // checkDecision returns "" for an admissible decision, else the refusal
 // reason. A malformed decision is authority_unavailable (it grants nothing).
-func checkDecision(d c.EntryDecision, loc Location, now time.Time, horizon time.Duration) c.Reason {
+func checkDecision(d c.EntryDecision, kinds c.KindSet, loc Location, now time.Time, horizon time.Duration) c.Reason {
 	if !d.Allowed {
 		if d.Reason.FromProduct() {
 			return d.Reason
@@ -297,7 +297,7 @@ func checkDecision(d c.EntryDecision, loc Location, now time.Time, horizon time.
 		return c.ReasonAuthorityUnavailable
 	}
 	if d.Reason != "" || !decisionIDPattern.MatchString(d.DecisionID) || d.ValidUntil.Sub(now) < max(horizon, time.Nanosecond) ||
-		!idPattern.MatchString(d.ContactID) || (d.Kind != c.KindMember && d.Kind != c.KindMentor) ||
+		!idPattern.MatchString(d.ContactID) || !kinds.Admits(d.Kind) ||
 		d.MaxDevices < 1 || d.MaxDevices > p.MaxDeviceSlot {
 		return c.ReasonAuthorityUnavailable
 	}
