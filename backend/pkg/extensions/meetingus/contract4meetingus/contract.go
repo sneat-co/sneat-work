@@ -166,7 +166,8 @@ func (r Reason) FromProduct() bool {
 // allowing decision's ValidUntil, except in the last minute (the short
 // horizon, 2026-11-13): a decision valid through the scheduled end (during
 // the informal extension, through the close) is long enough even when that
-// is less than MinDecisionHorizon away.
+// is less than MinDecisionHorizon away. A speaker decision may also end
+// exactly at the end of that person's independently verified stage turn.
 const MinDecisionHorizon = 60 * time.Second
 
 // EntryQuery asks whether UserID may enter MeetingID of Product in the role.
@@ -191,7 +192,10 @@ type EntryQuery struct {
 //
 // ValidUntil must be at least MinDecisionHorizon after At, or reach the
 // scheduled end (during the informal extension, the close) when that comes
-// first; a shorter decision is refused by the room as authority_unavailable.
+// first. For a speaker, ValidUntil may instead equal the end of their
+// accepted stage turn. The room verifies that deadline in its own records
+// and caps every speaker token at the turn end. Other short decisions
+// are refused as authority_unavailable.
 // A product may therefore bound a person's permission at the scheduled end:
 // the person still enters in the final minute, with a token that expires at
 // that end, and in the last 30 s (room4meetingus.MinTokenRemaining, too short

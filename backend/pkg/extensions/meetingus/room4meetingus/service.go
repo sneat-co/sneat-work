@@ -225,11 +225,13 @@ func (s *Service) authorize(ctx context.Context, tx dal.ReadTransaction, b Produ
 		}
 		if v.reason == "" {
 			v.dec.ValidUntil = earlier(v.dec.ValidUntil, v.turnEndsAt)
-			horizon = min(horizon, v.turnEndsAt.Sub(now))
 		}
 	}
-	if v.reason == "" {
-		v.reason = shortHorizon(v.dec, sched, now, horizon, v.extension)
+	// A decision explicitly ending with the verified speaker turn has a
+	// known cutoff. For every other expiry, validate the product's original
+	// decision, before the room's token cap shortened its lifetime.
+	if v.reason == "" && !dec.ValidUntil.Equal(v.turnEndsAt) {
+		v.reason = shortHorizon(dec, sched, now, horizon, v.extension)
 	}
 	return v, nil
 }

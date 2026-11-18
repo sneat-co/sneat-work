@@ -151,8 +151,9 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
    enters; `watching` is `role_refused` with nothing written.
 6. **Malformed decisions grant nothing.** Allowed with a reason, missing or
    malformed decision id, `validUntil` less than `MinDecisionHorizon` (60 s)
-   after now at tx1 and in State unless it reaches the edge first (see "Short
-   horizon" below; only "after now" at tx2/tx3), malformed contact id,
+   after now at tx1 and in State unless it reaches the schedule edge or
+   ends exactly with the speaker's verified turn (see "Short horizon"
+   below; only "after now" at tx2/tx3), malformed contact id,
    kind the product binding does not admit (`ProductBinding.Kinds` defaults
    to member/mentor),
    `maxDevices` outside 1..`MaxDeviceSlot`, a
@@ -951,7 +952,13 @@ new request id). It writes only the existing `AttemptRecord` at its
 existing path, with the existing fields (`receivedAt` is `At`, the press).
 No new collection, document or field.
 
-### Short horizon: the original roster through the scheduled end
+### Short horizon for speakers and the original roster
+
+A speaker’s product authorization may end exactly with their accepted turn.
+Meetingus verifies the turn holder and deadline in the room before applying
+this exception. A different product deadline must satisfy the usual horizon.
+When the turn leaves less than `MinTokenRemaining` to join, entry returns
+`turn_required`.
 
 A product may bound a person's permission at the scheduled end (CommittedMe:
 the original roster). The room's edge is the scheduled end (new entries stop

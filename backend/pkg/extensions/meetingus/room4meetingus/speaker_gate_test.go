@@ -167,3 +167,28 @@ func TestSpeakerCredentialEndsWithTurn(t *testing.T) {
 		})
 	}
 }
+
+func TestSpeakerShortAuthorityDecision(t *testing.T) {
+	const turn = 35 * time.Second
+	for _, validity := range []time.Duration{turn - time.Second, turn, turn + time.Second} {
+		t.Run(validity.String(), func(t *testing.T) {
+			e := speakerEnv(t)
+			end := tStart.Add(turn)
+			e.promptAndTurn(end)
+			e.consent("u2", c.ConsentYes, "broadcast-v1")
+			e.auth.Decide(func(q c.EntryQuery) (c.EntryDecision, error) {
+				d := allow(q.UserID, q.At)
+				d.Kind = c.KindSpeaker
+				d.ValidUntil = tStart.Add(validity)
+				return d, nil
+			})
+			if validity != turn {
+				e.refusedWith("u2", 2, c.ReasonAuthorityUnavailable)
+				return
+			}
+			if got := e.mustAdmit("u2", 2).CredentialExpiresAt; !got.Equal(end) {
+				t.Fatalf("credential expires at %v, want turn end %v", got, end)
+			}
+		})
+	}
+}
