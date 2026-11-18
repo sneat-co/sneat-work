@@ -176,3 +176,9 @@ type RoomAttendees interface {
 	// Attendee reads the person's record: nil when there is none.
 	Attendee(ctx context.Context, s Subject, userID string) (*Attendee, error)
 }
+
+// RoomAttendeeReader reads the current owning consent and removal evidence in
+// the product's supplied transaction. An absent attendee returns nil.
+type RoomAttendeeReader interface {
+	ReadAttendeeInTx(context.Context, dal.ReadSession, Subject, string) (*Attendee, error)
+}

@@ -12,6 +12,7 @@ import (
 )
 
 var _ c.RoomAttendees = (*Service)(nil)
+var _ c.RoomAttendeeReader = (*Service)(nil)
 
 // attendeeRead is the person's attendee record as read in a transaction.
 type attendeeRead struct {
@@ -185,17 +186,38 @@ func (s *Service) SetConsent(ctx context.Context, ch c.ConsentChange) (*c.Attend
 // Attendee implements c.RoomAttendees.
 func (s *Service) Attendee(ctx context.Context, sub c.Subject, userID string) (*c.Attendee, error) {
 	loc := subjectLocation(sub)
-	if err := s.bound(loc); err != nil {
+	if err := s.validateAttendeeRead(loc, userID); err != nil {
 		return nil, err
 	}
-	if !idPattern.MatchString(userID) {
-		return nil, ErrInvalidRequest
-	}
-	at := newAttendeeRead(loc, userID)
-	err := s.ro(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
-		return tx.GetMulti(ctx, []record.Record{at.rec})
+	var out *c.Attendee
+	err := s.ro(ctx, func(ctx context.Context, tx dal.ReadTransaction) (err error) {
+		out, err = readAttendee(ctx, tx, loc, userID)
+		return err
 	})
-	if err != nil {
+	return out, err
+}
+
+func (s *Service) validateAttendeeRead(loc Location, userID string) error {
+	if err := s.bound(loc); err != nil {
+		return err
+	}
+	if !idPattern.MatchString(userID) {
+		return ErrInvalidRequest
+	}
+	return nil
+}
+
+func (s *Service) ReadAttendeeInTx(ctx context.Context, tx dal.ReadSession, sub c.Subject, userID string) (*c.Attendee, error) {
+	loc := subjectLocation(sub)
+	if err := s.validateAttendeeRead(loc, userID); err != nil {
+		return nil, err
+	}
+	return readAttendee(ctx, tx, loc, userID)
+}
+
+func readAttendee(ctx context.Context, tx dal.ReadSession, loc Location, userID string) (*c.Attendee, error) {
+	at := newAttendeeRead(loc, userID)
+	if err := tx.GetMulti(ctx, []record.Record{at.rec}); err != nil {
 		return nil, err
 	}
 	return at.stored(), nil

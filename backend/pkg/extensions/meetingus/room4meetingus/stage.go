@@ -7,12 +7,14 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/strongo/logus"
 
 	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
 )
 
 var _ c.RoomStage = (*Service)(nil)
+var _ c.RoomStageTransactions = (*Service)(nil)
 
 // validStageChange checks the shape of ch (sheet C): valid ids, at most
 // c.MaxOnAir distinct people on air, complete prompt and turn, and the turn's
@@ -83,35 +85,43 @@ func allIDs(ids ...string) bool {
 	return true
 }
 
-// SetStageInTx implements c.RoomStage. The room record is rewritten whole
-// from its type, so every other field (and a CommittedMe room, which never
-// has a stage) is stored exactly as it was.
+// SetStageInTx prepares and applies the room stage in the caller's transaction.
 func (s *Service) SetStageInTx(ctx context.Context, tx dal.ReadwriteTransaction, ch c.StageChange) (c.Stage, error) {
-	loc := subjectLocation(ch.Subject)
-	if err := s.bound(loc); err != nil {
+	w, err := s.PrepareStageInTx(ctx, tx, ch)
+	if err != nil {
 		return c.Stage{}, err
 	}
+	return w.Stage, w.Apply(ctx)
+}
+
+// PrepareStageInTx performs all owning reads and validates the transition.
+// Apply updates only the stage and does no reads.
+func (s *Service) PrepareStageInTx(ctx context.Context, tx dal.ReadwriteTransaction, ch c.StageChange) (c.StageWrite, error) {
+	loc := subjectLocation(ch.Subject)
+	if err := s.bound(loc); err != nil {
+		return c.StageWrite{}, err
+	}
 	if !validStageChange(ch) {
-		return c.Stage{}, ErrInvalidRequest
+		return c.StageWrite{}, ErrInvalidRequest
 	}
 	room := &RoomRecord{}
 	rec := record.NewRecordWithData(RoomKey(loc), room)
 	if err := tx.GetMulti(ctx, []record.Record{rec}); err != nil {
-		return c.Stage{}, err
+		return c.StageWrite{}, err
 	}
 	if !rec.Exists() {
-		return c.Stage{}, c.ErrNoRoom
+		return c.StageWrite{}, c.ErrNoRoom
 	}
 	var prev c.Stage
 	if room.Stage != nil {
 		prev = *room.Stage
 	}
 	if ch.Rev != prev.Rev {
-		return c.Stage{}, c.ErrStageConflict
+		return c.StageWrite{}, c.ErrStageConflict
 	}
 	now := s.now()
 	if err := stageTransition(prev, ch, now); err != nil {
-		return c.Stage{}, err
+		return c.StageWrite{}, err
 	}
 	st := c.Stage{OnAir: append([]string{}, ch.OnAir...), Rev: prev.Rev + 1, By: ch.By, At: now}
 	if ch.Prompt != nil {
@@ -127,8 +137,19 @@ func (s *Service) SetStageInTx(ctx context.Context, tx dal.ReadwriteTransaction,
 		tu.EndsAt = tu.EndsAt.UTC()
 		st.Turn = &tu
 	}
-	room.Stage = &st
-	return st, tx.Set(ctx, rec)
+	result := st
+	result.OnAir = slices.Clone(st.OnAir)
+	if st.Prompt != nil {
+		pr := *st.Prompt
+		result.Prompt = &pr
+	}
+	if st.Turn != nil {
+		tu := *st.Turn
+		result.Turn = &tu
+	}
+	return c.StageWrite{Stage: result, Apply: func(ctx context.Context) error {
+		return tx.Update(ctx, rec.Key(), []update.Update{update.ByFieldName("stage", st)})
+	}}, nil
 }
 
 // SetStage implements c.RoomStage.
@@ -161,9 +182,26 @@ func (s *Service) Stage(ctx context.Context, sub c.Subject) (*c.Stage, error) {
 	if err := s.bound(loc); err != nil {
 		return nil, err
 	}
-	room := &RoomRecord{}
-	err := s.ro(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
-		return tx.GetMulti(ctx, []record.Record{record.NewRecordWithData(RoomKey(loc), room)})
+	var out *c.Stage
+	err := s.ro(ctx, func(ctx context.Context, tx dal.ReadTransaction) (err error) {
+		out, err = readStage(ctx, tx, loc)
+		return err
 	})
-	return room.Stage, err
+	return out, err
+}
+
+func (s *Service) ReadStageInTx(ctx context.Context, tx dal.ReadSession, sub c.Subject) (*c.Stage, error) {
+	loc := subjectLocation(sub)
+	if err := s.bound(loc); err != nil {
+		return nil, err
+	}
+	return readStage(ctx, tx, loc)
+}
+
+func readStage(ctx context.Context, tx dal.ReadSession, loc Location) (*c.Stage, error) {
+	room := &RoomRecord{}
+	if err := tx.GetMulti(ctx, []record.Record{record.NewRecordWithData(RoomKey(loc), room)}); err != nil {
+		return nil, err
+	}
+	return room.Stage, nil
 }

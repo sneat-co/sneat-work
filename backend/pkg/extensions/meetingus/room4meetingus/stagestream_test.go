@@ -1011,3 +1011,56 @@ func TestOnAirLayoutRefusesUnbound(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestShowStreamUsesCurrentBroadcastConsentWithStaleStage(t *testing.T) {
+	e, sessions, _ := twoConnected(t, withRoomKind(RoomShow))
+	x, f := newStageStream(t, e)
+	e.setStage(stageChange(0, "u1", "u2"))
+	e.consent("u1", c.ConsentYes, "wording")
+	picture, err := x.Start(e.ctx, stageSubject, mark, target)
+	if err != nil || !slices.Equal(picture.Layout.OnAir, []string{sessions[0]}) {
+		t.Fatalf("initially only the first person consented: %+v %v", picture, err)
+	}
+	e.consent("u2", c.ConsentYes, "wording")
+	e.consent("u1", c.ConsentWithdrawn, "wording")
+	picture, err = x.Sync(e.ctx, stageSubject, mark)
+	if err != nil || !slices.Equal(picture.Layout.OnAir, []string{sessions[1]}) || !slices.Equal(f.sent()[0].Layout.OnAir, []string{sessions[1]}) {
+		t.Fatalf("withdrawn person still selected by stage: %+v %v", picture, err)
+	}
+	e.consent("u2", c.ConsentWithdrawn, "wording")
+	_, err = x.Sync(e.ctx, stageSubject, mark)
+	if !stoppedClosed(err, ErrNothingOnAir) || len(f.stopped()) != 1 {
+		t.Fatalf("last consent withdrawn: %v, stops %v", err, f.stopped())
+	}
+}
+
+func TestShowStreamOmitsExpiredTurnWhileStageCleanupIsPending(t *testing.T) {
+	e, sessions, _ := twoConnected(t, withRoomKind(RoomShow))
+	e.consent("u1", c.ConsentYes, "wording")
+	e.consent("u2", c.ConsentYes, "wording")
+	end := e.clk.Now().Add(time.Minute)
+	e.promptAndTurn(end)
+	x, _ := newStageStream(t, e)
+	picture, err := x.Start(e.ctx, stageSubject, mark, target)
+	if err != nil || !slices.Equal(picture.Layout.OnAir, sessions[:]) {
+		t.Fatalf("active turn: %+v %v", picture, err)
+	}
+	e.clk.Set(end)
+	picture, err = x.Sync(e.ctx, stageSubject, mark)
+	if err != nil || !slices.Equal(picture.Layout.OnAir, sessions[:1]) {
+		t.Fatalf("ended turn: %+v %v", picture, err)
+	}
+}
+
+func TestShowStreamStopsWhenConsentCannotBeRead(t *testing.T) {
+	e, _, _ := twoConnected(t, withRoomKind(RoomShow))
+	e.consent("u1", c.ConsentYes, "wording")
+	x, f, room := started(t, e)
+	e.db.mu.Lock()
+	e.db.fault = failNth("read", "/attendees/u1", 1)
+	e.db.mu.Unlock()
+	_, err := x.Sync(e.ctx, stageSubject, mark)
+	if !errors.Is(err, ErrStreamStopped) || !slices.Equal(f.stopped(), []string{room}) || len(f.sent()) != 0 {
+		t.Fatalf("unreadable consent: %v stops %v", err, f.stopped())
+	}
+}

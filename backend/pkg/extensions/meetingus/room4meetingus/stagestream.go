@@ -56,7 +56,7 @@ type OnAir struct {
 	Room    string         // the provider room name
 	Layout  p.StreamLayout // the on-air provider sessions, in stage order, and the overlay
 	Missing []string       // on-air user ids with no connection the provider lists
-	Removed []string       // on-air user ids left out: revoked or ejected
+	Removed []string       // on-air user ids left out: revoked, ejected or missing broadcast consent for a show
 	Rev     int            // the stage revision it was built from
 }
 
@@ -96,7 +96,8 @@ func onAirSessions(onAir []string, gate *GateRecord, present []p.PresentParticip
 
 // OnAirLayout builds the stream picture of the room's stored stage. In one
 // read transaction it reads the room record, its current epoch's gate and
-// the revocation of every on-air person; then the provider's presence. It
+// the revocation of every on-air person. Show rooms also read each person's
+// current broadcast consent in that transaction before reading provider presence. It
 // refuses (and so StageStream stops the stream):
 //   - a room without a record or gate: c.ErrNoRoom;
 //   - a gate made under another provider account or mode: errProvider, with
@@ -109,7 +110,8 @@ func onAirSessions(onAir []string, gate *GateRecord, present []p.PresentParticip
 //   - nobody on air connected and entitled: ErrNothingOnAir (with Missing
 //     and Removed filled in).
 //
-// A revoked or ejected person is left out (Removed) even when the stage
+// A show participant without affirmative broadcast consent is excluded.
+// A revoked or ejected person is also left out (Removed) even when the stage
 // still lists them and presence still shows them. The overlay is checked by
 // StreamLayout.Validate.
 //
@@ -125,9 +127,10 @@ func (s *Service) OnAirLayout(ctx context.Context, sub c.Subject, overlay string
 		return OnAir{}, err
 	}
 	room, gate := &RoomRecord{}, &GateRecord{}
-	revoked := map[string]bool{}
+	excluded := map[string]bool{}
+	showRoom := s.cf.products[loc.Product].Room == RoomShow
 	if err := s.ro(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
-		clear(revoked)
+		clear(excluded)
 		rec := record.NewRecordWithData(RoomKey(loc), room)
 		if err := tx.GetMulti(ctx, []record.Record{rec}); err != nil {
 			return err
@@ -136,9 +139,18 @@ func (s *Service) OnAirLayout(ctx context.Context, sub c.Subject, overlay string
 			return c.ErrNoRoom
 		}
 		recs := []record.Record{record.NewRecordWithData(EpochKey(loc, room.CurrentEpoch), gate)}
+		var revocations []record.Record
+		var attendees []attendeeRead
 		if room.Stage != nil && len(room.Stage.OnAir) <= c.MaxOnAir {
 			for _, uid := range room.Stage.OnAir {
-				recs = append(recs, record.NewRecordWithData(RevocationKey(loc, uid), &RevocationRecord{}))
+				rev := record.NewRecordWithData(RevocationKey(loc, uid), &RevocationRecord{})
+				revocations = append(revocations, rev)
+				recs = append(recs, rev)
+				if showRoom {
+					a := newAttendeeRead(loc, uid)
+					attendees = append(attendees, a)
+					recs = append(recs, a.rec)
+				}
 			}
 		}
 		if err := tx.GetMulti(ctx, recs); err != nil {
@@ -147,9 +159,16 @@ func (s *Service) OnAirLayout(ctx context.Context, sub c.Subject, overlay string
 		if !recs[0].Exists() {
 			return c.ErrNoRoom
 		}
-		for i, r := range recs[1:] {
+		for i, r := range revocations {
 			if r.Exists() {
-				revoked[room.Stage.OnAir[i]] = true
+				excluded[room.Stage.OnAir[i]] = true
+			}
+		}
+		for i, a := range attendees {
+			att := a.stored()
+			if att == nil || att.Removed != nil || att.Consents == nil || att.Consents.Broadcast == nil ||
+				att.Consents.Broadcast.Answer != c.ConsentYes || att.Consents.Broadcast.At.IsZero() || !idPattern.MatchString(att.Consents.Broadcast.Wording) {
+				excluded[room.Stage.OnAir[i]] = true
 			}
 		}
 		return nil
@@ -171,15 +190,18 @@ func (s *Service) OnAirLayout(ctx context.Context, sub c.Subject, overlay string
 	if len(room.Stage.OnAir) > c.MaxOnAir {
 		return out, ErrInvalidRequest
 	}
+	present, err := s.cf.transport.Presence(ctx, gate.RoomName)
+	if turn := room.Stage.Turn; showRoom && turn != nil && !s.now().Before(turn.EndsAt) {
+		excluded[turn.UserID] = true
+	}
 	var entitled []string
 	for _, uid := range room.Stage.OnAir {
-		if revoked[uid] || gate.ejectionOf(uid) >= 0 {
+		if excluded[uid] || gate.ejectionOf(uid) >= 0 {
 			out.Removed = append(out.Removed, uid)
 			continue
 		}
 		entitled = append(entitled, uid)
 	}
-	present, err := s.cf.transport.Presence(ctx, gate.RoomName)
 	if err != nil {
 		return out, err
 	}
