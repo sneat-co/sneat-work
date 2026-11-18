@@ -101,7 +101,7 @@ func (s *Service) PrepareStageInTx(ctx context.Context, tx dal.ReadwriteTransact
 	if err := s.bound(loc); err != nil {
 		return c.StageWrite{}, err
 	}
-	if !validStageChange(ch) {
+	if s.cf.products[loc.Product].Room == RoomPrivateConversation || !validStageChange(ch) {
 		return c.StageWrite{}, ErrInvalidRequest
 	}
 	room := &RoomRecord{}

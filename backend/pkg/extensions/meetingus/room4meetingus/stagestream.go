@@ -126,6 +126,9 @@ func (s *Service) OnAirLayout(ctx context.Context, sub c.Subject, overlay string
 	if err := s.bound(loc); err != nil {
 		return OnAir{}, err
 	}
+	if s.cf.products[loc.Product].Room == RoomPrivateConversation {
+		return OnAir{}, ErrInvalidRequest
+	}
 	room, gate := &RoomRecord{}, &GateRecord{}
 	excluded := map[string]bool{}
 	showRoom := s.cf.products[loc.Product].Room == RoomShow

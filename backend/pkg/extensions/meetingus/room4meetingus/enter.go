@@ -435,12 +435,17 @@ func (e *entry) tx1(ctx context.Context) (st step, err error) {
 		}
 		room := &RoomRecord{}
 		roomRec := record.NewRecordWithData(RoomKey(e.loc), room)
-		meetingKey := dbo4meetingus.NewMeetingKey(e.loc.SpaceID, e.b.Meetings.ExtensionID(), e.loc.MeetingID)
-		meetingRec := record.NewRecordWithData(meetingKey, e.b.Meetings.NewRecordData())
+		meetingRec, err := e.canonicalRecord()
+		if err != nil {
+			return err
+		}
 		rev := &RevocationRecord{}
 		revRec := record.NewRecordWithData(RevocationKey(e.loc, e.req.UserID), rev)
 		if err := tx.GetMulti(ctx, []record.Record{roomRec, meetingRec, revRec}); err != nil {
 			return err
+		}
+		if e.b.Room == RoomPrivateConversation && !meetingRec.Exists() {
+			return errStorage
 		}
 		if revRec.Exists() { // revoked (C3): the revocation's reason on every path, nothing allocated
 			r := revokedReason(rev.Reason)
@@ -1018,4 +1023,16 @@ func (e *entry) abandon(ctx context.Context, epoch int, r c.Reason, notIssued bo
 		logus.Errorf(ctx, "meetingus room: abandoned admission not recorded: session=%s attempt=%s reason=%s", e.loc.MeetingID, e.id, r)
 	}
 	return res
+}
+
+func (e *entry) canonicalRecord() (record.Record, error) {
+	if e.b.ExistingSubject != nil {
+		key, err := e.b.ExistingSubject(e.loc)
+		if err != nil || key == nil {
+			return nil, ErrInvalidRequest
+		}
+		return record.NewRecordWithData(key, &struct{}{}), nil
+	}
+	key := dbo4meetingus.NewMeetingKey(e.loc.SpaceID, e.b.Meetings.ExtensionID(), e.loc.MeetingID)
+	return record.NewRecordWithData(key, e.b.Meetings.NewRecordData()), nil
 }

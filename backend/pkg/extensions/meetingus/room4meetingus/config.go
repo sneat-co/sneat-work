@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/facade4meetingus"
@@ -114,6 +115,9 @@ type ProductBinding struct {
 	Authority c.EntryAuthority
 	Schedule  c.ScheduleSource
 	Meetings  facade4meetingus.RecordFactory
+	// ExistingSubject returns the canonical, product-owned group for an isolated
+	// conversation. Its record must already exist and is never created by the room.
+	ExistingSubject func(Location) (*record.Key, error)
 	// Agenda is the product's agenda plan (F16b). Optional: without it the
 	// room serves no agenda for the product (roomagenda4meetingus).
 	Agenda c.AgendaPlanSource
@@ -173,11 +177,13 @@ const (
 	RoomGroup RoomKind = ""
 	// RoomShow is the show room: p.ShowProfile, p.MaxShowConnections.
 	RoomShow RoomKind = "show"
+	// RoomPrivateConversation only admits in-process product decisions and has no recording or streaming surface.
+	RoomPrivateConversation RoomKind = "private_conversation"
 )
 
-// Validate accepts only RoomGroup and RoomShow.
+// Validate recognises the supported room kinds.
 func (k RoomKind) Validate() error {
-	if k != RoomGroup && k != RoomShow {
+	if k != RoomGroup && k != RoomShow && k != RoomPrivateConversation {
 		return ErrInvalidConfig
 	}
 	return nil
@@ -425,8 +431,7 @@ func (cf *config) validate() error {
 		within(cf.confirm, max(5*time.Second, cf.readback), 5*time.Minute) && within(cf.settle, time.Second, time.Minute) && cf.limiter != nil &&
 		within(cf.sweep, 5*time.Second, 10*time.Minute)
 	for id, b := range cf.products {
-		ok = ok && productPattern.MatchString(string(id)) && id != UnservedProduct && b.Authority != nil && b.Schedule != nil && b.Meetings != nil &&
-			b.Meetings.ExtensionID() == id && (!b.ConsentMemberStatusVisible || b.Disclosure != nil && b.Roster != nil) &&
+		ok = ok && productPattern.MatchString(string(id)) && id != UnservedProduct && b.Authority != nil && b.Schedule != nil && b.validSubject() && (!b.ConsentMemberStatusVisible || b.Disclosure != nil && b.Roster != nil) &&
 			b.Kinds.Validate() == nil && b.Room.Validate() == nil
 	}
 	if !ok {
@@ -444,4 +449,11 @@ func sleepTimer(ctx context.Context, d time.Duration) error {
 	case <-t.C:
 		return nil
 	}
+}
+
+func (b ProductBinding) validSubject() bool {
+	if b.Room == RoomPrivateConversation {
+		return b.InProcessOnly && b.ExistingSubject != nil && b.Meetings == nil && b.Disclosure == nil && b.Agenda == nil && b.Roster == nil && !b.ConsentMemberStatusVisible
+	}
+	return b.ExistingSubject == nil && b.Meetings != nil && b.Meetings.ExtensionID() == b.Product
 }
