@@ -192,3 +192,34 @@ func TestSpeakerShortAuthorityDecision(t *testing.T) {
 		})
 	}
 }
+
+func TestSpeakerEntryCannotCrossTurnsForSamePerson(t *testing.T) {
+	for _, seam := range []string{"before mint", "after mint"} {
+		t.Run(seam, func(t *testing.T) {
+			e := speakerEnv(t)
+			end := tStart.Add(5 * time.Minute)
+			e.promptAndTurn(end)
+			e.consent("u2", c.ConsentYes, "broadcast-v1")
+			replace := func() {
+				st := e.setStage(c.StageChange{Subject: stageSubject, Rev: 2, By: "u1", OnAir: []string{"u1"},
+					Prompt: &c.StagePrompt{PromptID: "p2", UserID: "u2", QuestionID: "q1"}})
+				e.setStage(c.StageChange{Subject: stageSubject, Rev: st.Rev, By: "u1", OnAir: []string{"u1", "u2"},
+					Turn: &c.StageTurn{UserID: "u2", PromptID: "p2", EndsAt: end}})
+			}
+			wantTokens := e.tr.tokens.Load()
+			if seam == "before mint" {
+				e.svc.hooks.afterTx1 = replace
+			} else {
+				e.svc.hooks.afterMint = replace
+				wantTokens++
+			}
+			e.refusedWith("u2", 2, c.ReasonTurnRequired)
+			e.svc.hooks.afterTx1, e.svc.hooks.afterMint = nil, nil
+			e.refusedWith("u2", 2, c.ReasonTurnRequired)
+			if got := e.tr.tokens.Load(); got != wantTokens {
+				t.Fatalf("provider issued %d tokens, want %d", got, wantTokens)
+			}
+			e.mustAdmit("u2", 3)
+		})
+	}
+}

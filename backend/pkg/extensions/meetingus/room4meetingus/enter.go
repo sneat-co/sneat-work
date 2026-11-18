@@ -84,6 +84,8 @@ type entry struct {
 	// owner: this execution created the admission in tx1. Only the owner
 	// advances or settles it; any other execution of the same request reports.
 	owner bool
+	// The accepted invitation observed by the committed first transaction.
+	turnPromptID string
 	// budget is the per-room budget decision of this request: charged at most
 	// ONCE per request, on the first tx1 attempt that reaches it, and reused by
 	// every retry of tx1 (a transaction retry never spends a second unit).
@@ -117,12 +119,13 @@ func (e *entry) roomBudget(ctx context.Context) budgetDecision {
 
 // step is what one transaction decided. done means Enter returns res now.
 type step struct {
-	done       bool
-	res        EnterResult
-	epoch      int
-	adm        AdmissionRecord
-	gate       GateRecord
-	checkSlots bool // every slot looks busy: decide them against a presence snapshot (ruling R2-M2)
+	done         bool
+	res          EnterResult
+	epoch        int
+	turnPromptID string
+	adm          AdmissionRecord
+	gate         GateRecord
+	checkSlots   bool // every slot looks busy: decide them against a presence snapshot (ruling R2-M2)
 	// checkPeers: an entry during the extension: a snapshot must show
 	// another participant still in the room (alias is the requester's).
 	checkPeers bool
@@ -314,6 +317,7 @@ func (e *entry) run(ctx context.Context) EnterResult {
 		return s1.res
 	}
 	e.owner = true
+	e.turnPromptID = s1.turnPromptID
 	if _, err := e.ensureProvider(ctx, s1.epoch); err != nil {
 		var ce *closedError
 		if errors.As(err, &ce) {
@@ -407,6 +411,7 @@ func (e *entry) tx1(ctx context.Context) (st step, err error) {
 		if err != nil {
 			return err
 		}
+		st.turnPromptID = v.turn.PromptID
 		var wait time.Duration
 		var excluded bool
 		v.reason, excluded = pressVerdict(v, now)
@@ -683,6 +688,9 @@ func (e *entry) recheck(v verdict, adm *AdmissionRecord, gate *GateRecord, now t
 	if r := recheck(v, adm, gate, now, e.reconnect); r != "" {
 		return r
 	}
+	if v.turn.PromptID != e.turnPromptID {
+		return c.ReasonTurnRequired
+	}
 	if gate.Account != e.s.cf.account || gate.Mode != string(e.s.cf.mode) {
 		// a token from this account cannot open a room of another (review 2
 		// minor 4); the sweep logs and counts the mismatch
@@ -717,7 +725,7 @@ func recheck(v verdict, adm *AdmissionRecord, gate *GateRecord, now time.Time, r
 // see shortHorizon), else decision_expired.
 func tokenCap(adm *AdmissionRecord, v verdict, gate *GateRecord, now time.Time) (time.Time, c.Reason) {
 	at, _ := earliest(adm.DecisionValidUntil, v.dec.ValidUntil, gate.ClosesAt)
-	if at.Equal(v.turnEndsAt) {
+	if at.Equal(v.turn.EndsAt) {
 		return at, c.ReasonTurnRequired
 	}
 	edge := gate.EndsAt
