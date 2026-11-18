@@ -391,11 +391,14 @@ func TestSyncStopsEarlierRoom(t *testing.T) {
 		t.Fatal(x.live)
 	}
 	f.stopErr = nil
-	if _, err := x.Sync(e.ctx, stageSubject, mark); err != nil {
+	// Failed cleanup anywhere in the location now gates the next send.
+	// Sync clears tracked streams and requires an explicit Start.
+	updates := len(f.sent())
+	if _, err := x.Sync(e.ctx, stageSubject, mark); !errors.Is(err, ErrStreamStopped) {
 		t.Fatal(err)
 	}
-	if !slices.Equal(f.stopped(), []string{"earlier-room", "earlier-room"}) || !slices.Equal(x.live[loc], []string{room}) {
-		t.Fatal(f.stopped(), x.live)
+	if !slices.Equal(f.stopped(), []string{"earlier-room", room, "earlier-room"}) || len(x.live[loc]) != 0 || len(f.sent()) != updates {
+		t.Fatal(f.stopped(), x.live, f.sent())
 	}
 }
 

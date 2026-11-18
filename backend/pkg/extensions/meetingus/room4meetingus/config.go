@@ -111,10 +111,18 @@ func (e *RateLimitedError) Is(target error) bool { return target == ErrRateLimit
 // ProductBinding binds one product's ports. Meetings is the product's
 // canonical meeting record factory; its ExtensionID must equal Product.
 type ProductBinding struct {
-	Product   coretypes.ExtID
-	Authority c.EntryAuthority
-	Schedule  c.ScheduleSource
-	Meetings  facade4meetingus.RecordFactory
+	// RequireBroadcastConsent excludes every on-air participant without valid
+	// affirmative broadcast consent. This trusted, nonstored product binding
+	// cannot be overridden by a request. False preserves absent-consent behavior
+	// for noncallers; present withdrawal/removal/malformed consent always excludes.
+	RequireBroadcastConsent bool
+	// TurnExpiry opts this product into atomic turn-deadline scheduling and
+	// product-owned cleanup. Nil preserves the existing lifecycle behavior.
+	TurnExpiry c.TurnExpiryPreparer
+	Product    coretypes.ExtID
+	Authority  c.EntryAuthority
+	Schedule   c.ScheduleSource
+	Meetings   facade4meetingus.RecordFactory
 	// ExistingSubject returns the canonical, product-owned group for an isolated
 	// conversation. Its record must already exist and is never created by the room.
 	ExistingSubject func(Location) (*record.Key, error)
@@ -226,7 +234,10 @@ type IntentFailure struct {
 // storage failure: client cancellation cannot fail it, the write runs
 // detached). The binding enqueues a delayed host task (the IntentFailure is
 // its whole payload) that, once storage recovers, calls
-// Service.SettleIntentFailure until it returns nil or ErrInvalidRequest.
+// Service.SettleIntentFailureOutcome until it returns a nil error. Its explicit
+// InvalidRequest outcome is terminal; every nonnil error retries, including
+// infrastructure errors wrapping ErrInvalidRequest. The legacy sentinel alone
+// is not terminal evidence.
 // That operation asks the product authority and records the outcome; the
 // binding itself never records anything and never treats the requester as
 // verified (plan R4.1 ruling 2: an unverified requester never forces review).

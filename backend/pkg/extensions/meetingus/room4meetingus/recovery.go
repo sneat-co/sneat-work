@@ -57,10 +57,36 @@ var (
 //
 // ErrInvalidRequest (a malformed failure, an unbound product, a request id
 // already used for another room, a press more than MaxRecoverySkew ahead) is
-// final: never retry it. RequesterVerified is never trusted: a failure
+// final when produced by validation. Storage errors retain their cause and
+// wrap ErrServiceUnavailable even if that cause is ErrInvalidRequest; transport
+// consumers should use SettleIntentFailureOutcome, never sentinel inference.
+// RequesterVerified is never trusted: a failure
 // claiming it is invalid. The payload is not signed: the host must accept it
 // only from its own IntentRecovery hook (see the README).
 func (s *Service) SettleIntentFailure(ctx context.Context, f IntentFailure) (StatusResult, error) {
+	outcome, err := s.SettleIntentFailureOutcome(ctx, f)
+	if err != nil {
+		return StatusResult{}, err
+	}
+	if outcome.InvalidRequest {
+		return StatusResult{}, ErrInvalidRequest
+	}
+	return outcome.Status, nil
+}
+
+// IntentSettlementOutcome distinguishes owning terminal validation facts from
+// errors. InvalidRequest is true only for direct input validation or an actual
+// attempt belonging to another location. It is never inferred from an error.
+// Status and InvalidRequest are mutually exclusive; every error returns zero.
+type IntentSettlementOutcome struct {
+	Status         StatusResult
+	InvalidRequest bool
+}
+
+// SettleIntentFailureOutcome is the transport-facing settlement API. A nil error
+// is terminal (including InvalidRequest); every error must remain retryable.
+// Infrastructure errors can wrap ErrInvalidRequest: never classify by sentinel.
+func (s *Service) SettleIntentFailureOutcome(ctx context.Context, f IntentFailure) (IntentSettlementOutcome, error) {
 	b, ok := s.cf.products[f.Product]
 	user, req, cut := strings.Cut(f.AttemptID, "~")
 	loc := Location{Product: f.Product, SpaceID: f.SpaceID, MeetingID: f.MeetingID}
@@ -68,12 +94,14 @@ func (s *Service) SettleIntentFailure(ctx context.Context, f IntentFailure) (Sta
 	switch {
 	case !ok || !loc.valid() || !cut || user != f.UserID || !idPattern.MatchString(user) || !requestIDPattern.MatchString(req) ||
 		f.Role != c.RoleParticipant || f.RequesterVerified || f.At.IsZero() || f.At.After(now.Add(MaxRecoverySkew)):
-		return StatusResult{}, ErrInvalidRequest
+		return IntentSettlementOutcome{InvalidRequest: true}, nil
 	case f.At.After(now):
-		return StatusResult{}, fmt.Errorf("%w: %w", ErrServiceUnavailable, errClockAhead)
+		return IntentSettlementOutcome{}, fmt.Errorf("%w: %w", ErrServiceUnavailable, errClockAhead)
 	}
 	var res StatusResult
+	var invalid bool
 	err := s.rw(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		res, invalid = StatusResult{}, false
 		att := &AttemptRecord{}
 		rec := record.NewRecordWithData(AttemptKey(f.AttemptID), att)
 		if err := tx.GetMulti(ctx, []record.Record{rec}); err != nil {
@@ -82,7 +110,8 @@ func (s *Service) SettleIntentFailure(ctx context.Context, f IntentFailure) (Sta
 		if rec.Exists() {
 			switch {
 			case att.location() != loc:
-				return ErrInvalidRequest
+				invalid = true
+				return nil
 			case att.terminal():
 				res = attemptStatus(att)
 				return nil
@@ -107,13 +136,10 @@ func (s *Service) SettleIntentFailure(ctx context.Context, f IntentFailure) (Sta
 		res = attemptStatus(att)
 		return nil
 	})
-	switch {
-	case errors.Is(err, ErrInvalidRequest):
-		return StatusResult{}, err
-	case err != nil:
-		return StatusResult{}, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+	if err != nil {
+		return IntentSettlementOutcome{}, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 	}
-	return res, nil
+	return IntentSettlementOutcome{Status: res, InvalidRequest: invalid}, nil
 }
 
 // decidePress is tx1's decision about a press at `at` (reads only): the

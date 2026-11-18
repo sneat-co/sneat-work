@@ -65,7 +65,11 @@ func (s *Service) ScheduleChangedInTx(ctx context.Context, tx dal.ReadwriteTrans
 	if gateRec.Exists() && !ch.Cancelled && gate.liveAt(s.now()) && ch.Revision != gate.OccurrenceRevision {
 		return &c.RoomOpenError{ClosesAt: gate.ClosesAt}
 	}
-	return tx.Set(ctx, sweepRecord(loc, room.CurrentEpoch, s.now()))
+	queued, err := s.prepareSweepTrigger(ctx, tx, loc, room.CurrentEpoch, s.now())
+	if err != nil {
+		return err
+	}
+	return tx.Set(ctx, queued)
 }
 
 // ScheduleChanged implements c.RoomLifecycle: it sweeps the room now.
@@ -104,7 +108,11 @@ func (s *Service) revokeInTx(ctx context.Context, tx dal.ReadwriteTransaction, r
 	*rev = RevocationRecord{UserID: r.UserID, Reason: reason, RevokedAt: now}
 	writes := []record.Record{revRec}
 	if roomRec.Exists() && room.CurrentEpoch >= 1 {
-		writes = append(writes, sweepRecord(loc, room.CurrentEpoch, now))
+		queued, err := s.prepareSweepTrigger(ctx, tx, loc, room.CurrentEpoch, now)
+		if err != nil {
+			return false, err
+		}
+		writes = append(writes, queued)
 	}
 	err := tx.SetMulti(ctx, writes)
 	return err == nil, err

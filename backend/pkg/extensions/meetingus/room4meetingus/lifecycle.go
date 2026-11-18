@@ -295,13 +295,17 @@ func sweepRecord(loc Location, epoch int, at time.Time) record.Record {
 
 // SweepOutcome is what one sweep of an epoch did.
 type SweepOutcome struct {
-	Epoch       int
-	State       GateState
-	CloseReason CloseReason
-	Transitions int // lifecycle transitions made (open -> closing, closing -> closed)
-	Ejected     int // revoked participants confirmed gone
-	Retired     int // credentials retired by the sweep's readback
-	Failed      bool
+	// TurnsExpired counts committed product expiry plans. CleanupPending means
+	// some product cleanup remains unresolved, with no durable retry target implied.
+	TurnsExpired   int
+	CleanupPending bool
+	Epoch          int
+	State          GateState
+	CloseReason    CloseReason
+	Transitions    int // lifecycle transitions made (open -> closing, closing -> closed)
+	Ejected        int // revoked participants confirmed gone
+	Retired        int // credentials retired by the sweep's readback
+	Failed         bool
 	// AccountMismatch: the epoch's room belongs to another provider account
 	// or mode; no provider step ran (review minor 7, review 2 minor 4).
 	AccountMismatch bool
@@ -390,7 +394,7 @@ func (s *Service) sweepEpoch(ctx context.Context, loc Location, epoch int) (Swee
 			return out, err
 		}
 	}
-	out.State, out.CloseReason, out.NextDue = g.State, g.CloseReason, s.queueDue(g, s.now())
+	out.State, out.CloseReason = g.State, g.CloseReason
 	return out, nil
 }
 
@@ -398,28 +402,31 @@ func (s *Service) sweepEpoch(ctx context.Context, loc Location, epoch int) (Swee
 // record, the gate and (for an open gate) the product schedule and the
 // room's revocations, applies the transitions due and what the provider step
 // found, and writes the gate (if it changed) and the work-queue record (its
-// next due time, or its deletion once the epoch is closed). A missing gate
-// removes the record and returns nil.
+// next due time, or deletion once all obligations are consumed). An optional
+// product expiry plan reads before every write. Closed/missing gates retain a
+// matching current room turn obligation; a missing gate still returns nil.
 func (s *Service) advance(ctx context.Context, b ProductBinding, loc Location, epoch int, work providerWork, out *SweepOutcome) (*GateRecord, error) {
 	var res *GateRecord
 	transitions, ejected := 0, 0
+	var nextDue time.Time
+	var expired, pending bool
 	err := s.rw(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		res, transitions, ejected = nil, 0, 0
+		nextDue, expired, pending = time.Time{}, false, false
 		idx := &SweepRecord{}
 		gate := &GateRecord{}
 		idxRec, gateRec := record.NewRecordWithData(SweepKey(loc, epoch), idx), record.NewRecordWithData(EpochKey(loc, epoch), gate)
 		if err := tx.GetMulti(ctx, []record.Record{idxRec, gateRec}); err != nil {
 			return err
 		}
-		if !gateRec.Exists() {
-			if idxRec.Exists() {
-				return tx.Delete(ctx, idxRec.Key())
-			}
-			return nil
-		}
 		now := s.now()
+		turnDue, plan, didExpire, err := s.prepareDueTurn(ctx, tx, b, loc, epoch, now)
+		if err != nil {
+			return err
+		}
+		expired, pending = didExpire, didExpire && plan.CleanupPending
 		in := lifecycleInput{work: work}
-		if gate.State == GateOpen {
+		if gateRec.Exists() && gate.State == GateOpen {
 			in.sched = s.lifecycleSchedule(ctx, tx, b, loc)
 			var err error
 			if in.revoked, err = readRevocations(ctx, tx, loc, gate); err != nil {
@@ -427,7 +434,10 @@ func (s *Service) advance(ctx context.Context, b ProductBinding, loc Location, e
 			}
 		}
 		before := gate.State
-		changed := s.applyLifecycle(gate, in, now, &ejected)
+		changed := false
+		if gateRec.Exists() {
+			changed = s.applyLifecycle(gate, in, now, &ejected)
+		}
 		if gate.State != before {
 			transitions++
 		}
@@ -436,9 +446,24 @@ func (s *Service) advance(ctx context.Context, b ProductBinding, loc Location, e
 			w := &gateWrite{gate: gate, rec: gateRec}
 			writes = append(writes, w.records(loc, now)...)
 		}
-		g := *gate
-		res = &g
-		due := s.queueDue(gate, now)
+		due := turnDue
+		if gateRec.Exists() {
+			g := *gate
+			res = &g
+			due = earlierDue(s.queueDue(gate, now), turnDue)
+		}
+		// A future trigger has not yet been consumed. Preserve it, but never
+		// retain an already-consumed past due key and spin Tick forever.
+		if b.TurnExpiry != nil && idxRec.Exists() && idx.DueAt.After(now) {
+			due = earlierDue(due, idx.DueAt)
+		}
+		nextDue = due
+		// All product, schedule and revocation reads are complete before Apply.
+		if expired {
+			if err := plan.Write.Apply(ctx); err != nil {
+				return err
+			}
+		}
 		switch {
 		case due.IsZero() && idxRec.Exists():
 			if err := tx.SetMulti(ctx, writes); err != nil {
@@ -456,6 +481,12 @@ func (s *Service) advance(ctx context.Context, b ProductBinding, loc Location, e
 	}
 	out.Transitions += transitions
 	out.Ejected += ejected
+	out.NextDue = nextDue
+	if expired {
+		out.TurnsExpired++
+		out.CleanupPending = out.CleanupPending || pending
+		s.notifyStageInvalidation(ctx, c.Subject{Product: loc.Product, SpaceID: loc.SpaceID, MeetingID: loc.MeetingID})
+	}
 	return res, nil
 }
 
@@ -682,12 +713,16 @@ const (
 
 // TickResult is what one Tick did.
 type TickResult struct {
-	Swept       int
-	Transitions int
-	Closed      int
-	Ejected     int
-	Retired     int
-	Failures    int
+	TurnsExpired int
+	// CleanupPending counts committed safety cleanups with unresolved product
+	// cleanup; the queue does not durably correlate those pending targets.
+	CleanupPending int
+	Swept          int
+	Transitions    int
+	Closed         int
+	Ejected        int
+	Retired        int
+	Failures       int
 	// Deferred counts rows whose sweep failed and were re-dated with backoff.
 	Deferred int
 	// Parked counts rows dead-lettered by this Tick (invalid, or past
@@ -801,6 +836,10 @@ func (s *Service) tickRow(ctx context.Context, r sweepRow, res *TickResult) {
 	}
 	out, err := s.sweepEpoch(ctx, loc, r.Epoch)
 	res.Swept++
+	res.TurnsExpired += out.TurnsExpired
+	if out.CleanupPending {
+		res.CleanupPending++
+	}
 	res.Transitions, res.Ejected, res.Retired = res.Transitions+out.Transitions, res.Ejected+out.Ejected, res.Retired+out.Retired
 	if out.State == GateClosed && out.Transitions > 0 {
 		res.Closed++
@@ -951,6 +990,12 @@ func (s *Service) restoreRow(ctx context.Context, r sweepRow, reset bool) int {
 		}
 		n = 1
 		if liveRec.Exists() {
+			// A restored overdue obligation must not be postponed by a newer turn.
+			if s.cf.products[coretypes.ExtID(live.Product)].TurnExpiry != nil && live.DueAt.After(s.now()) {
+				live.DueAt = s.now()
+				live.Due = dueKey(live.Product, live.DueAt, r.id)
+				return tx.Set(ctx, liveRec)
+			}
 			return nil // a trigger re-queued the epoch meanwhile: its row stands
 		}
 		row := *parked

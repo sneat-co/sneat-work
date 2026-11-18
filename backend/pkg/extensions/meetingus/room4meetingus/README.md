@@ -1031,3 +1031,55 @@ the deterministic `joinEpoch` read fault of R3-m3).
 100% coverage is checked per line, not by the rounded total: run the
 coverage of the touched packages 20 times and grep each profile for a block
 with count 0 (`awk '$NF==0'`); none may appear in any run (R3-m3).
+
+
+### Recovering a known show after a restart
+
+The host supplies an authorized show subject to `StageStream.RecoverKnownLocation`.
+In one read transaction, Meetingus checks the room, every allocated epoch (up to
+eight), its configured provider account and mode, and each reciprocal locator.
+Only after every check succeeds does it request a stream stop for each exact
+room. Missing or inconsistent records keep Start and Sync blocked on this
+coordinator until an explicit retry succeeds. Success counts confirmed stop
+requests, including rooms that were already idle. Ordinary group rooms and
+private follow-ups are excluded from recovery. The host owns discovery of
+affected shows and coordination between processes using the same provider.
+
+### Optional product turn expiry
+
+`ProductBinding.TurnExpiry` is nil by default. An installed trusted
+`contract4meetingus.TurnExpiryPreparer` prepares the full product-owned expiry
+in the supplied transaction: all reads before writes, no nested transaction,
+no provider calls. The expected snapshot is detached and fenced by current
+epoch, stage revision and turn identity. The resulting stage removes only the
+expired caller and turn, preserves the prompt and other on-air people, advances
+the revision once and attributes the automatic action to the owning extension
+ID. The product must independently verify its accepted identity and prepare its
+other owning writes; this hook grants no user or Calendar authority.
+
+For opted-in products, a stage mutation carrying a turn queues immediate work
+atomically. Sweep consumes that trigger and persists the minimum remaining gate
+and turn deadline. Immediate preparation preserves eligibility by commit, not
+identical minimum timestamps across independently prepared plans. A restart
+before the first Tick still leaves ready work. Future deadlines are computed by
+Sweep, and a consumed past key is not retained as a busy loop. Closed or missing
+provider gates cannot discard a matching current turn's product cleanup.
+
+A stage and attendee mutation sharing the same epoch queue must use
+`RoomStageAttendeePreparer.PrepareStageAndAttendeeChangesInTx`. It prepares one
+combined write-only, once/error-cached `StageWrite`, including one queue write.
+Do not Apply independently prepared queue-owning plans together: duplicate
+whole-document queue paths are not composable. Standalone APIs remain available;
+there is no public suppression switch or hidden transaction-pointer cache.
+
+`SweepOutcome.CleanupPending` and `TickResult.CleanupPending` explicitly report
+committed safety cleanup with unresolved product cleanup. They are not durable
+retry targets: after Turn is removed, the epoch queue has no user/prompt
+correlation. Resolving that case autonomously remains a separate owning design
+gate. Infrastructure failures roll back and retain the turn for existing sweep
+backoff and parked-row recovery. No new queue payload or stored fields are added.
+
+Host product binding, authenticated Tick scheduling, cadence/lateness and
+monitoring remain required. A due row alone is not precise wall-clock execution.
+This source does not claim provider disconnection, token invalidation, durable
+unknown-outcome cleanup, or production activation.
