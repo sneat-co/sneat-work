@@ -16,6 +16,11 @@ import (
 const (
 	// MaxGroupConnections is the group room connection cap.
 	MaxGroupConnections = 12
+	// MaxShowConnections is the show room connection cap (askstage spec
+	// show-length-limit, REQ room-size: the host, the caller on air and
+	// backstage). It is below MaxGroupConnections, so a show profile is a
+	// valid group-shaped profile.
+	MaxShowConnections = 10
 	// MaxTokenLifetime is the hard cap on a token's validity (expiry minus not-before).
 	MaxTokenLifetime = 2 * time.Minute
 	// DefaultTokenLifetime applies when a request leaves Expires zero.
@@ -165,6 +170,13 @@ type RoomProfile struct {
 // GroupProfile is the profile of the reusable group room.
 func GroupProfile(expiresAt time.Time) RoomProfile {
 	return RoomProfile{Private: true, MaxConnections: MaxGroupConnections, ExpiresAt: expiresAt, EjectAtExpiry: true, EnforceUniqueUserIDs: true}
+}
+
+// ShowProfile is GroupProfile with the show cap of MaxShowConnections.
+func ShowProfile(expiresAt time.Time) RoomProfile {
+	p := GroupProfile(expiresAt)
+	p.MaxConnections = MaxShowConnections
+	return p
 }
 
 // Validate checks the profile is the permitted group profile.
