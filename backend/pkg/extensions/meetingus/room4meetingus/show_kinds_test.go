@@ -93,9 +93,6 @@ func TestKindsArePerProductBinding(t *testing.T) {
 		e := newShowEnv(t)
 		e.showAuth.Decide(kindDecision(k))
 		if res := e.enterAt(showLoc, "u1", 1); res.Outcome != OutcomeAdmitted {
-			if k == c.KindSpeaker && res.Reason != c.ReasonAuthorityUnavailable {
-				continue // a speaker is further checked by the stage (later slice)
-			}
 			t.Fatalf("%s: %+v", k, res)
 		}
 		var adm AdmissionRecord
@@ -195,6 +192,18 @@ func TestAuthorizeMemberUsesTheBoundBinding(t *testing.T) {
 	other := Location{Product: "other", SpaceID: space, MeetingID: meetingID}
 	if _, ok, err := check(ProductBinding{Product: "other", Authority: e.showAuth, Kinds: c.ShowKinds()}, other); ok || err != nil {
 		t.Fatal(ok, err)
+	}
+	// A same-product binding must still use the registered authority and kinds.
+	alternate := roomtest.NewAuthority(c.EntryDecision{})
+	e.showAuth.Decide(func(c.EntryQuery) (c.EntryDecision, error) {
+		return c.EntryDecision{Reason: c.ReasonNotFound}, nil
+	})
+	alternate.Decide(kindDecision(c.KindMember))
+	substituted := show
+	substituted.Authority = alternate
+	substituted.Kinds = c.GroupKinds()
+	if _, ok, err := check(substituted, showLoc); ok || err != nil || len(alternate.Queries()) != 0 {
+		t.Fatalf("same-product binding replaced the registered authority: ok=%v, err=%v", ok, err)
 	}
 	// group kinds through commitius's own binding still work
 	e.auth.Decide(kindDecision(c.KindMember))
