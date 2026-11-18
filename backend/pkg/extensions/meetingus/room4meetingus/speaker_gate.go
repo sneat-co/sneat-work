@@ -24,7 +24,7 @@ func speakerGate(ctx context.Context, tx dal.ReadTransaction, loc Location, user
 		return c.StageTurn{}, "", err
 	}
 	if !roomRec.Exists() || room.Stage == nil || room.Stage.Turn == nil ||
-		room.Stage.Turn.UserID != userID || !now.Before(room.Stage.Turn.EndsAt) {
+		room.Stage.Turn.UserID != userID || !idPattern.MatchString(room.Stage.Turn.PromptID) || !now.Before(room.Stage.Turn.EndsAt) {
 		return c.StageTurn{}, c.ReasonTurnRequired, nil
 	}
 	if a := att.stored(); a == nil || a.Consents == nil || a.Consents.Broadcast == nil ||

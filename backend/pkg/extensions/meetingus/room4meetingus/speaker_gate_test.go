@@ -223,3 +223,18 @@ func TestSpeakerEntryCannotCrossTurnsForSamePerson(t *testing.T) {
 		})
 	}
 }
+
+func TestSpeakerNeedsIdentifiableStoredTurn(t *testing.T) {
+	e := speakerEnv(t)
+	e.promptAndTurn(tStart.Add(5 * time.Minute))
+	e.consent("u2", c.ConsentYes, "broadcast-v1")
+	var room RoomRecord
+	if !e.get(RoomKey(loc), &room) {
+		t.Fatal("missing room")
+	}
+	for i, id := range []string{"", "invalid/prompt"} {
+		room.Stage.Turn.PromptID = id
+		e.put(RoomKey(loc), &room)
+		e.refusedWith("u2", i+2, c.ReasonTurnRequired)
+	}
+}
