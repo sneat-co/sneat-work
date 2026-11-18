@@ -75,6 +75,10 @@ func (s *Service) PrepareConsentInTx(ctx context.Context, tx dal.ReadwriteTransa
 // when the record is initially absent, consent and removal cannot overwrite
 // each other. All validation and reads precede every write.
 func (s *Service) PrepareAttendeeChangesInTx(ctx context.Context, tx dal.ReadwriteTransaction, changes c.AttendeeChanges) (c.AttendeeWrite, error) {
+	return s.prepareAttendeeChangesInTx(ctx, tx, changes, true)
+}
+
+func (s *Service) prepareAttendeeChangesInTx(ctx context.Context, tx dal.ReadwriteTransaction, changes c.AttendeeChanges, queue bool) (c.AttendeeWrite, error) {
 	ch, r := changes.Consent, changes.Removal
 	if ch == nil && r == nil {
 		return c.AttendeeWrite{}, ErrInvalidRequest
@@ -128,8 +132,12 @@ func (s *Service) PrepareAttendeeChangesInTx(ctx context.Context, tx dal.Readwri
 		if !revRec.Exists() {
 			*rev = RevocationRecord{UserID: userID, Reason: reason, RevokedAt: s.now()}
 			writes = append(writes, revRec)
-			if roomRec.Exists() && room.CurrentEpoch >= 1 {
-				writes = append(writes, sweepRecord(loc, room.CurrentEpoch, rev.RevokedAt))
+			if queue && roomRec.Exists() && room.CurrentEpoch >= 1 {
+				queued, err := s.prepareSweepTrigger(ctx, tx, loc, room.CurrentEpoch, rev.RevokedAt)
+				if err != nil {
+					return c.AttendeeWrite{}, err
+				}
+				writes = append(writes, queued)
 			}
 		}
 		if after.Removed == nil {
@@ -180,6 +188,11 @@ func (s *Service) SetConsent(ctx context.Context, ch c.ConsentChange) (*c.Attend
 		}
 		return w.Apply(ctx, tx)
 	})
+	if err == nil {
+		// Like SetStage, successful no-op/replay operations also emit a hint.
+		// Prepared writes leave postcommit notification to their outer owner.
+		s.notifyStageInvalidation(ctx, ch.Subject)
+	}
 	return w.Attendee, err
 }
 

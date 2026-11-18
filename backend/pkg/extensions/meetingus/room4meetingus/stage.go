@@ -15,6 +15,7 @@ import (
 
 var _ c.RoomStage = (*Service)(nil)
 var _ c.RoomStageTransactions = (*Service)(nil)
+var _ c.RoomStagePreparer = (*Service)(nil)
 
 // validStageChange checks the shape of ch (sheet C): valid ids, at most
 // c.MaxOnAir distinct people on air, complete prompt and turn, and the turn's
@@ -94,9 +95,13 @@ func (s *Service) SetStageInTx(ctx context.Context, tx dal.ReadwriteTransaction,
 	return w.Stage, w.Apply(ctx)
 }
 
-// PrepareStageInTx performs all owning reads and validates the transition.
-// Apply updates only the stage and does no reads.
+// PrepareStageInTx reads and validates a whole-room stage change, then returns
+// a write-only plan bound to tx. It does not notify observers before commit.
 func (s *Service) PrepareStageInTx(ctx context.Context, tx dal.ReadwriteTransaction, ch c.StageChange) (c.StageWrite, error) {
+	return s.prepareStageInTx(ctx, tx, ch, true)
+}
+
+func (s *Service) prepareStageInTx(ctx context.Context, tx dal.ReadwriteTransaction, ch c.StageChange, queue bool) (c.StageWrite, error) {
 	loc := subjectLocation(ch.Subject)
 	if err := s.bound(loc); err != nil {
 		return c.StageWrite{}, err
@@ -127,8 +132,10 @@ func (s *Service) PrepareStageInTx(ctx context.Context, tx dal.ReadwriteTransact
 	if ch.Prompt != nil {
 		pr := *ch.Prompt
 		pr.ExpiresAt = now.Add(c.PromptTTL)
+		pr.ExtendedAt = nil // clients cannot fabricate an extension on a new prompt
 		if prev.Prompt != nil && prev.Prompt.PromptID == pr.PromptID {
 			pr.ExpiresAt = prev.Prompt.ExpiresAt // the same prompt keeps its deadline
+			pr.ExtendedAt = clonePromptTime(prev.Prompt.ExtendedAt)
 		}
 		st.Prompt = &pr
 	}
@@ -137,19 +144,36 @@ func (s *Service) PrepareStageInTx(ctx context.Context, tx dal.ReadwriteTransact
 		tu.EndsAt = tu.EndsAt.UTC()
 		st.Turn = &tu
 	}
+	room.Stage = &st
+	// Keep the result detached from the room captured by the write closure.
 	result := st
-	result.OnAir = slices.Clone(st.OnAir)
+	result.OnAir = append([]string{}, st.OnAir...)
 	if st.Prompt != nil {
 		pr := *st.Prompt
+		pr.ExtendedAt = clonePromptTime(st.Prompt.ExtendedAt)
 		result.Prompt = &pr
 	}
 	if st.Turn != nil {
 		tu := *st.Turn
 		result.Turn = &tu
 	}
-	return c.StageWrite{Stage: result, Apply: func(ctx context.Context) error {
-		return tx.Update(ctx, rec.Key(), []update.Update{update.ByFieldName("stage", st)})
-	}}, nil
+	var queued record.Record
+	if queue {
+		var err error
+		queued, err = s.prepareTurnQueue(ctx, tx, loc, room)
+		if err != nil {
+			return c.StageWrite{}, err
+		}
+	}
+	return c.NewStageWrite(result, func(ctx context.Context) error {
+		if err := tx.Update(ctx, rec.Key(), []update.Update{update.ByFieldName("stage", st)}); err != nil {
+			return err
+		}
+		if queued != nil {
+			return tx.Set(ctx, queued)
+		}
+		return nil
+	}), nil
 }
 
 // SetStage implements c.RoomStage.

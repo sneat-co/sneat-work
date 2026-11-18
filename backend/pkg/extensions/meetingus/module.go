@@ -1,6 +1,7 @@
 package meetingus
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/sneat-co/sneat-go-core/extension"
@@ -59,6 +60,11 @@ type RoomModule struct {
 	// gives Room to the product as its contract4meetingus.RoomLifecycle
 	// (schedule changes, misconduct revocations).
 	Room *room4meetingus.Service
+	// ProcessProviderEvent retries a stored event through the SAME Feed used
+	// by Config's provider-event route and agenda. It is nil without a feed.
+	// This is a trusted host capability, not an HTTP route or a scheduler;
+	// callers supply the owning DB context and preserve Process retry semantics.
+	ProcessProviderEvent func(context.Context, string) (feed4meetingus.EventState, error)
 }
 
 // NewRoomModule is ModuleWithRoom that also returns the room service. It is
@@ -68,14 +74,11 @@ func NewRoomModule(opts ...room4meetingus.Option) (RoomModule, error) {
 	if err != nil {
 		return RoomModule{}, err
 	}
-	cfg, err := moduleWithRoom(svc)
-	if err != nil {
-		return RoomModule{}, err
-	}
-	return RoomModule{Config: cfg, Room: svc}, nil
+	return moduleWithRoom(svc)
 }
 
-func moduleWithRoom(svc *room4meetingus.Service) (extension.Config, error) {
+func moduleWithRoom(svc *room4meetingus.Service) (RoomModule, error) {
+	m := RoomModule{Room: svc}
 	routes := []extension.Option{
 		extension.RegisterRoutes(registerAbout),
 		extension.RegisterRoutes(func(handle extension.HTTPHandleFunc) { api4meetingus.RegisterRoomRoutes(handle, svc) }),
@@ -84,8 +87,9 @@ func moduleWithRoom(svc *room4meetingus.Service) (extension.Config, error) {
 		feed, err := feed4meetingus.New(feed4meetingus.Config{Now: fs.Now, Mode: fs.Mode, Verifier: fs.Verifier, Parser: fs.Parser,
 			Retry: fs.Retry, OnPresenceChanged: fs.OnPresenceChanged})
 		if err != nil {
-			return nil, err
+			return RoomModule{}, err
 		}
+		m.ProcessProviderEvent = feed.Process
 		routes = append(routes, extension.RegisterRoutes(func(handle extension.HTTPHandleFunc) {
 			api4meetingus.RegisterProviderEventsRoute(handle, feed)
 		}))
@@ -107,5 +111,6 @@ func moduleWithRoom(svc *room4meetingus.Service) (extension.Config, error) {
 			}))
 		}
 	}
-	return extension.NewExtension(const4meetingus.ExtensionID, routes...), nil
+	m.Config = extension.NewExtension(const4meetingus.ExtensionID, routes...)
+	return m, nil
 }

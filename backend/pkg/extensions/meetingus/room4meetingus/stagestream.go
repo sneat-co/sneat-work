@@ -133,7 +133,8 @@ func (s *Service) OnAirLayout(ctx context.Context, sub c.Subject, overlay string
 	var gate *GateRecord
 	var out OnAir
 	excluded := map[string]bool{}
-	showRoom := s.cf.products[loc.Product].Room == RoomShow
+	binding := s.cf.products[loc.Product]
+	showRoom := binding.Room == RoomShow
 	read := func() error {
 		return s.ro(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
 			room, gate = &RoomRecord{}, &GateRecord{}
@@ -153,11 +154,9 @@ func (s *Service) OnAirLayout(ctx context.Context, sub c.Subject, overlay string
 					rev := record.NewRecordWithData(RevocationKey(loc, uid), &RevocationRecord{})
 					revocations = append(revocations, rev)
 					recs = append(recs, rev)
-					if showRoom {
-						a := newAttendeeRead(loc, uid)
-						attendees = append(attendees, a)
-						recs = append(recs, a.rec)
-					}
+					a := newAttendeeRead(loc, uid)
+					attendees = append(attendees, a)
+					recs = append(recs, a.rec)
 				}
 			}
 			if err := tx.GetMulti(ctx, recs); err != nil {
@@ -173,8 +172,9 @@ func (s *Service) OnAirLayout(ctx context.Context, sub c.Subject, overlay string
 			}
 			for i, a := range attendees {
 				att := a.stored()
-				if att == nil || att.Removed != nil || att.Consents == nil || att.Consents.Broadcast == nil ||
-					att.Consents.Broadcast.Answer != c.ConsentYes || att.Consents.Broadcast.At.IsZero() || !idPattern.MatchString(att.Consents.Broadcast.Wording) {
+				uid := room.Stage.OnAir[i]
+				isCaller := room.Stage.Turn != nil && room.Stage.Turn.UserID == uid
+				if !broadcastEligible(att, showRoom || binding.RequireBroadcastConsent || isCaller) {
 					excluded[room.Stage.OnAir[i]] = true
 				}
 			}
@@ -207,7 +207,7 @@ func (s *Service) OnAirLayout(ctx context.Context, sub c.Subject, overlay string
 	}
 	observedEpoch, observedRoom := room.CurrentEpoch, gate.RoomName
 	present, err := s.cf.transport.Presence(ctx, observedRoom)
-	if err == nil && showRoom {
+	if err == nil {
 		// Presence may block. A participant can withdraw consent, be removed
 		// or change turns while the provider prepares its response.
 		if err := read(); err != nil {
@@ -220,7 +220,7 @@ func (s *Service) OnAirLayout(ctx context.Context, sub c.Subject, overlay string
 			return out, ErrRoomClosing
 		}
 	}
-	if turn := room.Stage.Turn; showRoom && turn != nil && !s.now().Before(turn.EndsAt) {
+	if turn := room.Stage.Turn; turn != nil && !s.now().Before(turn.EndsAt) {
 		excluded[turn.UserID] = true
 	}
 	var entitled []string
@@ -241,6 +241,20 @@ func (s *Service) OnAirLayout(ctx context.Context, sub c.Subject, overlay string
 	return out, out.Layout.Validate()
 }
 
+func broadcastEligible(at *c.Attendee, required bool) bool {
+	if at == nil {
+		return !required
+	}
+	if at.Removed != nil {
+		return false
+	}
+	if at.Consents == nil || at.Consents.Broadcast == nil {
+		return !required
+	}
+	consent := at.Consents.Broadcast
+	return consent.Answer == c.ConsentYes && !consent.At.IsZero() && validIDs(consent.Wording)
+}
+
 // StageStream starts, updates and stops rooms' live streams from their
 // stored stages, one call at a time for every room it serves.
 //
@@ -250,7 +264,9 @@ func (s *Service) OnAirLayout(ctx context.Context, sub c.Subject, overlay string
 // remembers which provider rooms may be streaming in process memory. Two
 // replicas calling Sync for one room could deliver an older list after a
 // newer one, and a replica that did not start a stream cannot stop it. A
-// restarted worker forgets its streams. Provider MaxDuration cutoff is an
+// restarted worker forgets its streams; RecoverKnownLocation can stop existing
+// epoch candidates only for locations the host supplies, without fleet discovery
+// or cross-process fencing. Provider MaxDuration cutoff is an
 // unverified recovery assumption; activation requires verified cutoff and
 // host recovery rather than relying on in-memory tracking after restart.
 //
@@ -268,6 +284,14 @@ type StageStream struct {
 	// started or updated and has not seen stopped. A room leaves it on a
 	// successful stop; a meeting leaves the map when none is left.
 	live map[Location][]string
+	// pending: stop attempts that have not confirmed cleanup. Unlike a healthy
+	// active stream, even the current room must be stopped before another send.
+	// Values retain the initiating cause for retries (nil is also a pending
+	// cleanup). Process-local only, with the same restart limitations as live.
+	pending map[Location]map[string]error
+	// recovery blocks sends until explicit known-location recovery succeeds.
+	// Like live/pending this barrier is process-local, not a durable fence.
+	recovery map[Location]error
 }
 
 // NewStageStream needs the room service and the provider's live streamer.
@@ -288,7 +312,8 @@ type StreamTarget struct {
 // Start starts the room's live stream showing the stored stage's connected,
 // entitled on-air people with the given overlay. Any stream it may have
 // running for the meeting in another provider room is stopped first. A
-// failed stop prevents the start and retains the earlier room for retry.
+// failed stop prevents the start and retains the room for retry, including
+// the current room when an earlier cleanup attempt failed.
 // If the start may have applied despite an error, its room is tracked and
 // stopped with the other tracked streams (see Sync).
 func (x *StageStream) Start(ctx context.Context, sub c.Subject, overlay string, to StreamTarget) (OnAir, error) {
@@ -307,7 +332,10 @@ func (x *StageStream) Start(ctx context.Context, sub c.Subject, overlay string, 
 // running it returns the cause alone. After a successful send to the
 // current room, a stream it still tracks in an older room of the meeting
 // (an earlier epoch) is stopped too. A location not bound to a product is
-// refused with nothing sent or stopped.
+// refused with nothing sent or stopped. Failed cleanup in any tracked epoch is
+// retried before any update; after confirmed cleanup Sync reports
+// ErrStreamStopped and requires an explicit Start, retaining the original
+// initiating error when there was one.
 func (x *StageStream) Sync(ctx context.Context, sub c.Subject, overlay string) (OnAir, error) {
 	const stopEarlierFirst = false
 	return x.run(ctx, sub, overlay, stopEarlierFirst, func(ctx context.Context, oa OnAir) error {
@@ -334,18 +362,36 @@ func (x *StageStream) run(ctx context.Context, sub c.Subject, overlay string, st
 	if err := x.room.bound(loc); err != nil {
 		return OnAir{}, err
 	}
+	if x.room.cf.products[loc.Product].Room == RoomPrivateConversation {
+		return OnAir{}, ErrInvalidRequest
+	}
+	if cause, required := x.recovery[loc]; required {
+		return OnAir{}, errors.Join(ErrStreamNotCleared, cause)
+	}
 	oa, err := x.room.OnAirLayout(ctx, sub, overlay)
 	if err != nil {
 		return oa, x.stop(ctx, loc, "", err)
 	}
+	priorRooms := len(x.live[loc])
+	if len(x.pending[loc]) > 0 {
+		var causes []error
+		for _, cause := range x.pending[loc] {
+			causes = append(causes, cause)
+		}
+		if err := x.stop(ctx, loc, "", nil); err != nil {
+			return oa, err
+		}
+		if !stopEarlierFirst {
+			return oa, errors.Join(append(causes, ErrStreamStopped)...)
+		}
+	}
 	if stopEarlierFirst {
-		priorRooms := len(x.live[loc])
 		if err := x.stop(ctx, loc, oa.Room, nil); err != nil {
 			return oa, err
 		}
-		if x.room.cf.products[loc.Product].Room == RoomShow && len(x.live[loc]) < priorRooms {
-			// Stopping an old provider room can block after layout construction.
-			// Resolve a fresh picture immediately before dispatching the new start.
+		if len(x.live[loc]) < priorRooms {
+			// Cleanup can block after the original consent read. Resolve the
+			// stored stage, room and latest consents before sending a new start.
 			oa, err = x.room.OnAirLayout(ctx, sub, overlay)
 			if err != nil {
 				return oa, x.stop(ctx, loc, "", err)
@@ -364,14 +410,16 @@ func (x *StageStream) run(ctx context.Context, sub c.Subject, overlay string, st
 	return oa, x.stop(ctx, loc, oa.Room, nil)
 }
 
-// stop stops every tracked stream of loc except keep, on a fresh context so
+// stop stops every tracked stream of loc except a healthy keep room. A
+// previously failed stop overrides keep. It uses a fresh context so
 // a cancelled request still stops them. With a nil cause it returns nil when
 // all stopped. Otherwise the cause, joined with ErrStreamStopped when
 // something was stopped, or ErrStreamNotCleared when a stop failed.
 func (x *StageStream) stop(ctx context.Context, loc Location, keep string, cause error) error {
 	var targets []string
 	for _, r := range x.live[loc] {
-		if r != keep {
+		_, pending := x.pending[loc][r]
+		if r != keep || pending {
 			targets = append(targets, r)
 		}
 	}
@@ -383,6 +431,17 @@ func (x *StageStream) stop(ctx context.Context, loc Location, keep string, cause
 	errs := []error{cause}
 	for _, r := range targets {
 		if err := x.out.StopStream(sctx, r); err != nil {
+			if prior, pending := x.pending[loc][r]; pending {
+				errs = append(errs, prior)
+			} else {
+				if x.pending == nil {
+					x.pending = map[Location]map[string]error{}
+				}
+				if x.pending[loc] == nil {
+					x.pending[loc] = map[string]error{}
+				}
+				x.pending[loc][r] = cause
+			}
 			errs = append(errs, err)
 			continue
 		}
@@ -404,6 +463,10 @@ func (x *StageStream) track(loc Location, room string) {
 }
 
 func (x *StageStream) forget(loc Location, room string) {
+	delete(x.pending[loc], room)
+	if len(x.pending[loc]) == 0 {
+		delete(x.pending, loc)
+	}
 	rooms := slices.DeleteFunc(x.live[loc], func(r string) bool { return r == room })
 	if len(rooms) == 0 {
 		delete(x.live, loc)
