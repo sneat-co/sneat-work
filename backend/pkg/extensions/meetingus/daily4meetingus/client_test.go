@@ -881,16 +881,17 @@ func TestPresenceMismatches(t *testing.T) {
 		many[i] = entry(func(map[string]any) {})
 	}
 	for name, body := range map[string]string{
-		"no total":         `{"data":[]}`,
-		"total below data": page("0", entry(func(map[string]any) {})),
-		"other room":       page("1", entry(func(m map[string]any) { m["room"] = "other" })),
-		"empty id":         page("1", entry(func(m map[string]any) { m["id"] = "" })),
-		"bad id":           page("1", entry(func(m map[string]any) { m["id"] = "a b" })),
-		"user not a slot":  page("1", entry(func(m map[string]any) { m["userId"] = "plain" })),
-		"slot too big":     page("1", entry(func(m map[string]any) { m["userId"] = aliasA + "-100" })),
-		"no join time":     page("1", entry(func(m map[string]any) { delete(m, "joinTime") })),
-		"join time unix 0": page("1", entry(func(m map[string]any) { m["joinTime"] = "1970-01-01T00:00:00Z" })),
-		"join time 2100":   page("1", entry(func(m map[string]any) { m["joinTime"] = "2100-01-01T00:00:00Z" })),
+		"no total":                   `{"data":[]}`,
+		"total below data":           page("0", entry(func(map[string]any) {})),
+		"conflicting session owners": page("2", entry(func(map[string]any) {}), entry(func(m map[string]any) { m["userId"] = aliasB + "-1" })),
+		"other room":                 page("1", entry(func(m map[string]any) { m["room"] = "other" })),
+		"empty id":                   page("1", entry(func(m map[string]any) { m["id"] = "" })),
+		"bad id":                     page("1", entry(func(m map[string]any) { m["id"] = "a b" })),
+		"user not a slot":            page("1", entry(func(m map[string]any) { m["userId"] = "plain" })),
+		"slot too big":               page("1", entry(func(m map[string]any) { m["userId"] = aliasA + "-100" })),
+		"no join time":               page("1", entry(func(m map[string]any) { delete(m, "joinTime") })),
+		"join time unix 0":           page("1", entry(func(m map[string]any) { m["joinTime"] = "1970-01-01T00:00:00Z" })),
+		"join time 2100":             page("1", entry(func(m map[string]any) { m["joinTime"] = "2100-01-01T00:00:00Z" })),
 	} {
 		_, err := serve(body).Presence(context.Background(), room)
 		if p.KindOf(err) != p.KindMismatch {

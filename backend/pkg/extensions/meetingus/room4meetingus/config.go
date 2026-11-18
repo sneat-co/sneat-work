@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/facade4meetingus"
@@ -114,6 +115,9 @@ type ProductBinding struct {
 	Authority c.EntryAuthority
 	Schedule  c.ScheduleSource
 	Meetings  facade4meetingus.RecordFactory
+	// ExistingSubject returns the canonical, product-owned group for an isolated
+	// conversation. Its record must already exist and is never created by the room.
+	ExistingSubject func(Location) (*record.Key, error)
 	// Agenda is the product's agenda plan (F16b). Optional: without it the
 	// room serves no agenda for the product (roomagenda4meetingus).
 	Agenda c.AgendaPlanSource
@@ -173,11 +177,13 @@ const (
 	RoomGroup RoomKind = ""
 	// RoomShow is the show room: p.ShowProfile, p.MaxShowConnections.
 	RoomShow RoomKind = "show"
+	// RoomPrivateConversation only admits in-process product decisions and has no recording or streaming surface.
+	RoomPrivateConversation RoomKind = "private_conversation"
 )
 
-// Validate accepts only RoomGroup and RoomShow.
+// Validate recognises the supported room kinds.
 func (k RoomKind) Validate() error {
-	if k != RoomGroup && k != RoomShow {
+	if k != RoomGroup && k != RoomShow && k != RoomPrivateConversation {
 		return ErrInvalidConfig
 	}
 	return nil
@@ -254,6 +260,7 @@ type config struct {
 	limiter      RateLimiter
 	sweep        time.Duration // the longest an open epoch goes without a lifecycle sweep (Tick)
 	feed         *ProviderFeed
+	invalidate   func(context.Context, c.Subject)
 	bad          bool
 }
 
@@ -267,6 +274,12 @@ type ProviderFeed struct {
 	// the host). Optional: without it the feed logs an ERROR per retry it
 	// could not schedule and relies on a sweeper over ListUnprocessed.
 	Retry EventRetry
+	// OnPresenceChanged is an optional, best-effort in-process hint after a
+	// verified join or leave is newly committed. Subject and epoch identify
+	// the recorded event. Callers must obtain current state separately.
+	// The observer runs inline, may see a cancelled context, and must
+	// return promptly and allow concurrent calls.
+	OnPresenceChanged func(context.Context, c.Subject, int)
 }
 
 // EventRetry is the port through which the provider feed asks the host to
@@ -344,6 +357,15 @@ func WithProduct(b ProductBinding) Option {
 // WithIntentRecovery sets the intent-write failure hook (required).
 func WithIntentRecovery(r IntentRecovery) Option { return func(cf *config) { cf.recovery = r } }
 
+// WithStageInvalidation sets an optional, best-effort in-process hint after
+// SetStage commits a revision or Revoke commits a new revocation. The InTx
+// methods leave notification to the transaction owner. The observer runs
+// inline, may receive a canceled context, and must return promptly and
+// allow concurrent calls. Delivery is neither durable nor ordered.
+func WithStageInvalidation(fn func(context.Context, c.Subject)) Option {
+	return func(cf *config) { cf.invalidate = fn }
+}
+
 // WithTokenLifetime sets the entry token lifetime: whole seconds, at least
 // MinTokenRemaining+10s, at most p.MaxTokenLifetime.
 func WithTokenLifetime(d time.Duration) Option { return func(cf *config) { cf.lifetime = d } }
@@ -409,8 +431,7 @@ func (cf *config) validate() error {
 		within(cf.confirm, max(5*time.Second, cf.readback), 5*time.Minute) && within(cf.settle, time.Second, time.Minute) && cf.limiter != nil &&
 		within(cf.sweep, 5*time.Second, 10*time.Minute)
 	for id, b := range cf.products {
-		ok = ok && productPattern.MatchString(string(id)) && id != UnservedProduct && b.Authority != nil && b.Schedule != nil && b.Meetings != nil &&
-			b.Meetings.ExtensionID() == id && (!b.ConsentMemberStatusVisible || b.Disclosure != nil && b.Roster != nil) &&
+		ok = ok && productPattern.MatchString(string(id)) && id != UnservedProduct && b.Authority != nil && b.Schedule != nil && b.validSubject() && (!b.ConsentMemberStatusVisible || b.Disclosure != nil && b.Roster != nil) &&
 			b.Kinds.Validate() == nil && b.Room.Validate() == nil
 	}
 	if !ok {
@@ -428,4 +449,11 @@ func sleepTimer(ctx context.Context, d time.Duration) error {
 	case <-t.C:
 		return nil
 	}
+}
+
+func (b ProductBinding) validSubject() bool {
+	if b.Room == RoomPrivateConversation {
+		return b.InProcessOnly && b.ExistingSubject != nil && b.Meetings == nil && b.Disclosure == nil && b.Agenda == nil && b.Roster == nil && !b.ConsentMemberStatusVisible
+	}
+	return b.ExistingSubject == nil && b.Meetings != nil && b.Meetings.ExtensionID() == b.Product
 }

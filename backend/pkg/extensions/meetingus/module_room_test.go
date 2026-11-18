@@ -1,21 +1,30 @@
 package meetingus
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"path"
 	"slices"
 	"sort"
 	"testing"
 	"time"
 
+	"github.com/dal-go/dalgo/adapters/dalgo2memory"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/extension"
+	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/api4meetingus"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/const4meetingus"
 	c "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/contract4meetingus/roomtest"
+	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/daily4meetingus"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/dbo4meetingus"
+	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/internal/dailyfake"
 	p "github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/provider4meetingus"
 	"github.com/sneat-co/sneat-work/backend/pkg/extensions/meetingus/room4meetingus"
 )
@@ -109,6 +118,101 @@ func TestModuleWithRoomAndProviderFeed(t *testing.T) {
 	// an incomplete feed is a configuration error, not a silently missing endpoint
 	if _, err := ModuleWithRoom(roomOpts(room4meetingus.WithProviderFeed(room4meetingus.ProviderFeed{Parser: stubParser{}}))...); err == nil {
 		t.Fatal("feed without a verifier accepted")
+	}
+}
+
+func TestRoomModulePresenceObserver(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		calls int
+	}{{"configured", 1}, {"nil", 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			const userID, requestID = "member1", "room-request-001"
+			now := func() time.Time { return time.Unix(1800003600, 0).UTC() }
+			key := []byte("fixture-hook-key-0123456789abcdef")
+			fake := dailyfake.New(now, dailyfake.WithWebhooks(key))
+			transport, err := daily4meetingus.New(daily4meetingus.Config{
+				Mode: p.ModeTest, RoomHost: "fake.daily.test", APIKey: p.NewSecret(fake.APIKey()),
+				HTTPClient: fake.Client(), Now: now,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			verifier, err := daily4meetingus.NewWebhookVerifier([]daily4meetingus.WebhookSecret{
+				{Account: "acct1", Secret: p.NewSecret(base64.StdEncoding.EncodeToString(key))},
+			}, time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			loc := room4meetingus.Location{Product: "commitius", SpaceID: "space1", MeetingID: "meeting1"}
+			subject := c.Subject{Product: loc.Product, SpaceID: loc.SpaceID, MeetingID: loc.MeetingID}
+			db := dalgo2memory.New(dalgo2memory.FirestoreProfile())
+			ctx := facade.WithSneatDB(t.Context(), db)
+			admissionKey := room4meetingus.AdmissionKey(loc, 1, room4meetingus.AttemptID(userID, requestID))
+			assertJoined := func(ctx context.Context) {
+				t.Helper()
+				admission := &room4meetingus.AdmissionRecord{}
+				rec := record.NewRecordWithData(admissionKey, admission)
+				if err := db.GetMulti(ctx, []record.Record{rec}); err != nil || !rec.Exists() ||
+					admission.JoinedAt == nil || !admission.JoinedAt.Equal(now()) || admission.State != room4meetingus.AdmissionJoined {
+					t.Fatalf("join not committed: exists=%t state=%s err=%v", rec.Exists(), admission.State, err)
+				}
+			}
+			feed := room4meetingus.ProviderFeed{Verifier: verifier, Parser: daily4meetingus.WebhookParser{}}
+			calls := 0
+			if tc.calls > 0 {
+				feed.OnPresenceChanged = func(ctx context.Context, got c.Subject, epoch int) {
+					calls++
+					if got != subject || epoch != 1 {
+						t.Fatalf("presence hint = %+v epoch %d, want %+v epoch 1", got, epoch, subject)
+					}
+					assertJoined(ctx)
+				}
+			}
+			auth := roomtest.NewAuthority(c.EntryDecision{
+				Allowed: true, DecisionID: "decision1", ValidUntil: now().Add(time.Minute), SpaceID: loc.SpaceID,
+				ContactID: "contact1", Kind: c.KindMember, MaxDevices: 1,
+			})
+			schedule := roomtest.NewSchedule(c.Schedule{
+				MeetingID: loc.MeetingID, OccurrenceRevision: "rev1", Kind: c.SessionGroup, SeriesID: "series1",
+				OpensAt: now().Add(-5 * time.Minute), StartsAt: now(), EndsAt: now().Add(20 * time.Minute),
+			})
+			m, err := NewRoomModule(room4meetingus.WithClock(now), room4meetingus.WithTransport("acct1", p.ModeTest, transport),
+				room4meetingus.WithAliasKey(p.NewSecret("0123456789abcdef0123456789abcdef")), room4meetingus.WithIntentRecovery(recovery{}),
+				room4meetingus.WithProduct(room4meetingus.ProductBinding{
+					Product: loc.Product, Authority: auth, Schedule: schedule, Meetings: factory{},
+				}), room4meetingus.WithProviderFeed(feed))
+			if err != nil {
+				t.Fatal(err)
+			}
+			admitted, err := m.Room.Enter(ctx, room4meetingus.EnterRequest{
+				Location: loc, UserID: userID, RequestID: requestID, Role: c.RoleParticipant,
+			})
+			if err != nil || admitted.Outcome != room4meetingus.OutcomeAdmitted {
+				t.Fatalf("admission: %s %s %v", admitted.Outcome, admitted.Reason, err)
+			}
+			if _, err := fake.Join(path.Base(admitted.RoomURL), admitted.Credential.Reveal()); err != nil {
+				t.Fatal(err)
+			}
+			events := fake.TakeWebhooks()
+			if len(events) != 1 {
+				t.Fatalf("got %d signed deliveries, want 1", len(events))
+			}
+
+			router := http.NewServeMux()
+			m.Config.Register(extension.NewModuleRegistrationArgs(func(method, path string, handler http.HandlerFunc) {
+				router.HandleFunc(method+" "+path, handler)
+			}, nil))
+			req := httptest.NewRequest(http.MethodPost, api4meetingus.RoomProviderEventsPath, bytes.NewReader(events[0].Body))
+			req.Header = events[0].Header
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req.WithContext(ctx))
+			if rec.Code != http.StatusOK || rec.Body.String() != `{"result":"accepted"}` || calls != tc.calls {
+				t.Fatalf("delivery: %d %s, got %d hints, want %d", rec.Code, rec.Body.String(), calls, tc.calls)
+			}
+			assertJoined(ctx)
+		})
 	}
 }
 

@@ -184,9 +184,11 @@ func (f *Feed) Process(ctx context.Context, id string) (EventState, error) {
 	var state EventState
 	var retryAt *time.Time
 	var received time.Time // zero until the event was read
+	var applied room4meetingus.ConnectionResult
 	err := rw(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		now := f.cf.Now()
 		retryAt = nil
+		applied = room4meetingus.ConnectionResult{}
 		ev := &InboxRecord{}
 		evRec := record.NewRecordWithData(InboxKey(id), ev)
 		if err := tx.GetMulti(ctx, []record.Record{evRec}); err != nil {
@@ -230,6 +232,7 @@ func (f *Feed) Process(ctx context.Context, id string) (EventState, error) {
 		ev.Attempts++
 		ev.UpdatedAt = now
 		if res.Outcome == room4meetingus.ConnectionApplied {
+			applied = res
 			ev.State, ev.Pending, ev.Queue, ev.NextAttemptAt, ev.ScheduledFor, ev.BlocksRoom, ev.Unmatched = StateProcessed, false, "", nil, nil, "", ""
 			ev.Product, ev.SpaceID, ev.MeetingRef, ev.Epoch = string(res.Location.Product), string(res.Location.SpaceID), res.Location.MeetingID, res.Epoch
 			ev.ProcessedAt = &now
@@ -257,6 +260,9 @@ func (f *Feed) Process(ctx context.Context, id string) (EventState, error) {
 		return "", fmt.Errorf("%w: %w", ErrStorage, err)
 	case retryAt != nil:
 		f.scheduleRetry(ctx, id, *retryAt)
+	}
+	if applied.Outcome == room4meetingus.ConnectionApplied {
+		f.notifyPresenceChanged(ctx, applied.Location, applied.Epoch)
 	}
 	return state, nil
 }

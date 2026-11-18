@@ -82,7 +82,7 @@ func moduleWithRoom(svc *room4meetingus.Service) (extension.Config, error) {
 	}
 	if fs, ok := svc.ProviderFeed(); ok {
 		feed, err := feed4meetingus.New(feed4meetingus.Config{Now: fs.Now, Mode: fs.Mode, Verifier: fs.Verifier, Parser: fs.Parser,
-			Retry: fs.Retry})
+			Retry: fs.Retry, OnPresenceChanged: fs.OnPresenceChanged})
 		if err != nil {
 			return nil, err
 		}

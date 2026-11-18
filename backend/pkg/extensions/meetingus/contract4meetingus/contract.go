@@ -123,6 +123,13 @@ const (
 	// it never counts toward session review (ruling 2026-11-13, pending
 	// founder confirmation: only genuine service failures force review).
 	ReasonRateLimited Reason = "rate_limited"
+	// ReasonTurnRequired (policy): a speaker enters only during their own
+	// accepted "come on air" turn (the stored stage's Turn, unexpired). A
+	// queued caller, or a speaker whose turn ended, is refused.
+	ReasonTurnRequired Reason = "turn_required"
+	// ReasonConsentRequired (policy): a speaker enters only with a current
+	// broadcast consent ("yes") on their attendee record.
+	ReasonConsentRequired Reason = "consent_required"
 )
 
 var productReasons = map[Reason]Class{
@@ -138,7 +145,7 @@ var roomReasons = map[Reason]Class{
 	ReasonScheduleUnavailable: ClassService, ReasonProviderUnavailable: ClassService, ReasonStorageUnavailable: ClassService,
 	ReasonAdmissionExpired: ClassService, ReasonDecisionExpired: ClassService, ReasonTokenTooShort: ClassService,
 	ReasonRoomBusy: ClassService, ReasonRateLimited: ClassRetry, ReasonPresenceUnavailable: ClassService,
-	ReasonCheckingDevices: ClassRetry,
+	ReasonCheckingDevices: ClassRetry, ReasonTurnRequired: ClassPolicy, ReasonConsentRequired: ClassPolicy,
 }
 
 // Class returns the reason's classification, or "" for an unknown reason.
@@ -159,7 +166,8 @@ func (r Reason) FromProduct() bool {
 // allowing decision's ValidUntil, except in the last minute (the short
 // horizon, 2026-11-13): a decision valid through the scheduled end (during
 // the informal extension, through the close) is long enough even when that
-// is less than MinDecisionHorizon away.
+// is less than MinDecisionHorizon away. A speaker decision may also end
+// exactly at the end of that person's independently verified stage turn.
 const MinDecisionHorizon = 60 * time.Second
 
 // EntryQuery asks whether UserID may enter MeetingID of Product in the role.
@@ -184,7 +192,10 @@ type EntryQuery struct {
 //
 // ValidUntil must be at least MinDecisionHorizon after At, or reach the
 // scheduled end (during the informal extension, the close) when that comes
-// first; a shorter decision is refused by the room as authority_unavailable.
+// first. For a speaker, ValidUntil may instead equal the end of their
+// accepted stage turn. The room verifies that deadline in its own records
+// and caps every speaker token at the turn end. Other short decisions
+// are refused as authority_unavailable.
 // A product may therefore bound a person's permission at the scheduled end:
 // the person still enters in the final minute, with a token that expires at
 // that end, and in the last 30 s (room4meetingus.MinTokenRemaining, too short

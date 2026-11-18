@@ -165,6 +165,7 @@ type verdict struct {
 	// extension: now is in the informal extension of the schedule (from
 	// EndsAt, before EndsAt + extension): only a reconnect may enter.
 	extension bool
+	turn      c.StageTurn // only set for a speaker with an accepted turn
 }
 
 // authorize runs the product authority and then the schedule through the
@@ -217,7 +218,19 @@ func (s *Service) authorize(ctx context.Context, tx dal.ReadTransaction, b Produ
 		// the informal extension: reconnects only (joinEpoch, F11)
 		v.extension = true
 	}
-	if v.reason == "" {
+	if v.reason == "" && dec.Kind == c.KindSpeaker {
+		v.turn, v.reason, err = speakerGate(ctx, tx, loc, userID, now)
+		if err != nil {
+			return verdict{}, err
+		}
+		if v.reason == "" {
+			v.dec.ValidUntil = earlier(v.dec.ValidUntil, v.turn.EndsAt)
+		}
+	}
+	// A decision explicitly ending with the verified speaker turn has a
+	// known cutoff. For every other expiry, validate the product's original
+	// decision, before the room's token cap shortened its lifetime.
+	if v.reason == "" && !dec.ValidUntil.Equal(v.turn.EndsAt) {
 		v.reason = shortHorizon(dec, sched, now, horizon, v.extension)
 	}
 	return v, nil
@@ -252,6 +265,9 @@ func edgeOf(sched c.Schedule, extension bool) time.Time {
 // failure, and nothing is allocated. State does not apply it: as before, it
 // keeps showing the room open to the people in it.
 func tooLate(v verdict, now time.Time) c.Reason {
+	if !v.turn.EndsAt.IsZero() && wholeSecond(v.turn.EndsAt).Sub(now) < MinTokenRemaining {
+		return c.ReasonTurnRequired
+	}
 	if !v.dec.ValidUntil.Before(edgeOf(v.sched, v.extension)) &&
 		wholeSecond(earlier(v.dec.ValidUntil, closesAt(v.sched))).Sub(now) < MinTokenRemaining {
 		return c.ReasonEnded
