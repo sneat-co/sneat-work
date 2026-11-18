@@ -25,6 +25,7 @@ const (
 // ConsentMembersService is the per-member status core used by
 // room_consent_members (*roomconsent4meetingus.Service).
 type ConsentMembersService interface {
+	ProductGuard
 	Members(ctx context.Context, req roomconsent4meetingus.MembersRequest) (roomconsent4meetingus.MembersView, error)
 }
 
@@ -42,7 +43,7 @@ type RoomConsentMembersRequest struct {
 }
 
 func roomConsentMembers(svc ConsentMembersService) http.HandlerFunc {
-	return roomEndpoint(func(ctx context.Context, w http.ResponseWriter, userID string, req RoomConsentMembersRequest) (any, error) {
+	return roomEndpoint(svc, func(ctx context.Context, w http.ResponseWriter, userID string, req RoomConsentMembersRequest) (any, error) {
 		v, err := svc.Members(ctx, roomconsent4meetingus.MembersRequest{UserID: userID, Location: req.location(), ETag: req.ETag})
 		if err != nil {
 			return nil, err
@@ -57,6 +58,7 @@ func roomConsentMembers(svc ConsentMembersService) http.HandlerFunc {
 // ConsentService is the consent core used by the endpoints
 // (*roomconsent4meetingus.Service).
 type ConsentService interface {
+	ProductGuard
 	Consent(ctx context.Context, req roomconsent4meetingus.Request) (roomconsent4meetingus.View, error)
 	Ask(ctx context.Context, req roomconsent4meetingus.AskRequest) (roomconsent4meetingus.AskResult, error)
 	Answer(ctx context.Context, req roomconsent4meetingus.AnswerRequest) (roomconsent4meetingus.AnswerResult, error)
@@ -139,7 +141,7 @@ func (r RoomConsentAnswerRequest) Validate() error {
 }
 
 func roomConsent(svc ConsentService) http.HandlerFunc {
-	return roomEndpoint(func(ctx context.Context, w http.ResponseWriter, userID string, req RoomConsentRequest) (any, error) {
+	return roomEndpoint(svc, func(ctx context.Context, w http.ResponseWriter, userID string, req RoomConsentRequest) (any, error) {
 		v, err := svc.Consent(ctx, roomconsent4meetingus.Request{UserID: userID, Location: req.location(), Locale: req.Locale, ETag: req.ETag})
 		if err != nil {
 			return nil, err
@@ -152,14 +154,14 @@ func roomConsent(svc ConsentService) http.HandlerFunc {
 }
 
 func roomConsentRequest(svc ConsentService) http.HandlerFunc {
-	return roomEndpoint(func(ctx context.Context, _ http.ResponseWriter, userID string, req RoomConsentAskRequest) (any, error) {
+	return roomEndpoint(svc, func(ctx context.Context, _ http.ResponseWriter, userID string, req RoomConsentAskRequest) (any, error) {
 		return svc.Ask(ctx, roomconsent4meetingus.AskRequest{UserID: userID, Location: req.location(), RequestID: req.RequestID,
 			Scope: roomconsent4meetingus.Scope(req.Scope), Locale: req.Locale})
 	})
 }
 
 func roomConsentAnswer(svc ConsentService) http.HandlerFunc {
-	return roomEndpoint(func(ctx context.Context, _ http.ResponseWriter, userID string, req RoomConsentAnswerRequest) (any, error) {
+	return roomEndpoint(svc, func(ctx context.Context, _ http.ResponseWriter, userID string, req RoomConsentAnswerRequest) (any, error) {
 		d := req.Disclosure
 		return svc.Answer(ctx, roomconsent4meetingus.AnswerRequest{UserID: userID, Location: req.location(), RequestID: req.RequestID,
 			Choice: roomconsent4meetingus.Choice(req.Choice), WordingID: d.WordingID, Locale: d.Locale, Version: d.Version, Hash: d.Hash,

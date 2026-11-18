@@ -15,6 +15,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
+	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/strongo/logus"
 
@@ -473,3 +474,6 @@ func (s *Service) MayRecordNow(ctx context.Context, tx dal.ReadTransaction, loc 
 // (room4meetingus.Location.Valid checks the space id as a space key needs
 // it: building one from anything else panics; PR 81 round 2 m2).
 func validLocation(loc room4meetingus.Location) bool { return loc.Valid() }
+
+// ServesHTTP delegates to the room (room4meetingus.ProductBinding.InProcessOnly).
+func (s *Service) ServesHTTP(product coretypes.ExtID) bool { return s.room.ServesHTTP(product) }

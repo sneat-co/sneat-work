@@ -142,6 +142,27 @@ type ProductBinding struct {
 	// empty is RoomGroup (12 connections, the behaviour before show rooms);
 	// a show product sets RoomShow (10).
 	Room RoomKind
+	// InProcessOnly hides the product from the generic HTTP room endpoints
+	// (room_enter, room_state, agenda, consent): they answer for it exactly
+	// as for an unknown product, and only the product's own routes reach the
+	// room, in process. For a product whose clients must never send or learn
+	// Space and meeting ids (AskStage, show-length C11). Default false: the
+	// endpoints serve the product, the behaviour before (CommittedMe).
+	InProcessOnly bool
+}
+
+// UnservedProduct is the stand-in the HTTP endpoints pass for a product that
+// is InProcessOnly. It can never be bound (config refuses it), so the room
+// answers it as an unknown product.
+const UnservedProduct coretypes.ExtID = "unservedproduct"
+
+// ServesHTTP reports whether the generic HTTP endpoints may pass product to
+// the room: false only for a bound InProcessOnly product. An unbound product
+// is served, so the room gives its own unknown-product answer.
+func (s *Service) ServesHTTP(product coretypes.ExtID) bool {
+	b, ok := s.cf.products[product]
+	return !ok || !b.InProcessOnly
+
 }
 
 // RoomKind selects a product's provider room profile.
@@ -404,7 +425,7 @@ func (cf *config) validate() error {
 		within(cf.confirm, max(5*time.Second, cf.readback), 5*time.Minute) && within(cf.settle, time.Second, time.Minute) && cf.limiter != nil &&
 		within(cf.sweep, 5*time.Second, 10*time.Minute)
 	for id, b := range cf.products {
-		ok = ok && productPattern.MatchString(string(id)) && b.Authority != nil && b.Schedule != nil && b.Meetings != nil &&
+		ok = ok && productPattern.MatchString(string(id)) && id != UnservedProduct && b.Authority != nil && b.Schedule != nil && b.Meetings != nil &&
 			b.Meetings.ExtensionID() == id && (!b.ConsentMemberStatusVisible || b.Disclosure != nil && b.Roster != nil) &&
 			b.Kinds.Validate() == nil && b.Room.Validate() == nil
 	}

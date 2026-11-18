@@ -20,6 +20,7 @@ const (
 // AgendaService is the agenda core used by the endpoints
 // (*roomagenda4meetingus.Service).
 type AgendaService interface {
+	ProductGuard
 	Agenda(ctx context.Context, req roomagenda4meetingus.Request) (roomagenda4meetingus.View, error)
 	Adjust(ctx context.Context, req roomagenda4meetingus.AdjustRequest) (roomagenda4meetingus.AdjustResult, error)
 }
@@ -82,7 +83,7 @@ func (r RoomAgendaAdjustRequest) Validate() error {
 type RoomAgendaAdjustResponse = roomagenda4meetingus.AdjustWire
 
 func roomAgenda(svc AgendaService) http.HandlerFunc {
-	return roomEndpoint(func(ctx context.Context, w http.ResponseWriter, userID string, req RoomAgendaRequest) (any, error) {
+	return roomEndpoint(svc, func(ctx context.Context, w http.ResponseWriter, userID string, req RoomAgendaRequest) (any, error) {
 		v, err := svc.Agenda(ctx, roomagenda4meetingus.Request{UserID: userID, Location: req.location(), ETag: req.ETag})
 		if err != nil {
 			return nil, err
@@ -95,7 +96,7 @@ func roomAgenda(svc AgendaService) http.HandlerFunc {
 }
 
 func roomAgendaAdjust(svc AgendaService) http.HandlerFunc {
-	return roomEndpointMax(maxAgendaAdjustBody, func(ctx context.Context, w http.ResponseWriter, userID string, req RoomAgendaAdjustRequest) (any, error) {
+	return roomEndpointMax(svc, maxAgendaAdjustBody, func(ctx context.Context, w http.ResponseWriter, userID string, req RoomAgendaAdjustRequest) (any, error) {
 		in := roomagenda4meetingus.AdjustRequest{UserID: userID, Location: req.location(), RequestID: req.RequestID,
 			Kind: roomagenda4meetingus.Kind(req.Kind), Vote: req.Vote, BasedOnVersion: req.BasedOnVersion, Order: req.Order}
 		if req.BasedOnSlot != nil {
