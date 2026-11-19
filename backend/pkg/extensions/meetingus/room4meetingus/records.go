@@ -145,6 +145,13 @@ type CredentialEntry struct {
 	// switch is judged by it too, so an unrevealed credential of the other
 	// polarity never holds slot 1 against the person.
 	ViewOnly bool `json:"viewOnly,omitempty" firestore:"viewOnly,omitempty"`
+	// Replaces: a kind switch took slot 1 for this credential at once
+	// (GateRecord.kindSwitch). Its reveal supersedes every other active
+	// credential of the person, of either polarity: with one device per
+	// person they all carry slot 1's provider user id, which the provider
+	// lets connect only once, so none of them can still hold a device the
+	// new one does not displace.
+	Replaces bool `json:"replaces,omitempty" firestore:"replaces,omitempty"`
 }
 
 // active: an unretired credential that still holds its slot (not superseded).

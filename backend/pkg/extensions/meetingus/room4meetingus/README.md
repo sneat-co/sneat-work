@@ -188,7 +188,13 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
    never reveals a credential superseded since tx2 (`checking_devices`).
    The new token's provider user id is slot 1's, so the provider
    (`enforce_unique_user_ids`) drops the old connection when the new one
-   joins; a join both credentials cover is attributed to the active one.
+   joins; a join both credentials cover is attributed to the active one
+   (in any room: after a readback's slot reuse too). A switch's reveal
+   supersedes every other credential of the person (`replaces`), so a
+   refused switch never blocks the next one. Accepted (spec, no ejection):
+   a person may still join with an older, still valid sending token after
+   switching to viewer; the ledger attributes that join to the viewer
+   credential, while the gate keeps them off air and out of broadcast.
    A first admission is `pending` on the participant entry until its
    credential is revealed: a pending person is never on air, never past the
    broadcast gate and not counted by `AdmittedPeople`. A show room holds 30

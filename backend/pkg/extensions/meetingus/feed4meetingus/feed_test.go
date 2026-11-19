@@ -412,3 +412,25 @@ func TestEarlierJoinOrder(t *testing.T) {
 		}
 	}
 }
+
+// A participant whose first admission was never revealed (Pending) is not
+// listed in the facts, like AdmittedPeople.
+func TestFactsSkipPendingParticipants(t *testing.T) {
+	e := newEnv(t)
+	e.admitted("u1", 1)
+	e.admitted("u2", 1)
+	g := e.gate()
+	for i := range g.Participants {
+		if g.Participants[i].UserID == "u2" {
+			g.Participants[i].Pending = true
+		}
+	}
+	e.put(room4meetingus.EpochKey(loc, 1), &g)
+	fs, err := e.feed.ConnectionFacts(e.ctx, loc, 1)
+	if _, listed := fs.Participants["c-u2"]; err != nil || listed {
+		t.Fatalf("%+v %v", fs, err)
+	}
+	if _, listed := fs.Participants["c-u1"]; !listed {
+		t.Fatalf("%+v", fs)
+	}
+}

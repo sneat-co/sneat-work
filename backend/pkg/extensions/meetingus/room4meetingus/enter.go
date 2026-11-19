@@ -851,15 +851,15 @@ func (e *entry) tx2(ctx context.Context, epoch int) (st step, err error) {
 		var alias string
 		var slot int
 		var wait time.Duration
-		supersede := false
+		supersede, replaces := false, false
 		if r == "" {
 			if alias, err = e.aliasFor(gate); err != nil {
 				return err
 			}
 			maxDevices := min(adm.MaxDevices, v.dec.MaxDevices)
-			if gate.kindSwitch(e.req.UserID, adm.Kind) {
-				// a kind switch takes the person's one slot at once; tx3
-				// supersedes the other polarity when it reveals (kindSwitch)
+			if replaces = gate.kindSwitch(e.req.UserID, adm.Kind); replaces {
+				// a kind switch takes the person's one slot at once; its
+				// reveal supersedes the person's other credentials (Replaces)
 				slot = 1
 			} else if slot = gate.freeSlot(e.req.UserID, alias, maxDevices); slot == 0 {
 				switch sc := e.onSnapshot(gate, alias, maxDevices); {
@@ -921,7 +921,7 @@ func (e *entry) tx2(ctx context.Context, epoch int) (st step, err error) {
 				Kind: string(adm.Kind), FirstAdmissionID: adm.ID, Pending: true})
 		}
 		gate.Credentials = append(gate.Credentials, CredentialEntry{AdmissionID: adm.ID, UserID: e.req.UserID, Alias: alias, Slot: slot,
-			PlannedAt: now, PlannedExpiry: adm.PlannedExpiry, ViewOnly: adm.Kind.ViewOnly()})
+			PlannedAt: now, PlannedExpiry: adm.PlannedExpiry, ViewOnly: adm.Kind.ViewOnly(), Replaces: replaces})
 		recs := append(o.w.records(e.loc, now), o.admRec)
 		if docRec != nil {
 			recs = append(recs, docRec)
@@ -984,9 +984,10 @@ func (e *entry) tx3(ctx context.Context, epoch int, issued time.Time) (st step, 
 			r = c.ReasonEnded // as long as the edge allowed: the final seconds (short horizon), not the provider's fault
 		case issued.Sub(now) < MinTokenRemaining:
 			r = c.ReasonTokenTooShort
-		case gate.activeOfPolarity(e.req.UserID, adm.Kind.ViewOnly()) > min(adm.MaxDevices, v.dec.MaxDevices):
+		case !gate.Credentials[i].Replaces && gate.activeOfPolarity(e.req.UserID, adm.Kind.ViewOnly()) > min(adm.MaxDevices, v.dec.MaxDevices):
 			// the device limit was lowered after tx2 (the other polarity's
-			// credentials are replaced on reveal: see GateRecord.reveal)
+			// credentials, and every other one for a kind switch, are
+			// replaced on reveal: see GateRecord.reveal)
 			r = c.ReasonTooManyDevices
 		}
 		writes := o.w.records(e.loc, now)
@@ -999,7 +1000,7 @@ func (e *entry) tx3(ctx context.Context, epoch int, issued time.Time) (st step, 
 			return putAttempt(ctx, tx, o.att, o.attRec, attemptStateFor(r), r, now)
 		}
 		adm.State, adm.ActualExpiry, adm.UpdatedAt = AdmissionMinted, &issued, now
-		gate.reveal(e.req.UserID, adm.Kind, now) // only a revealed credential changes the person's kind or devices
+		gate.reveal(gate.Credentials[i], adm.Kind, now) // only a revealed credential changes the person's kind or devices
 		st.res = EnterResult{Outcome: OutcomeAdmitted, Attempt: AttemptAdmitted, Admission: AdmissionMinted, RoomURL: gate.Provider.URL,
 			CredentialExpiresAt: issued, OpensAt: gate.OpensAt, StartsAt: gate.StartsAt, ClosesAt: gate.ClosesAt}
 		if err := tx.SetMulti(ctx, append(writes, o.admRec)); err != nil {

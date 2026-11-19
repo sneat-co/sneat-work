@@ -275,8 +275,9 @@ func TestSpeakerBackToViewer(t *testing.T) {
 	}
 }
 
-// A credential superseded between tx2 and tx3 (another admission of the
-// person, of the other polarity, was revealed meanwhile) is never revealed.
+// Two switches race: while a speaker entry is between its mint and tx3, a
+// viewer entry of the same person is revealed; it replaces every other
+// credential, so the speaker's tx3 never reveals its superseded one.
 func TestSupersededCredentialNeverRevealed(t *testing.T) {
 	e := newEnv(t, withRoomKind(RoomShow), withKinds(viewerKinds()...))
 	e.clk.Set(tStart)
@@ -288,10 +289,9 @@ func TestSupersededCredentialNeverRevealed(t *testing.T) {
 	e.auth.Decide(oneDevice(c.KindSpeaker))
 	e.svc.hooks.afterMint = func() {
 		e.svc.hooks.afterMint = nil
-		e.editGate(func(g *GateRecord) { // what the other reveal (GateRecord.reveal) does to this credential
-			at := e.clk.Now()
-			g.Credentials[len(g.Credentials)-1].SupersededAt = &at
-		})
+		e.auth.Decide(oneDevice(c.KindViewer))
+		e.mustAdmit("u1", 3) // revealed first
+		e.auth.Decide(oneDevice(c.KindSpeaker))
 	}
 	if r := e.enter("u1", 2); r.Outcome != OutcomeRefused || r.Reason != c.ReasonCheckingDevices || r.Credential.Reveal() != "" {
 		t.Fatalf("%+v", r)
@@ -299,43 +299,69 @@ func TestSupersededCredentialNeverRevealed(t *testing.T) {
 	if err := e.broadcastGate("u1"); !errors.Is(err, c.ErrBroadcastGateDenied) {
 		t.Fatal(err)
 	}
+	if g := e.gate(1); g.activeCredentials("u1") != 1 || g.activeOfPolarity("u1", true) != 1 {
+		t.Fatalf("%+v", g.Credentials)
+	}
 }
 
-// An unrevealed credential of the other polarity is a kind switch too: a
-// viewer entry whose mint outcome is unknown leaves its slot-1 credential
-// counted, and once the speaker's own device is gone (retired) the speaker
-// entry right after still takes the slot at once.
-func TestUnrevealedOtherPolarityIsASwitch(t *testing.T) {
-	e := newEnv(t, withRoomKind(RoomShow), withKinds(viewerKinds()...))
-	e.clk.Set(tStart)
-	e.auth.Decide(oneDevice(c.KindHost))
-	e.mustAdmit("u_host01", 9)
-	e.acceptTurn("u1")
-	e.auth.Decide(oneDevice(c.KindSpeaker))
-	e.join(e.mustAdmit("u1", 1))
-	e.auth.Decide(oneDevice(c.KindViewer))
-	e.tr.tokenOverride = func(p.TokenRequest) (p.Credential, error) {
-		return p.Credential{}, p.NewError(p.KindUnknownOutcome, "issue_entry_token", 0)
+// refusedOnceThen makes the next entry's tx3 refuse (the product's decision
+// changes kind between tx2 and tx3, so the admission is not_found), leaving
+// its unrevealed credential counted.
+func (e *env) refusedOnceThen(kind, changedTo c.ParticipantKind, n int) {
+	e.t.Helper()
+	e.auth.Decide(oneDevice(kind))
+	e.svc.hooks.afterMint = func() {
+		e.svc.hooks.afterMint = nil
+		e.auth.Decide(oneDevice(changedTo))
 	}
-	if r := e.enter("u1", 2); r.Outcome != OutcomeRefused {
-		t.Fatalf("%+v", r)
+	if r := e.enter("u1", n); r.Outcome != OutcomeRefused || r.Reason != c.ReasonNotFound {
+		e.t.Fatalf("%+v", r)
 	}
-	e.tr.tokenOverride = nil
-	if g := e.gate(1); g.activeOfPolarity("u1", true) != 1 {
-		t.Fatalf("the unknown-outcome viewer credential must stay counted: %+v", g.Credentials)
-	}
-	e.editGate(func(g *GateRecord) { // the speaker's first device left and was retired
-		at := e.clk.Now()
-		for i := range g.Credentials {
-			if g.Credentials[i].UserID == "u1" && !g.Credentials[i].ViewOnly {
-				g.Credentials[i].RetiredAt, g.Credentials[i].RetiredBy = &at, retiredReadback
+}
+
+// A switch refused once at tx3 must not lock the person out: their own
+// earlier credential (still active, not yet retired) and the refused one's
+// are both replaced when the next switch is revealed, at once and without
+// too_many_devices, in either direction.
+func TestRefusedSwitchThenSwitchAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		first, switch_ c.ParticipantKind
+	}{
+		{"speaker, watch refused, speaker again", c.KindSpeaker, c.KindViewer},
+		{"viewer, speaker refused, viewer again", c.KindViewer, c.KindSpeaker},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, withRoomKind(RoomShow), withKinds(viewerKinds()...))
+			e.clk.Set(tStart)
+			e.auth.Decide(oneDevice(c.KindHost))
+			e.mustAdmit("u_host01", 9)
+			e.acceptTurn("u1")
+			e.auth.Decide(oneDevice(tc.first))
+			e.join(e.mustAdmit("u1", 1))
+			e.clk.Add(2 * time.Second)
+			// the switch is refused at tx3: the host changed the person's kind back meanwhile
+			e.refusedOnceThen(tc.switch_, tc.first, 2)
+			if g := e.gate(1); g.activeCredentials("u1") != 2 {
+				t.Fatalf("%+v", g.Credentials)
 			}
-		}
-	})
-	e.auth.Decide(oneDevice(c.KindSpeaker))
-	e.mustAdmit("u1", 3)
-	if err := e.broadcastGate("u1"); err != nil {
-		t.Fatal(err)
+			// the next entry, of either kind, is admitted at once
+			for n, kind := range []c.ParticipantKind{tc.first, tc.switch_} {
+				e.auth.Decide(oneDevice(kind))
+				r := e.enter("u1", 3+n)
+				if r.Outcome != OutcomeAdmitted {
+					t.Fatalf("%s: %+v", kind, r)
+				}
+				g := e.gate(1)
+				if g.activeCredentials("u1") != 1 || g.offAir("u1") != kind.ViewOnly() {
+					t.Fatalf("%s: %+v", kind, g.Credentials)
+				}
+				e.join(r)
+				if e.fake.Live(g.RoomName) != 1 { // one device of u1: the new token displaced the old one
+					t.Fatal(e.fake.Live(g.RoomName))
+				}
+			}
+		})
 	}
 }
 
@@ -554,4 +580,69 @@ func TestAdmittedPeople(t *testing.T) {
 		}
 	}
 	e.db.fault = nil
+}
+
+// attribute, in any room: of the credentials of a slot whose validity
+// covers a join, the active one (a readback's slot reuse: the new device)
+// is preferred over a superseded one; otherwise the first in ledger order.
+func TestAttributePrefersActiveCredential(t *testing.T) {
+	at := tStart
+	sup := at.Add(-time.Second)
+	cred := func(id string, superseded bool) CredentialEntry {
+		cr := CredentialEntry{AdmissionID: id, UserID: "u1", Alias: "a1", Slot: 1, PlannedAt: at.Add(-10 * time.Second),
+			PlannedExpiry: at.Add(time.Minute)}
+		if superseded {
+			cr.SupersededAt = &sup
+		}
+		return cr
+	}
+	for _, tc := range []struct {
+		name  string
+		creds []CredentialEntry
+		want  string
+	}{
+		{"reused slot: the new credential", []CredentialEntry{cred("old", true), cred("new", false)}, "new"},
+		{"both active: the first", []CredentialEntry{cred("first", false), cred("second", false)}, "first"},
+		{"both superseded: the first", []CredentialEntry{cred("first", true), cred("second", true)}, "first"},
+		{"only the old covers", []CredentialEntry{cred("old", true)}, "old"},
+	} {
+		g := &GateRecord{Credentials: tc.creds}
+		got, ok, err := attribute(context.Background(), nil, loc, 1, g, "a1", 1, at)
+		if err != nil || !ok || got.AdmissionID != tc.want {
+			t.Errorf("%s: %+v %v %v", tc.name, got, ok, err)
+		}
+	}
+}
+
+// An unrevealed credential of the other polarity is a kind switch too: a
+// viewer entry whose mint outcome is unknown leaves its slot-1 credential
+// counted, and the speaker entry right after (their first speaker
+// credential still active too) takes the slot at once and replaces both.
+func TestUnrevealedOtherPolarityIsASwitch(t *testing.T) {
+	e := newEnv(t, withRoomKind(RoomShow), withKinds(viewerKinds()...))
+	e.clk.Set(tStart)
+	e.auth.Decide(oneDevice(c.KindHost))
+	e.mustAdmit("u_host01", 9)
+	e.acceptTurn("u1")
+	e.auth.Decide(oneDevice(c.KindSpeaker))
+	e.join(e.mustAdmit("u1", 1))
+	e.auth.Decide(oneDevice(c.KindViewer))
+	e.tr.tokenOverride = func(p.TokenRequest) (p.Credential, error) {
+		return p.Credential{}, p.NewError(p.KindUnknownOutcome, "issue_entry_token", 0)
+	}
+	if r := e.enter("u1", 2); r.Outcome != OutcomeRefused {
+		t.Fatalf("%+v", r)
+	}
+	e.tr.tokenOverride = nil
+	if g := e.gate(1); g.activeOfPolarity("u1", true) != 1 || g.activeOfPolarity("u1", false) != 1 {
+		t.Fatalf("both credentials must stay counted: %+v", g.Credentials)
+	}
+	e.auth.Decide(oneDevice(c.KindSpeaker))
+	e.mustAdmit("u1", 3)
+	if err := e.broadcastGate("u1"); err != nil {
+		t.Fatal(err)
+	}
+	if g := e.gate(1); g.activeCredentials("u1") != 1 {
+		t.Fatalf("%+v", g.Credentials)
+	}
 }

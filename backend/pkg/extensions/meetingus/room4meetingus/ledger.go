@@ -51,15 +51,18 @@ func (g *GateRecord) activeOfPolarity(userID string, viewOnly bool) int {
 	return n
 }
 
-// reveal records, as tx3 reveals a credential of kind: the user's active
-// credentials of the other polarity are superseded at (their device is
-// replaced on the same provider user id, so they stop holding the slot and
-// stay in the safety set until retired), and the participant entry takes
-// the kind (the first reveal clears Pending and sets Kind; a later one of
-// another kind sets CurrentKind).
-func (g *GateRecord) reveal(userID string, kind c.ParticipantKind, at time.Time) {
+// reveal records, as tx3 reveals the credential rc of kind: the user's
+// other active credentials of the other polarity (of either, when rc
+// Replaces) are superseded at (their device is replaced on the same
+// provider user id, so they stop holding the slot and stay in the safety
+// set until retired), and the participant entry takes the kind (the first
+// reveal clears Pending and sets Kind; a later one of another kind sets
+// CurrentKind).
+func (g *GateRecord) reveal(rc CredentialEntry, kind c.ParticipantKind, at time.Time) {
+	userID := rc.UserID
 	for i := range g.Credentials {
-		if cr := &g.Credentials[i]; cr.UserID == userID && cr.active() && cr.ViewOnly != kind.ViewOnly() {
+		if cr := &g.Credentials[i]; cr.UserID == userID && cr.AdmissionID != rc.AdmissionID && cr.active() &&
+			(rc.Replaces || cr.ViewOnly != kind.ViewOnly()) {
 			t := at
 			cr.SupersededAt = &t
 		}

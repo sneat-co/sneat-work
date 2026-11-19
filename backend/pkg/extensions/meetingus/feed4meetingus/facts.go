@@ -205,7 +205,9 @@ func (s snapshot) facts(now time.Time, grace, retention time.Duration) Facts {
 	}
 	closed := !now.Before(s.gate.ClosesAt.Add(grace))
 	for _, pe := range s.gate.Participants {
-		out.Participants[pe.ContactID] = true
+		if !pe.Pending { // admitted: a credential of theirs was revealed (like AdmittedPeople)
+			out.Participants[pe.ContactID] = true
+		}
 		d := s.docs[pe.Alias]
 		if iv := d.Intervals(); len(iv) > 0 {
 			out.Intervals[pe.ContactID] = append(out.Intervals[pe.ContactID], iv...)
