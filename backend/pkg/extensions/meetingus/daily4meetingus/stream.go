@@ -86,7 +86,7 @@ type streamParticipants struct {
 
 type streamLayout struct {
 	Preset        string             `json:"preset"`
-	CompositionID string             `json:"composition_id"`
+	CompositionID string             `json:"composition_id,omitempty"` // start only (see UpdateStream)
 	Params        map[string]any     `json:"composition_params"`
 	Participants  streamParticipants `json:"participants"`
 }
@@ -223,10 +223,16 @@ func (c *Client) UpdateStream(ctx context.Context, req p.StreamUpdate) (err erro
 	if !sessionsOnly(req.Layout.OnAir) {
 		return p.NewError(p.KindInvalidRequest, op, 0)
 	}
+	// Daily refuses a composition on update (400 invalid-request-error
+	// "layout.composition_id can only be set in a start* call, not on
+	// update", measured 2026-11-19); the running stream keeps the start's
+	// composition, and the update carries only its params and participants.
+	layout := layoutOf(req.Layout)
+	layout.CompositionID = ""
 	return c.streamCall(ctx, op, req.Room, "update", struct {
 		InstanceID string       `json:"instanceId"`
 		Layout     streamLayout `json:"layout"`
-	}{streamInstanceID(req.Room), layoutOf(req.Layout)}, nil)
+	}{streamInstanceID(req.Room), layout}, nil)
 }
 
 // StopStream stops the room's stream. It is idempotent: 404 (no room or no

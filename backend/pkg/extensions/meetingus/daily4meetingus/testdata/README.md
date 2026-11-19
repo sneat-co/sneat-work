@@ -277,6 +277,17 @@ until the exit trap stops it.
     its 600 s and watch the destination, which the probe does not do (its
     trap stops every stream on exit).
 
+44. ANSWERED by the AskStage rehearsal of 2026-11-19 (attempt 3 and two
+    direct probes): `POST /rooms/:name/live-streaming/update` with
+    `layout.composition_id` answers 400 `invalid-request-error` "layout.composition_id
+    can only be set in a start* call, not on update", at +0 s, +1.5 s, +4 s
+    and +8 s after a 200 start. Every stage sync therefore failed and
+    `StageStream` stopped the stream within a second of starting it. The same
+    update WITHOUT `composition_id` (preset `custom`, `composition_params`,
+    `participants`) answered 200 `{"status":"sent"}` at every delay and the
+    RTMP receiver kept publishing. `UpdateStream` now omits `composition_id`;
+    the stream keeps the start's `daily:baseline` composition.
+
 ## Answered by the first real Daily run (2026-11-13)
 
 Source: the qualification run report
