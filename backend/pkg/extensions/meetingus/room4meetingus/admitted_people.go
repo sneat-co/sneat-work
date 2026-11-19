@@ -9,8 +9,8 @@ import (
 )
 
 // AdmittedPeople counts the distinct people (user ids) admitted to the
-// meeting's room across all of its epochs: everyone who was given a device
-// slot and credential (GateRecord.Participants), whether or not they then
+// meeting's room across all of its epochs: everyone whose credential was
+// revealed (GateRecord.Participants not Pending), whether or not they then
 // joined. A person admitted in several epochs, or with several kinds (a
 // viewer later called on as a speaker), counts once. A meeting without a
 // room is 0. One read transaction; it writes nothing and calls no provider.
@@ -50,7 +50,7 @@ func (s *Service) AdmittedPeople(ctx context.Context, sub c.Subject) (int, error
 				continue
 			}
 			for _, pe := range g.Participants {
-				if !seen[pe.UserID] {
+				if !pe.Pending && !seen[pe.UserID] {
 					seen[pe.UserID], n = true, n+1
 				}
 			}

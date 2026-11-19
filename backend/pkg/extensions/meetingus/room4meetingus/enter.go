@@ -852,25 +852,22 @@ func (e *entry) tx2(ctx context.Context, epoch int) (st step, err error) {
 		var slot int
 		var wait time.Duration
 		supersede := false
-		var supersededAt, supersededThrough time.Time
-		supersededSlot := 0 // the slot whose devices are superseded; 0: every slot
 		if r == "" {
 			if alias, err = e.aliasFor(gate); err != nil {
 				return err
 			}
 			maxDevices := min(adm.MaxDevices, v.dec.MaxDevices)
 			if gate.kindSwitch(e.req.UserID, adm.Kind) {
-				// a kind switch replaces every device of the person at once, on
-				// slot 1 (slot 0 below: all slots). No token of this admission
-				// exists yet: every session so far is an old device's.
-				slot, supersede, supersededSlot, supersededAt, supersededThrough = 1, true, 0, now, now
+				// a kind switch takes the person's one slot at once; tx3
+				// supersedes the other polarity when it reveals (kindSwitch)
+				slot = 1
 			} else if slot = gate.freeSlot(e.req.UserID, alias, maxDevices); slot == 0 {
 				switch sc := e.onSnapshot(gate, alias, maxDevices); {
 				case e.snap == nil:
 					r, wait = c.ReasonCheckingDevices, time.Second // a slot was taken since tx1: retry decides it
 				case sc.slot > 0:
 					// one readback left the slot out: allocate, never retire (R2-M1 (a))
-					slot, supersede, supersededSlot, supersededAt, supersededThrough = sc.slot, true, sc.slot, e.snap.At, e.snap.At.Add(-e.s.cf.freshness)
+					slot, supersede = sc.slot, true
 				default:
 					r, wait, _ = e.noSlot(gate, alias, maxDevices, sc, *e.snap, now) // tx2 writes the gate either way
 				}
@@ -909,9 +906,9 @@ func (e *entry) tx2(ctx context.Context, epoch int) (st step, err error) {
 			}
 			doc.keepHistory(func() {
 				doc.prune(gate, e.req.UserID) // retired ones go before the cap is applied (R3-m2)
-				doc.addSupersession(Supersession{Slot: supersededSlot, At: supersededAt, Through: supersededThrough})
+				doc.addSupersession(Supersession{Slot: slot, At: e.snap.At, Through: e.snap.At.Add(-e.s.cf.freshness)})
 			})
-			gate.supersede(e.req.UserID, supersededSlot, supersededAt)
+			gate.supersede(e.req.UserID, slot, e.snap.At)
 			docRec = rec
 		}
 		gate.clearChallenge(e.req.UserID) // admitted: the device check is over
@@ -921,10 +918,10 @@ func (e *entry) tx2(ctx context.Context, epoch int) (st step, err error) {
 		gate.removeOpen(adm.ID)
 		if _, ok := gate.participant(e.req.UserID); !ok {
 			gate.Participants = append(gate.Participants, ParticipantEntry{UserID: e.req.UserID, Alias: alias, ContactID: adm.ContactID,
-				Kind: string(adm.Kind), FirstAdmissionID: adm.ID})
+				Kind: string(adm.Kind), FirstAdmissionID: adm.ID, Pending: true})
 		}
 		gate.Credentials = append(gate.Credentials, CredentialEntry{AdmissionID: adm.ID, UserID: e.req.UserID, Alias: alias, Slot: slot,
-			PlannedAt: now, PlannedExpiry: adm.PlannedExpiry})
+			PlannedAt: now, PlannedExpiry: adm.PlannedExpiry, ViewOnly: adm.Kind.ViewOnly()})
 		recs := append(o.w.records(e.loc, now), o.admRec)
 		if docRec != nil {
 			recs = append(recs, docRec)
@@ -968,6 +965,9 @@ func (e *entry) tx3(ctx context.Context, epoch int, issued time.Time) (st step, 
 		if r == "" && (i < 0 || gate.Credentials[i].RetiredAt != nil) {
 			r = c.ReasonStorageUnavailable
 		}
+		if r == "" && gate.Credentials[i].SupersededAt != nil {
+			r = c.ReasonCheckingDevices // a newer admission of the person took the slot since tx2: never revealed
+		}
 		if i >= 0 && !issued.IsZero() {
 			at := issued
 			gate.Credentials[i].ActualExpiry = &at
@@ -984,8 +984,10 @@ func (e *entry) tx3(ctx context.Context, epoch int, issued time.Time) (st step, 
 			r = c.ReasonEnded // as long as the edge allowed: the final seconds (short horizon), not the provider's fault
 		case issued.Sub(now) < MinTokenRemaining:
 			r = c.ReasonTokenTooShort
-		case gate.activeCredentials(e.req.UserID) > min(adm.MaxDevices, v.dec.MaxDevices):
-			r = c.ReasonTooManyDevices // the device limit was lowered after tx2
+		case gate.activeOfPolarity(e.req.UserID, adm.Kind.ViewOnly()) > min(adm.MaxDevices, v.dec.MaxDevices):
+			// the device limit was lowered after tx2 (the other polarity's
+			// credentials are replaced on reveal: see GateRecord.reveal)
+			r = c.ReasonTooManyDevices
 		}
 		writes := o.w.records(e.loc, now)
 		if r != "" {
@@ -997,7 +999,7 @@ func (e *entry) tx3(ctx context.Context, epoch int, issued time.Time) (st step, 
 			return putAttempt(ctx, tx, o.att, o.attRec, attemptStateFor(r), r, now)
 		}
 		adm.State, adm.ActualExpiry, adm.UpdatedAt = AdmissionMinted, &issued, now
-		gate.admitKind(e.req.UserID, adm.Kind) // only a revealed credential changes the person's kind
+		gate.reveal(e.req.UserID, adm.Kind, now) // only a revealed credential changes the person's kind or devices
 		st.res = EnterResult{Outcome: OutcomeAdmitted, Attempt: AttemptAdmitted, Admission: AdmissionMinted, RoomURL: gate.Provider.URL,
 			CredentialExpiresAt: issued, OpensAt: gate.OpensAt, StartsAt: gate.StartsAt, ClosesAt: gate.ClosesAt}
 		if err := tx.SetMulti(ctx, append(writes, o.admRec)); err != nil {

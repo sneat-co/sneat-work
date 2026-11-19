@@ -176,14 +176,23 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
    latest minted admission's kind (`ParticipantEntry.CurrentKind`, written
    in tx3 when the credential is revealed, only when it differs from the
    first admission's `kind`; a failed mint or a tx3 refusal changes nothing).
-   **Kind switch:** an admission whose view-only-ness differs from the
-   person's latest (a viewer called on as a speaker, or back) takes slot 1
-   at once, without waiting for presence: every unretired credential of the
-   person, on every slot, is superseded at that instant (a slot-0
-   supersession) and the new token's provider user id is slot 1's, so the provider
+   **Kind switch:** a binding that admits viewers allows one device per
+   person (a decision with `maxDevices` other than 1 is
+   `authority_unavailable`), so a person only ever has slot 1. An admission
+   whose polarity (view-only or sending) differs from the person's latest
+   revealed admission, or from any active credential of theirs (an
+   unrevealed one included; `CredentialEntry.viewOnly`), takes slot 1 at
+   once, without waiting for presence. Only its reveal (tx3) supersedes the
+   other polarity's credentials on the gate; nothing is written to the
+   connections document (no readback proved those devices gone), and tx3
+   never reveals a credential superseded since tx2 (`checking_devices`).
+   The new token's provider user id is slot 1's, so the provider
    (`enforce_unique_user_ids`) drops the old connection when the new one
-   joins. A show room holds 30 connections (`p.MaxShowConnections`: 10
-   staff and stage plus 20 viewers). `Service.AdmittedPeople(ctx, subject)`
+   joins; a join both credentials cover is attributed to the active one.
+   A first admission is `pending` on the participant entry until its
+   credential is revealed: a pending person is never on air, never past the
+   broadcast gate and not counted by `AdmittedPeople`. A show room holds 30
+   connections (`p.MaxShowConnections`: 10 staff and stage plus 20 viewers). `Service.AdmittedPeople(ctx, subject)`
    counts the distinct people admitted across the room's epochs (AskStage's
    demo participants count).
    **A speaker is checked by the room itself** (show kinds): their own

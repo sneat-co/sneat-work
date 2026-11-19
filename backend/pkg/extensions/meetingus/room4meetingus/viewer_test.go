@@ -52,7 +52,7 @@ func TestViewerAdmissionAndToken(t *testing.T) {
 				mu.Unlock()
 				return e.tr.Transport.IssueEntryToken(context.Background(), r)
 			}
-			e.auth.Decide(kindDecision(tc.kind))
+			e.auth.Decide(oneDevice(tc.kind))
 			if !tc.admitted {
 				malformed(t, e.enter("u1", 1))
 				e.assertNothingAllocated()
@@ -204,42 +204,173 @@ func devices(kind c.ParticipantKind, n int) func(c.EntryQuery) (c.EntryDecision,
 	}
 }
 
-// A speaker who connected two devices and then re-enters as a viewer loses
-// broadcast at once, and every sending device is superseded (not only slot
-// 1): the view-only token takes slot 1, nothing of the old polarity stays
-// counted.
-func TestSpeakerBackToViewerSupersedesEverySlot(t *testing.T) {
+// A binding that admits viewers allows one device per person: a decision
+// for more devices is malformed there, of any kind, and unchanged elsewhere.
+func TestViewerBindingOneDevice(t *testing.T) {
+	for _, tc := range []struct {
+		kinds []c.ParticipantKind
+		kind  c.ParticipantKind
+		n     int
+		ok    bool
+	}{
+		{viewerKinds(), c.KindViewer, 1, true},
+		{viewerKinds(), c.KindViewer, 2, false},
+		{viewerKinds(), c.KindHost, 2, false},
+		{c.ShowKinds(), c.KindHost, 2, true},
+	} {
+		e := newEnv(t, withRoomKind(RoomShow), withKinds(tc.kinds...))
+		e.clk.Set(tStart)
+		e.auth.Decide(devices(tc.kind, tc.n))
+		if tc.ok {
+			e.mustAdmit("u1", 1)
+			continue
+		}
+		malformed(t, e.enter("u1", 1))
+		e.assertNothingAllocated()
+	}
+}
+
+// Back to watching: the view-only token takes slot 1, and only its reveal
+// supersedes the sending credential; nothing is written to the connections
+// document (no presence proved the old device gone, so no superseded_live
+// can follow), and the joins are attributed to the new credential.
+func TestSpeakerBackToViewer(t *testing.T) {
 	e := newEnv(t, withRoomKind(RoomShow), withKinds(viewerKinds()...))
 	e.clk.Set(tStart)
 	e.auth.Decide(oneDevice(c.KindHost))
 	e.mustAdmit("u_host01", 9)
 	e.acceptTurn("u1")
-	e.auth.Decide(devices(c.KindSpeaker, 2))
+	e.auth.Decide(oneDevice(c.KindSpeaker))
 	e.join(e.mustAdmit("u1", 1))
-	e.join(e.mustAdmit("u1", 2))
-	if g := e.gate(1); g.activeCredentials("u1") != 2 {
-		t.Fatal(g.Credentials)
-	}
-	if err := e.broadcastGate("u1"); err != nil {
-		t.Fatal(err)
-	}
-	e.auth.Decide(devices(c.KindViewer, 2))
-	e.mustAdmit("u1", 3)
+	e.clk.Add(2 * time.Second)
+	e.auth.Decide(oneDevice(c.KindViewer))
+	viewer := e.mustAdmit("u1", 2)
 	g := e.gate(1)
 	pe, _ := g.participant("u1")
-	if pe.Kind != string(c.KindSpeaker) || pe.CurrentKind != string(c.KindViewer) || g.activeCredentials("u1") != 1 {
+	if pe.Kind != string(c.KindSpeaker) || pe.CurrentKind != string(c.KindViewer) || g.activeCredentials("u1") != 1 ||
+		g.activeOfPolarity("u1", true) != 1 || len(g.LiveSuperseded) != 0 {
 		t.Fatalf("%+v %+v", pe, g.Credentials)
 	}
-	for _, cr := range g.Credentials {
-		if cr.UserID == "u1" && cr.AdmissionID != g.Credentials[len(g.Credentials)-1].AdmissionID && cr.SupersededAt == nil {
-			t.Fatalf("not superseded: %+v", cr)
-		}
-	}
-	if last := g.Credentials[len(g.Credentials)-1]; last.Slot != 1 {
-		t.Fatalf("%+v", last)
+	if doc, ok := e.conns(pe.Alias); ok && len(doc.Supersessions) != 0 {
+		t.Fatalf("a kind switch wrote a supersession: %+v", doc.Supersessions)
 	}
 	if err := e.broadcastGate("u1"); !errors.Is(err, c.ErrBroadcastGateDenied) {
 		t.Fatal("a viewer kept broadcast:", err)
+	}
+	e.join(viewer)
+	if e.fake.Live(g.RoomName) != 1 {
+		t.Fatal("the sending connection was not replaced")
+	}
+	// a join both credentials cover is the active (new) one's
+	in := ConnectionInput{Account: "acct1", Mode: string(p.ModeTest), RoomName: g.RoomName, ProviderUserID: pe.Alias + "-1",
+		SessionID: "viewer-session", JoinedAt: e.clk.Now(), ReceivedAt: e.clk.Now()}
+	if res := e.mustApply(in); res.Outcome != ConnectionApplied {
+		t.Fatal(res)
+	}
+	if adm := e.admission("u1", 2); adm.State != AdmissionJoined {
+		t.Fatalf("%+v", adm)
+	}
+	if adm := e.admission("u1", 1); adm.State == AdmissionJoined && adm.JoinedAt.Equal(e.clk.Now()) {
+		t.Fatalf("attributed to the replaced credential: %+v", adm)
+	}
+}
+
+// A credential superseded between tx2 and tx3 (another admission of the
+// person, of the other polarity, was revealed meanwhile) is never revealed.
+func TestSupersededCredentialNeverRevealed(t *testing.T) {
+	e := newEnv(t, withRoomKind(RoomShow), withKinds(viewerKinds()...))
+	e.clk.Set(tStart)
+	e.auth.Decide(oneDevice(c.KindHost))
+	e.mustAdmit("u_host01", 9)
+	e.acceptTurn("u1")
+	e.auth.Decide(oneDevice(c.KindViewer))
+	e.join(e.mustAdmit("u1", 1))
+	e.auth.Decide(oneDevice(c.KindSpeaker))
+	e.svc.hooks.afterMint = func() {
+		e.svc.hooks.afterMint = nil
+		e.editGate(func(g *GateRecord) { // what the other reveal (GateRecord.reveal) does to this credential
+			at := e.clk.Now()
+			g.Credentials[len(g.Credentials)-1].SupersededAt = &at
+		})
+	}
+	if r := e.enter("u1", 2); r.Outcome != OutcomeRefused || r.Reason != c.ReasonCheckingDevices || r.Credential.Reveal() != "" {
+		t.Fatalf("%+v", r)
+	}
+	if err := e.broadcastGate("u1"); !errors.Is(err, c.ErrBroadcastGateDenied) {
+		t.Fatal(err)
+	}
+}
+
+// An unrevealed credential of the other polarity is a kind switch too: a
+// viewer entry whose mint outcome is unknown leaves its slot-1 credential
+// counted, and once the speaker's own device is gone (retired) the speaker
+// entry right after still takes the slot at once.
+func TestUnrevealedOtherPolarityIsASwitch(t *testing.T) {
+	e := newEnv(t, withRoomKind(RoomShow), withKinds(viewerKinds()...))
+	e.clk.Set(tStart)
+	e.auth.Decide(oneDevice(c.KindHost))
+	e.mustAdmit("u_host01", 9)
+	e.acceptTurn("u1")
+	e.auth.Decide(oneDevice(c.KindSpeaker))
+	e.join(e.mustAdmit("u1", 1))
+	e.auth.Decide(oneDevice(c.KindViewer))
+	e.tr.tokenOverride = func(p.TokenRequest) (p.Credential, error) {
+		return p.Credential{}, p.NewError(p.KindUnknownOutcome, "issue_entry_token", 0)
+	}
+	if r := e.enter("u1", 2); r.Outcome != OutcomeRefused {
+		t.Fatalf("%+v", r)
+	}
+	e.tr.tokenOverride = nil
+	if g := e.gate(1); g.activeOfPolarity("u1", true) != 1 {
+		t.Fatalf("the unknown-outcome viewer credential must stay counted: %+v", g.Credentials)
+	}
+	e.editGate(func(g *GateRecord) { // the speaker's first device left and was retired
+		at := e.clk.Now()
+		for i := range g.Credentials {
+			if g.Credentials[i].UserID == "u1" && !g.Credentials[i].ViewOnly {
+				g.Credentials[i].RetiredAt, g.Credentials[i].RetiredBy = &at, retiredReadback
+			}
+		}
+	})
+	e.auth.Decide(oneDevice(c.KindSpeaker))
+	e.mustAdmit("u1", 3)
+	if err := e.broadcastGate("u1"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A first admission that is never revealed leaves the person pending: not
+// past the broadcast gate, not on air, not counted; the first reveal admits
+// them with its own kind.
+func TestPendingFirstAdmission(t *testing.T) {
+	e := newEnv(t, withRoomKind(RoomShow), withKinds(viewerKinds()...))
+	e.clk.Set(tStart)
+	e.auth.Decide(oneDevice(c.KindHost))
+	e.tr.tokenOverride = func(p.TokenRequest) (p.Credential, error) {
+		return p.Credential{}, p.NewError(p.KindInvalidRequest, "issue_entry_token", 400) // definitely no token
+	}
+	if r := e.enter("u1", 1); r.Outcome != OutcomeRefused {
+		t.Fatalf("%+v", r)
+	}
+	e.tr.tokenOverride = nil
+	g := e.gate(1)
+	if pe, ok := g.participant("u1"); !ok || !pe.Pending || !g.offAir("u1") {
+		t.Fatalf("%+v", pe)
+	}
+	if err := e.broadcastGate("u1"); !errors.Is(err, c.ErrBroadcastGateDenied) {
+		t.Fatal(err)
+	}
+	if n, err := e.svc.AdmittedPeople(e.ctx, stageSubject); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	e.auth.Decide(oneDevice(c.KindModerator))
+	e.mustAdmit("u1", 2)
+	g = e.gate(1)
+	if pe, _ := g.participant("u1"); pe.Pending || pe.Kind != string(c.KindModerator) || pe.CurrentKind != "" || g.offAir("u1") {
+		t.Fatalf("%+v", pe)
+	}
+	if n, err := e.svc.AdmittedPeople(e.ctx, stageSubject); err != nil || n != 1 {
+		t.Fatal(n, err)
 	}
 }
 
@@ -352,7 +483,7 @@ func TestViewerCalledOnAsSpeaker(t *testing.T) {
 	e.mustAdmit("u1", 3)
 	g = e.gate(1)
 	pe, _ = g.participant("u1")
-	if pe.CurrentKind != "" || !reqs[2].ViewOnly || !g.viewOnly("u1") {
+	if pe.CurrentKind != "" || !reqs[2].ViewOnly || !g.offAir("u1") {
 		t.Fatalf("%+v %+v", pe, reqs)
 	}
 	if err := e.broadcastGate("u1"); !errors.Is(err, c.ErrBroadcastGateDenied) {
@@ -402,10 +533,12 @@ func TestAdmittedPeople(t *testing.T) {
 	if n, err := e.svc.AdmittedPeople(e.ctx, stageSubject); err != nil || n != 3 {
 		t.Fatal(n, err)
 	}
-	room.CurrentEpoch = 0
-	e.put(RoomKey(loc), &room)
-	if _, err := e.svc.AdmittedPeople(e.ctx, stageSubject); !errors.Is(err, ErrInvalidRequest) {
-		t.Fatal(err)
+	for _, bad := range []int{0, MaxEpochs + 1} {
+		room.CurrentEpoch = bad
+		e.put(RoomKey(loc), &room)
+		if _, err := e.svc.AdmittedPeople(e.ctx, stageSubject); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatal(bad, err)
+		}
 	}
 	room.CurrentEpoch = 2
 	e.put(RoomKey(loc), &room)

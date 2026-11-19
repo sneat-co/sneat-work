@@ -315,7 +315,9 @@ func checkDecision(d c.EntryDecision, kinds c.KindSet, loc Location, now time.Ti
 	}
 	if d.Reason != "" || !decisionIDPattern.MatchString(d.DecisionID) || d.ValidUntil.Sub(now) < max(horizon, time.Nanosecond) ||
 		!idPattern.MatchString(d.ContactID) || !kinds.Admits(d.Kind) ||
-		d.MaxDevices < 1 || d.MaxDevices > p.MaxDeviceSlot {
+		d.MaxDevices < 1 || d.MaxDevices > p.MaxDeviceSlot || kinds.Admits(c.KindViewer) && d.MaxDevices != 1 {
+		// a binding that admits viewers allows one device per person, so a
+		// kind switch only ever replaces slot 1 (GateRecord.kindSwitch)
 		return c.ReasonAuthorityUnavailable
 	}
 	if d.SpaceID != loc.SpaceID {

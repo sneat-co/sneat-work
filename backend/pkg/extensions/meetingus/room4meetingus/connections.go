@@ -219,10 +219,16 @@ func attribute(ctx context.Context, tx dal.ReadTransaction, loc Location, epoch 
 	if joined.IsZero() {
 		return CredentialEntry{}, false, nil
 	}
+	// an active credential first: after a kind switch the replaced and the
+	// new credential of slot 1 can both cover a join, and the join is the new one's
+	found, ok := CredentialEntry{}, false
 	for _, cr := range gate.Credentials {
-		if cr.Alias == alias && cr.Slot == slot && covers(cr, joined) {
-			return cr, cr.RetiredBy != retiredNotIssued, nil
+		if cr.Alias == alias && cr.Slot == slot && covers(cr, joined) && (!ok || cr.active() && !found.active()) {
+			found, ok = cr, true
 		}
+	}
+	if ok {
+		return found, found.RetiredBy != retiredNotIssued, nil
 	}
 	q := dal.From(dal.NewCollectionRef(credentialLogCollection, "", EpochKey(loc, epoch))).NewQuery().
 		WhereField("alias", dal.Equal, alias).WhereField("slot", dal.Equal, slot).Limit(maxCredentialLogScan).

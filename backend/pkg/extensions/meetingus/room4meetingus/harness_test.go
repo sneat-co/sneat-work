@@ -728,3 +728,9 @@ func (e *env) put(key *record.Key, data any) {
 		e.t.Fatal(err)
 	}
 }
+
+// activeCredentials counts the user's active credentials (unretired and not
+// superseded), of either polarity.
+func (g *GateRecord) activeCredentials(userID string) int {
+	return g.activeOfPolarity(userID, false) + g.activeOfPolarity(userID, true)
+}

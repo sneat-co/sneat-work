@@ -111,7 +111,9 @@ func onAirSessions(onAir []string, gate *GateRecord, present []p.PresentParticip
 //     and Removed filled in).
 //
 // A show participant without affirmative broadcast consent is excluded.
-// A revoked or ejected person is also left out (Removed) even when the stage
+// A revoked or ejected person, a view-only viewer (c.KindViewer) and a
+// person no credential of whom was revealed yet (Pending) are also left out
+// (Removed) even when the stage
 // still lists them and presence still shows them. The overlay is checked by
 // StreamLayout.Validate.
 //
@@ -225,7 +227,7 @@ func (s *Service) OnAirLayout(ctx context.Context, sub c.Subject, overlay string
 	}
 	var entitled []string
 	for _, uid := range room.Stage.OnAir {
-		if excluded[uid] || gate.ejectionOf(uid) >= 0 || gate.viewOnly(uid) {
+		if excluded[uid] || gate.ejectionOf(uid) >= 0 || gate.offAir(uid) {
 			out.Removed = append(out.Removed, uid)
 			continue
 		}

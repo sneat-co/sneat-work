@@ -14,32 +14,61 @@ const (
 	retiredLeave     = "leave"      // every session it explains left, and a readback after expiry+F left the slot out
 )
 
-// participant returns the user's alias entry in this epoch.
-// viewOnly reports whether userID entered the epoch as a view-only viewer
-// (c.KindViewer): such a person is never on air.
-func (g *GateRecord) viewOnly(userID string) bool {
+// offAir reports whether userID may never be on air: a view-only viewer
+// (c.KindViewer) by their latest revealed admission, or a person no
+// credential of whom was revealed yet (Pending).
+func (g *GateRecord) offAir(userID string) bool {
 	pe, ok := g.participant(userID)
-	return ok && pe.currentKind().ViewOnly()
+	return ok && (pe.Pending || pe.currentKind().ViewOnly())
 }
 
-// kindSwitch reports an admission of kind for a person whose latest minted
-// admission was view-only while this one is not, or the reverse (a viewer
-// called on as a speaker, a speaker back to watching). Such an admission
-// takes slot 1 at once and supersedes every unretired credential of the
-// person on every slot, never waiting for presence: the new token carries
-// the provider user id of slot 1, so the provider (enforce_unique_user_ids)
-// drops that connection when the new one joins, and no other slot keeps a
-// credential of the old polarity counted. False for someone not yet in the
-// epoch.
+// kindSwitch reports an admission of kind whose polarity (view-only or
+// sending) differs from the person's latest revealed admission, or from any
+// of their active credentials (an unrevealed one included): a viewer called
+// on as a speaker, a speaker back to watching. A binding that admits viewers
+// allows one device per person (checkDecision), so the person has only
+// slot 1: the switch takes it at once, never waiting for presence, and tx3
+// supersedes the other polarity's credentials when it reveals the new one.
+// The new token carries slot 1's provider user id, so the provider
+// (enforce_unique_user_ids) drops the old connection when the new one joins.
 func (g *GateRecord) kindSwitch(userID string, kind c.ParticipantKind) bool {
-	pe, ok := g.participant(userID)
-	return ok && pe.currentKind().ViewOnly() != kind.ViewOnly()
+	if pe, ok := g.participant(userID); ok && !pe.Pending && pe.currentKind().ViewOnly() != kind.ViewOnly() {
+		return true
+	}
+	return slices.ContainsFunc(g.Credentials, func(cr CredentialEntry) bool {
+		return cr.UserID == userID && cr.active() && cr.ViewOnly != kind.ViewOnly()
+	})
 }
 
-// admitKind records kind as the person's latest admission kind.
-func (g *GateRecord) admitKind(userID string, kind c.ParticipantKind) {
+// activeOfPolarity counts the user's active credentials of one polarity.
+func (g *GateRecord) activeOfPolarity(userID string, viewOnly bool) int {
+	n := 0
+	for _, cr := range g.Credentials {
+		if cr.UserID == userID && cr.active() && cr.ViewOnly == viewOnly {
+			n++
+		}
+	}
+	return n
+}
+
+// reveal records, as tx3 reveals a credential of kind: the user's active
+// credentials of the other polarity are superseded at (their device is
+// replaced on the same provider user id, so they stop holding the slot and
+// stay in the safety set until retired), and the participant entry takes
+// the kind (the first reveal clears Pending and sets Kind; a later one of
+// another kind sets CurrentKind).
+func (g *GateRecord) reveal(userID string, kind c.ParticipantKind, at time.Time) {
+	for i := range g.Credentials {
+		if cr := &g.Credentials[i]; cr.UserID == userID && cr.active() && cr.ViewOnly != kind.ViewOnly() {
+			t := at
+			cr.SupersededAt = &t
+		}
+	}
 	for i := range g.Participants {
 		if pe := &g.Participants[i]; pe.UserID == userID {
+			if pe.Pending {
+				pe.Pending, pe.Kind = false, string(kind)
+			}
 			pe.CurrentKind = ""
 			if c.ParticipantKind(pe.Kind) != kind {
 				pe.CurrentKind = string(kind)
@@ -150,18 +179,6 @@ func (g *GateRecord) removeOpen(admissionID string) {
 // entries is what the gate holds; MaxGateEntries caps it.
 func (g *GateRecord) entries() int {
 	return len(g.Participants) + len(g.OpenAdmissions) + len(g.Credentials) + len(g.Connections)
-}
-
-// activeCredentials counts the user's active credentials (unretired and not
-// superseded): the devices the limit counts.
-func (g *GateRecord) activeCredentials(userID string) int {
-	n := 0
-	for _, cr := range g.Credentials {
-		if cr.UserID == userID && cr.active() {
-			n++
-		}
-	}
-	return n
 }
 
 // gateWrite is one transaction's write of a gate. tidy runs on every gate

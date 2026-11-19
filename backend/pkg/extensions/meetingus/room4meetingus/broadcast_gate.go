@@ -16,7 +16,8 @@ var _ c.RoomBroadcastGateReader = (*Service)(nil)
 // Missing room/gate/locator returns ErrNoRoom; invalid stored linkage returns
 // ErrInvalidRequest; provider mismatch returns errProvider; a gate outside its
 // open ready interval returns ErrRoomClosing. Self mapping/ejection/revocation
-// refusal, and a view-only participant (c.KindViewer), return
+// refusal, a view-only participant (c.KindViewer) and a person no
+// credential of whom was revealed yet, return
 // ErrBroadcastGateDenied. Read errors propagate unchanged.
 func (s *Service) BroadcastGateInTx(ctx context.Context, tx dal.ReadTransaction, sub c.Subject, userID string) (c.BroadcastGateState, error) {
 	var z c.BroadcastGateState
@@ -81,7 +82,7 @@ func (s *Service) BroadcastGateInTx(ctx context.Context, tx dal.ReadTransaction,
 	}
 	pe, ok := g.participant(userID)
 	// A viewer is view-only: never a broadcaster, whatever the product asks.
-	if !ok || !validIDs(pe.ContactID) || pe.currentKind().ViewOnly() {
+	if !ok || pe.Pending || !validIDs(pe.ContactID) || pe.currentKind().ViewOnly() {
 		return z, c.ErrBroadcastGateDenied
 	}
 	if _, err := p.ParseAlias(pe.Alias); err != nil {

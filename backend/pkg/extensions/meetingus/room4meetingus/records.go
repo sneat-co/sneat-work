@@ -82,7 +82,10 @@ type ProviderRecord struct {
 }
 
 // ParticipantEntry maps a user to their alias in this epoch. Written on the
-// user's first admission and never changed or reused.
+// user's first admission (tx2) and never removed or reused; the alias never
+// changes. Pending marks an entry no revealed credential has confirmed yet;
+// the first reveal (tx3) clears it and sets Kind to that admission's kind,
+// and every later reveal of another kind sets CurrentKind.
 type ParticipantEntry struct {
 	UserID           string `json:"userID" firestore:"userID"`
 	Alias            string `json:"alias" firestore:"alias"`
@@ -95,6 +98,11 @@ type ParticipantEntry struct {
 	// viewer who re-enters as a speaker for an accepted turn is judged
 	// (broadcast gate, on-air layout) by it: see currentKind.
 	CurrentKind string `json:"currentKind,omitempty" firestore:"currentKind,omitempty"`
+	// Pending: written by tx2 before any credential of the person was
+	// revealed. A pending person is not admitted: never on air, never past
+	// the broadcast gate, not counted by AdmittedPeople. Entries written
+	// before the field existed read as revealed (false).
+	Pending bool `json:"pending,omitempty" firestore:"pending,omitempty"`
 }
 
 // currentKind is the kind of the person's latest admission.
@@ -133,6 +141,10 @@ type CredentialEntry struct {
 	// holds the slot for allocation, but it is NOT retired: it stays in the
 	// recording safety set until retirement is confirmed.
 	SupersededAt *time.Time `json:"supersededAt,omitempty" firestore:"supersededAt,omitempty"`
+	// ViewOnly: the credential is a view-only token (c.KindViewer). A kind
+	// switch is judged by it too, so an unrevealed credential of the other
+	// polarity never holds slot 1 against the person.
+	ViewOnly bool `json:"viewOnly,omitempty" firestore:"viewOnly,omitempty"`
 }
 
 // active: an unretired credential that still holds its slot (not superseded).

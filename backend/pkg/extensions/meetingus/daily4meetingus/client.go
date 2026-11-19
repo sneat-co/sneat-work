@@ -23,8 +23,9 @@ const (
 	// DefaultBaseURL is Daily's REST origin. Any other base URL is accepted only
 	// for loopback hosts, so the bearer key cannot be pointed at another host.
 	DefaultBaseURL = "https://api.daily.co/v1"
-	// ResponseLimit bounds every response body read.
-	ResponseLimit = 64 * 1024
+	// ResponseLimit bounds every response body read. A full presence page
+	// (maxPresence = 240 entries of a show room) stays well under it.
+	ResponseLimit = 128 * 1024
 
 	defaultTimeout = 10 * time.Second
 	maxTimeout     = 30 * time.Second
