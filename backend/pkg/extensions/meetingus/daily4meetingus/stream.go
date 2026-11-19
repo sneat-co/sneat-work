@@ -86,15 +86,17 @@ type streamParticipants struct {
 
 type streamLayout struct {
 	Preset        string             `json:"preset"`
-	CompositionID string             `json:"composition_id,omitempty"` // start only (see UpdateStream)
+	CompositionID string             `json:"composition_id,omitempty"` // start only (item 44)
 	Params        map[string]any     `json:"composition_params"`
 	Participants  streamParticipants `json:"participants"`
 }
 
-// layoutOf renders the port layout as a baseline composition showing exactly
-// the on-air sessions (video and audio) and, when set, the text overlay at the
-// bottom. Daily resets the participant selection when an update omits it, so
-// every update sends the full layout.
+// layoutOf renders the port layout: exactly the on-air sessions (video and
+// audio) and, when set, the text overlay at the bottom. It names no
+// composition: Daily accepts one only on start (StartStream sets it) and
+// refuses it on update (testdata/README.md item 44). Daily resets the
+// participant selection when an update omits it, so every update sends the
+// participants and params in full.
 func layoutOf(l p.StreamLayout) streamLayout {
 	params := map[string]any{"showTextOverlay": l.Overlay != ""}
 	if l.Overlay != "" {
@@ -102,7 +104,7 @@ func layoutOf(l p.StreamLayout) streamLayout {
 		params["text.align_vertical"] = "bottom"
 	}
 	ids := append([]string(nil), l.OnAir...)
-	return streamLayout{Preset: "custom", CompositionID: streamComposition, Params: params,
+	return streamLayout{Preset: "custom", Params: params,
 		Participants: streamParticipants{Video: ids, Audio: ids}}
 }
 
@@ -200,12 +202,14 @@ func (c *Client) StartStream(ctx context.Context, req p.StreamStart) (err error)
 	for i, d := range req.Destinations {
 		urls[i] = d.Target().Reveal()
 	}
+	layout := layoutOf(req.Layout)
+	layout.CompositionID = streamComposition
 	return c.streamCall(ctx, op, req.Room, "start", struct {
 		InstanceID  string       `json:"instanceId"`
 		RTMPURL     rtmpURLs     `json:"rtmpUrl"`
 		Layout      streamLayout `json:"layout"`
 		MaxDuration int64        `json:"maxDuration"` // seconds
-	}{streamInstanceID(req.Room), urls, layoutOf(req.Layout), int64(req.EffectiveMaxDuration() / time.Second)}, nil)
+	}{streamInstanceID(req.Room), urls, layout, int64(req.EffectiveMaxDuration() / time.Second)}, nil)
 }
 
 // UpdateStream changes the on-air sessions and overlay of a running stream.
@@ -223,16 +227,11 @@ func (c *Client) UpdateStream(ctx context.Context, req p.StreamUpdate) (err erro
 	if !sessionsOnly(req.Layout.OnAir) {
 		return p.NewError(p.KindInvalidRequest, op, 0)
 	}
-	// Daily refuses a composition on update (400 invalid-request-error
-	// "layout.composition_id can only be set in a start* call, not on
-	// update", measured 2026-11-19); the running stream keeps the start's
-	// composition, and the update carries only its params and participants.
-	layout := layoutOf(req.Layout)
-	layout.CompositionID = ""
+	// No composition: the running stream keeps the start's (item 44).
 	return c.streamCall(ctx, op, req.Room, "update", struct {
 		InstanceID string       `json:"instanceId"`
 		Layout     streamLayout `json:"layout"`
-	}{streamInstanceID(req.Room), layout}, nil)
+	}{streamInstanceID(req.Room), layoutOf(req.Layout)}, nil)
 }
 
 // StopStream stops the room's stream. It is idempotent: 404 (no room or no

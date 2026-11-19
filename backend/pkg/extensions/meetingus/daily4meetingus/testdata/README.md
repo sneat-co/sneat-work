@@ -209,6 +209,7 @@ until the exit trap stops it.
     only. Two failure modes: Daily answers the WHOLE start (and every update)
     with 400, so no stream starts; or Daily IGNORES the field, so EVERY camera
     and microphone in the call is broadcast, including people never put on air.
+    (Update sends the same layout WITHOUT `composition_id`; see item 44.)
     The probe must start AND update with one selected and one unselected
     session and confirm on the received stream that the unselected one is
     absent. If the field is rejected or ignored, FAIL CLOSED (do not just drop
@@ -286,7 +287,10 @@ until the exit trap stops it.
     update WITHOUT `composition_id` (preset `custom`, `composition_params`,
     `participants`) answered 200 `{"status":"sent"}` at every delay and the
     RTMP receiver kept publishing. `UpdateStream` now omits `composition_id`;
-    the stream keeps the start's `daily:baseline` composition.
+    the stream keeps the start's `daily:baseline` composition. STILL OPEN
+    (item 34): that an update which REMOVES a session drops it from the
+    received picture. A 200 proves only that the update was accepted; the
+    probe's Q34 add/remove/swap steps now send this update body and answer it.
 
 ## Answered by the first real Daily run (2026-11-13)
 

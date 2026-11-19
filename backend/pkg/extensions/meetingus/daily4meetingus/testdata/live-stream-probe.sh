@@ -144,7 +144,8 @@ start_body() {
 		| if \$omit == \"maxDuration\" then del(.maxDuration)
 		  elif \$omit == \"participants\" then del(.layout.participants) else . end"
 }
-update_body() { jq -cn --arg inst "$(instance "$1")" --argjson parts "$2" "{instanceId: \$inst, layout: ($layout_jq)}"; }
+# Update names no composition: Daily refuses one on update (README item 44).
+update_body() { jq -cn --arg inst "$(instance "$1")" --argjson parts "$2" "{instanceId: \$inst, layout: (($layout_jq) | del(.composition_id))}"; }
 stop_body() { jq -cn --arg inst "$(instance "$1")" '{instanceId: $inst}'; }
 room_body() { jq -cn --arg name "$1" --argjson exp "$(($(date +%s) + 900))" '{name: $name, privacy: "private", properties: {exp: $exp}}'; }
 
