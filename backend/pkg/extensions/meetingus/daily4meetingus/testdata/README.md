@@ -287,10 +287,15 @@ until the exit trap stops it.
     update WITHOUT `composition_id` (preset `custom`, `composition_params`,
     `participants`) answered 200 `{"status":"sent"}` at every delay and the
     RTMP receiver kept publishing. `UpdateStream` now omits `composition_id`;
-    the stream keeps the start's `daily:baseline` composition. STILL OPEN
-    (item 34): that an update which REMOVES a session drops it from the
-    received picture. A 200 proves only that the update was accepted; the
-    probe's Q34 add/remove/swap steps now send this update body and answer it.
+    the stream keeps the start's `daily:baseline` composition.
+    ANSWERED for item 34 by rehearsal attempt 4 (same day, this driver): one
+    continuous 1 min 43 s stream across 14 updates. The recording's colour
+    and tone markers show the caller added by an update in picture and sound
+    within about 1.3 s, and removed by the update after their transfer in both
+    within about 0.2 s. The same person in the private room was never in the
+    broadcast, and host and co-host stayed throughout. So `participants`
+    applies on update without `composition_id`, and an update that removes a
+    session drops it from the received stream.
 
 ## Answered by the first real Daily run (2026-11-13)
 
