@@ -89,6 +89,20 @@ type ParticipantEntry struct {
 	ContactID        string `json:"contactID" firestore:"contactID"`
 	Kind             string `json:"kind" firestore:"kind"`
 	FirstAdmissionID string `json:"firstAdmissionID" firestore:"firstAdmissionID"`
+	// CurrentKind is the kind of the person's latest admission when it
+	// differs from Kind (the first admission's kind, which the feed's
+	// first-join facts keep reading); empty while they are the same. A
+	// viewer who re-enters as a speaker for an accepted turn is judged
+	// (broadcast gate, on-air layout) by it: see currentKind.
+	CurrentKind string `json:"currentKind,omitempty" firestore:"currentKind,omitempty"`
+}
+
+// currentKind is the kind of the person's latest admission.
+func (pe ParticipantEntry) currentKind() c.ParticipantKind {
+	if pe.CurrentKind != "" {
+		return c.ParticipantKind(pe.CurrentKind)
+	}
+	return c.ParticipantKind(pe.Kind)
 }
 
 // OpenAdmissionEntry is a pending (or, later, held) admission with no credential yet.

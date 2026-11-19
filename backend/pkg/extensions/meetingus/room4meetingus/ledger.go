@@ -19,7 +19,34 @@ const (
 // (c.KindViewer): such a person is never on air.
 func (g *GateRecord) viewOnly(userID string) bool {
 	pe, ok := g.participant(userID)
-	return ok && c.ParticipantKind(pe.Kind).ViewOnly()
+	return ok && pe.currentKind().ViewOnly()
+}
+
+// switchSlot is the slot an admission of kind takes over at once when the
+// person's latest admission was view-only and this one is not, or the
+// reverse (a viewer called on as a speaker, a speaker back to watching): the
+// lowest slot, 1. The person's device on it is replaced, not waited for:
+// the new token carries the same provider user id, so the provider
+// (enforce_unique_user_ids) drops the old connection when the new one
+// joins, and the person never holds a sending and a view-only device on
+// one slot. Without a kind switch, or for someone not yet in the epoch, 0.
+func (g *GateRecord) switchSlot(userID string, kind c.ParticipantKind) int {
+	if pe, ok := g.participant(userID); ok && pe.currentKind().ViewOnly() != kind.ViewOnly() {
+		return 1
+	}
+	return 0
+}
+
+// admitKind records kind as the person's latest admission kind.
+func (g *GateRecord) admitKind(userID string, kind c.ParticipantKind) {
+	for i := range g.Participants {
+		if pe := &g.Participants[i]; pe.UserID == userID {
+			pe.CurrentKind = ""
+			if c.ParticipantKind(pe.Kind) != kind {
+				pe.CurrentKind = string(kind)
+			}
+		}
+	}
 }
 
 func (g *GateRecord) participant(userID string) (ParticipantEntry, bool) {

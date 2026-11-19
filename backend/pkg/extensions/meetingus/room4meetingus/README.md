@@ -172,8 +172,18 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
    A viewer's token is view-only (`TokenRequest.ViewOnly`: Daily
    `permissions.canSend` false, `start_audio_off` and `start_video_off`
    true); a viewer never passes `BroadcastGateInTx` and is never put on air
-   (`OnAirLayout` lists them in `Removed`). A show room holds 30 connections
-   (`p.MaxShowConnections`: 10 staff and stage plus 20 viewers).
+   (`OnAirLayout` lists them in `Removed`). Both judge a person by their
+   latest admission's kind (`ParticipantEntry.CurrentKind`, set when it
+   differs from the first admission's `kind`). **Kind switch:** an admission
+   whose view-only-ness differs from the person's latest (a viewer called on
+   as a speaker, or back) takes slot 1 over at once, without waiting for
+   presence: the old credential is superseded at that instant and the new
+   token's provider user id is the same, so the provider
+   (`enforce_unique_user_ids`) drops the old connection when the new one
+   joins. A show room holds 30 connections (`p.MaxShowConnections`: 10
+   staff and stage plus 20 viewers). `Service.AdmittedPeople(ctx, subject)`
+   counts the distinct people admitted across the room's epochs (AskStage's
+   demo participants count).
    **A speaker is checked by the room itself** (show kinds): their own
    accepted, unexpired stage turn (`turn_required` otherwise) and a broadcast
    "yes" on their attendee record (`consent_required` otherwise), at every

@@ -81,7 +81,7 @@ func (s *Service) BroadcastGateInTx(ctx context.Context, tx dal.ReadTransaction,
 	}
 	pe, ok := g.participant(userID)
 	// A viewer is view-only: never a broadcaster, whatever the product asks.
-	if !ok || !validIDs(pe.ContactID) || c.ParticipantKind(pe.Kind).ViewOnly() {
+	if !ok || !validIDs(pe.ContactID) || pe.currentKind().ViewOnly() {
 		return z, c.ErrBroadcastGateDenied
 	}
 	if _, err := p.ParseAlias(pe.Alias); err != nil {

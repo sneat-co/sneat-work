@@ -169,3 +169,154 @@ func liveScheduleOf(e *env, sched c.Schedule) (live c.Schedule, err error) {
 	})
 	return live, err
 }
+
+// oneDevice is kindDecision with AskStage's one device per person.
+func oneDevice(kind c.ParticipantKind) func(c.EntryQuery) (c.EntryDecision, error) {
+	return func(q c.EntryQuery) (c.EntryDecision, error) {
+		d := allow(q.UserID, q.At)
+		d.Kind, d.MaxDevices = kind, 1
+		return d, nil
+	}
+}
+
+// acceptTurn puts uid on the stage with an accepted turn and a broadcast
+// "yes": what the room's speaker gate checks.
+func (e *env) acceptTurn(uid string) {
+	e.t.Helper()
+	st := e.setStage(c.StageChange{Subject: stageSubject, By: "u_host01", OnAir: []string{"u_host01"},
+		Prompt: &c.StagePrompt{PromptID: "p1", UserID: uid, QuestionID: "q1"}})
+	e.setStage(c.StageChange{Subject: stageSubject, Rev: st.Rev, By: "u_host01", OnAir: []string{"u_host01", uid},
+		Turn: &c.StageTurn{UserID: uid, PromptID: "p1", EndsAt: e.clk.Now().Add(time.Minute)}})
+	if _, err := e.svc.SetConsent(e.ctx, c.ConsentChange{Subject: stageSubject, UserID: uid, Answer: c.ConsentYes, Wording: "broadcast-v1"}); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *env) broadcastGate(uid string) error {
+	return e.db.RunReadonlyTransaction(e.ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		_, err := e.svc.BroadcastGateInTx(ctx, tx, stageSubject, uid)
+		return err
+	})
+}
+
+// A viewer called on for a turn re-enters as a speaker while their viewer
+// device is still connected (one device each, presence still showing it):
+// the speaker admission takes the slot over at once, its token sends, the
+// provider drops the viewer connection when the speaker joins, and the
+// broadcast gate and the on-air picture judge the person by the speaker
+// admission. Going back to watching switches the same way.
+func TestViewerCalledOnAsSpeaker(t *testing.T) {
+	e := newEnv(t, withRoomKind(RoomShow), withKinds(viewerKinds()...))
+	e.clk.Set(tStart)
+	var mu sync.Mutex
+	var reqs []p.TokenRequest
+	e.tr.tokenOverride = func(r p.TokenRequest) (p.Credential, error) {
+		mu.Lock()
+		reqs = append(reqs, r)
+		mu.Unlock()
+		return e.tr.Transport.IssueEntryToken(context.Background(), r)
+	}
+	e.auth.Decide(oneDevice(c.KindViewer))
+	viewerSession := e.join(e.mustAdmit("u1", 1))
+	if err := e.broadcastGate("u1"); !errors.Is(err, c.ErrBroadcastGateDenied) {
+		t.Fatal("viewer passed the broadcast gate:", err)
+	}
+	e.acceptTurn("u1")
+	e.clk.Add(2 * time.Second) // well inside the presence departure lag
+
+	e.auth.Decide(oneDevice(c.KindSpeaker))
+	speaker := e.mustAdmit("u1", 2)
+	g := e.gate(1)
+	pe, _ := g.participant("u1")
+	if pe.Kind != string(c.KindViewer) || pe.CurrentKind != string(c.KindSpeaker) || len(reqs) != 2 || reqs[1].ViewOnly || reqs[1].Slot != 1 {
+		t.Fatalf("%+v %+v", pe, reqs)
+	}
+	if err := e.broadcastGate("u1"); err != nil {
+		t.Fatal("speaker refused by the broadcast gate:", err)
+	}
+	speakerSession := e.join(speaker)
+	if e.fake.Live(g.RoomName) != 1 {
+		t.Fatal("the viewer connection was not replaced")
+	}
+	x, _ := newStageStream(t, e)
+	oa, err := x.Sync(e.ctx, stageSubject, mark)
+	if err != nil || !slices.Contains(oa.Layout.OnAir, speakerSession) || slices.Contains(oa.Layout.OnAir, viewerSession) {
+		t.Fatal(oa, err)
+	}
+
+	// back to watching: a view-only token takes the slot over again
+	e.clk.Add(2 * time.Second)
+	e.auth.Decide(oneDevice(c.KindViewer))
+	e.mustAdmit("u1", 3)
+	g = e.gate(1)
+	pe, _ = g.participant("u1")
+	if pe.CurrentKind != "" || !reqs[2].ViewOnly || !g.viewOnly("u1") {
+		t.Fatalf("%+v %+v", pe, reqs)
+	}
+	if err := e.broadcastGate("u1"); !errors.Is(err, c.ErrBroadcastGateDenied) {
+		t.Fatal(err)
+	}
+}
+
+// Without a kind switch, one device per person still waits for presence:
+// the slot takeover is only for a switch.
+func TestSameKindReentryStillChecksDevices(t *testing.T) {
+	e := newEnv(t, withRoomKind(RoomShow), withKinds(viewerKinds()...))
+	e.clk.Set(tStart)
+	e.auth.Decide(oneDevice(c.KindViewer))
+	e.join(e.mustAdmit("u1", 1))
+	e.clk.Add(2 * time.Second)
+	if r := e.enter("u1", 2); r.Outcome != OutcomeRefused {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestAdmittedPeople(t *testing.T) {
+	e := newEnv(t, withRoomKind(RoomShow), withKinds(viewerKinds()...))
+	e.clk.Set(tStart)
+	if n, err := e.svc.AdmittedPeople(e.ctx, stageSubject); err != nil || n != 0 {
+		t.Fatal("no room:", n, err)
+	}
+	if _, err := e.svc.AdmittedPeople(e.ctx, c.Subject{Product: "unbound", SpaceID: space, MeetingID: meetingID}); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatal(err)
+	}
+	e.auth.Decide(oneDevice(c.KindViewer))
+	e.join(e.mustAdmit("u1", 1))
+	e.mustAdmit("u2", 2)
+	e.acceptTurn("u1")
+	e.auth.Decide(oneDevice(c.KindSpeaker))
+	e.mustAdmit("u1", 3) // the same person again, as a speaker
+	if n, err := e.svc.AdmittedPeople(e.ctx, stageSubject); err != nil || n != 2 {
+		t.Fatal(n, err)
+	}
+	// a second epoch: the same people and one more count once each
+	var room RoomRecord
+	e.get(RoomKey(loc), &room)
+	g := e.gate(1)
+	g.Epoch, g.Participants = 2, append(g.Participants, ParticipantEntry{UserID: "u3"})
+	e.put(EpochKey(loc, 2), &g)
+	room.CurrentEpoch = 3 // epoch 3's gate is missing: skipped
+	e.put(RoomKey(loc), &room)
+	if n, err := e.svc.AdmittedPeople(e.ctx, stageSubject); err != nil || n != 3 {
+		t.Fatal(n, err)
+	}
+	room.CurrentEpoch = 0
+	e.put(RoomKey(loc), &room)
+	if _, err := e.svc.AdmittedPeople(e.ctx, stageSubject); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatal(err)
+	}
+	room.CurrentEpoch = 2
+	e.put(RoomKey(loc), &room)
+	for _, key := range []string{RoomKey(loc).String(), EpochKey(loc, 2).String()} {
+		e.db.fault = func(op, k string) error {
+			if op == "read" && k == key {
+				return errors.New("boom")
+			}
+			return nil
+		}
+		if _, err := e.svc.AdmittedPeople(e.ctx, stageSubject); err == nil {
+			t.Fatal("read error swallowed:", key)
+		}
+	}
+	e.db.fault = nil
+}
