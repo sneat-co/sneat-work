@@ -27,8 +27,11 @@ func (g *GateRecord) offAir(userID string) bool {
 // of their active credentials (an unrevealed one included): a viewer called
 // on as a speaker, a speaker back to watching. A binding that admits viewers
 // allows one device per person (checkDecision), so the person has only
-// slot 1: the switch takes it at once, never waiting for presence, and tx3
-// supersedes the other polarity's credentials when it reveals the new one.
+// slot 1: the switch takes it at once, never waiting for presence, and its
+// credential is marked Replaces: when tx3 reveals it, it supersedes every
+// other active credential of the person, of either polarity, and tx3's
+// device-count check (which now matters only outside viewer bindings) is
+// skipped for it.
 // The new token carries slot 1's provider user id, so the provider
 // (enforce_unique_user_ids) drops the old connection when the new one joins.
 func (g *GateRecord) kindSwitch(userID string, kind c.ParticipantKind) bool {
