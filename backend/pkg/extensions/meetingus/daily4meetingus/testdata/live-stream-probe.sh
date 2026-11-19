@@ -127,17 +127,20 @@ target_jq='($ENV.RTMP_URL | rtrimstr("/")) + "/" + (if $bad then $bad_key else $
 # parts_json [ID...]: a JSON array of the given session ids, or null.
 parts_json() { if [ $# -eq 0 ]; then echo null; else jq -cn '$ARGS.positional' --args "$@"; fi; }
 
-# start_body ROOM FORM PARTS_JSON TARGETS [OMIT]: FORM is "endpoints" or
-# "rtmpUrl"; TARGETS is "good", "bad" or "good+bad"; OMIT ("maxDuration" or
-# "participants") leaves that one field out, to tell which field a 400 refused.
+# start_body ROOM PARTS_JSON TARGETS [OMIT]: the body StartStream sends, with
+# the destinations in `rtmpUrl` (a string for one, an array for several; the
+# direct `endpoints` form names room streaming_endpoints entries and answers
+# 400 for a URL, rehearsal 2026-11-19). TARGETS is "good", "bad" or
+# "good+bad"; OMIT ("maxDuration" or "participants") leaves that one field
+# out, to tell which field a 400 refused.
 start_body() {
-	jq -cn --arg inst "$(instance "$1")" --arg form "$2" --argjson parts "$3" --arg which "$4" \
-		--arg omit "${5:-}" --arg bad_key "$BAD_KEY" --argjson max "$MAX_DURATION" "
+	jq -cn --arg inst "$(instance "$1")" --argjson parts "$2" --arg which "$3" \
+		--arg omit "${4:-}" --arg bad_key "$BAD_KEY" --argjson max "$MAX_DURATION" "
 		def target(\$bad): $target_jq;
 		[ (if \$which != \"bad\" then target(null) else empty end),
 		  (if \$which != \"good\" then target(\$bad_key) else empty end) ] as \$t
 		| {instanceId: \$inst, maxDuration: \$max, layout: ($layout_jq)}
-		+ (if \$form == \"rtmpUrl\" then {rtmpUrl: \$t} else {endpoints: [\$t[] | {endpoint: .}]} end)
+		+ {rtmpUrl: (if (\$t | length) == 1 then \$t[0] else \$t end)}
 		| if \$omit == \"maxDuration\" then del(.maxDuration)
 		  elif \$omit == \"participants\" then del(.layout.participants) else . end"
 }
@@ -175,13 +178,13 @@ trap 'exit 130' INT TERM
 call "create $room" POST /rooms room_body "$room"
 
 echo "== Q37/Q40/Q41/Q42: no call in progress"
-call "Q37/Q42 start, no call, no participants" POST "/rooms/$room/live-streaming/start" start_body "$room" endpoints null good
-call "Q34 start, no call, WITH participants" POST "/rooms/$room/live-streaming/start" start_body "$room" endpoints '["x"]' good
+call "Q37/Q42 start, no call, no participants" POST "/rooms/$room/live-streaming/start" start_body "$room" null good
+call "Q34 start, no call, WITH participants" POST "/rooms/$room/live-streaming/start" start_body "$room" '["x"]' good
 call "Q37 update, no call" POST "/rooms/$room/live-streaming/update" update_body "$room" null
 call "Q40/Q41 stop with instanceId, no stream" POST "/rooms/$room/live-streaming/stop" stop_body "$room"
 call "Q40 stop without body, no stream" POST "/rooms/$room/live-streaming/stop"
 absent="grouptest-absent-$RANDOM"
-call "Q36 start on an absent room" POST "/rooms/$absent/live-streaming/start" start_body "$absent" endpoints null good
+call "Q36 start on an absent room" POST "/rooms/$absent/live-streaming/start" start_body "$absent" null good
 
 if [ -z "${CALL_ROOM:-}" ]; then
 	echo "== skipped in-call steps (set CALL_ROOM, SESSION_A and SESSION_B)"
@@ -199,43 +202,34 @@ A=$(parts_json "$SESSION_A") AB=$(parts_json "$SESSION_A" "$SESSION_B") B=$(part
 in_call=$CALL_ROOM
 s="/rooms/$CALL_ROOM/live-streaming"
 
-echo "== Q34/Q42: in call $CALL_ROOM, start with ONLY A selected (endpoints form)"
-form=endpoints
-call "Q34/Q42 start, A only, endpoints form" POST "$s/start" start_body "$CALL_ROOM" endpoints "$A" good
+echo "== Q34/Q42: in call $CALL_ROOM, start with ONLY A selected"
+call "Q34/Q42 start, A only" POST "$s/start" start_body "$CALL_ROOM" "$A" good
 if [ "$STATUS" = 400 ]; then
-	# The start carries three unproven fields (participants q34, the endpoints
-	# form q42, maxDuration q43); any of them can cause a 400. Leave out one
+	# The start carries two fields not proven by the rehearsal of 2026-11-19
+	# for this exact shape (maxDuration q43, participants q34). Leave out one
 	# at a time before concluding anything. A start that then succeeds names
 	# the refused field; production always sends both, so the probe stops
 	# there (the EXIT trap stops the stream).
 	echo "== 400 ($ERR): retry once without maxDuration, then once without participants"
-	call "Q43 start, A only, endpoints form, NO maxDuration" POST "$s/start" start_body "$CALL_ROOM" endpoints "$A" good maxDuration
+	call "Q43 start, A only, NO maxDuration" POST "$s/start" start_body "$CALL_ROOM" "$A" good maxDuration
 	if [ "${STATUS:0:1}" = 2 ]; then
 		echo "== Q43: maxDuration is REFUSED on start (StartStream always sends it); FAIL CLOSED (README q43)"
 		exit 1
 	fi
 	# a test call: without participants every test camera is broadcast
-	call "Q34 start, endpoints form, NO participants" POST "$s/start" start_body "$CALL_ROOM" endpoints "$A" good participants
+	call "Q34 start, NO participants" POST "$s/start" start_body "$CALL_ROOM" "$A" good participants
 	if [ "${STATUS:0:1}" = 2 ]; then
 		echo "== Q34: layout.participants is REFUSED: who is on air cannot be chosen; FAIL CLOSED (README q34)"
 		exit 1
-	fi
-	# Neither field alone: try the rtmpUrl form, to which Daily's warning on
-	# sensitive values applies. Q42 is concluded only if that start succeeds.
-	form=rtmpUrl
-	call "Q42 start, A only, rtmpUrl form" POST "$s/start" start_body "$CALL_ROOM" rtmpUrl "$A" good
-	if [ "${STATUS:0:1}" = 2 ]; then
-		echo "== Q42: the endpoints form was refused; the rtmpUrl form with the same fields started"
 	fi
 fi
 if [ "${STATUS:0:1}" != 2 ]; then
 	echo "== no stream started (HTTP $STATUS error=$ERR): Q34 is unanswered; FAIL CLOSED (README q34)"
 	exit 1
 fi
-echo "== form in use: $form"
 observe Q34-start "the stream is live, A is seen and heard, B is NOT seen and NOT heard"
 observe Q35 "the overlay reads exactly '🎙️ AskStage.tv  @probe' at the bottom"
-call "Q41 second start, same instance" POST "$s/start" start_body "$CALL_ROOM" "$form" "$A" good
+call "Q41 second start, same instance" POST "$s/start" start_body "$CALL_ROOM" "$A" good
 observe Q41-second-start "still exactly one stream at the destination, unchanged"
 
 echo "== Q34/Q39: update adds B"
@@ -264,7 +258,7 @@ observe Q41-stop "the stream ENDED at the destination"
 call "stop without body (cleanup)" POST "$s/stop"
 
 echo "== Q38: bad key (watch the webhook log for streaming.error / streaming.warning)"
-call "Q38 start, bad key" POST "$s/start" start_body "$CALL_ROOM" "$form" "$A" bad
+call "Q38 start, bad key" POST "$s/start" start_body "$CALL_ROOM" "$A" bad
 call "stop" POST "$s/stop" stop_body "$CALL_ROOM"
-call "Q38 start, good + bad key" POST "$s/start" start_body "$CALL_ROOM" "$form" "$A" good+bad
+call "Q38 start, good + bad key" POST "$s/start" start_body "$CALL_ROOM" "$A" good+bad
 call "stop" POST "$s/stop" stop_body "$CALL_ROOM"

@@ -55,10 +55,11 @@ type streamReq struct{ method, path, body, header string }
 // streamServer is an in-process fake of Daily's live-streaming endpoints. It
 // records every request and answers per action with a scripted status.
 type streamServer struct {
-	mu     sync.Mutex
-	reqs   []streamReq
-	status map[string]int // action ("start", "update", "stop") -> status; 0 = 200
-	drop   bool           // fail at the transport
+	mu      sync.Mutex
+	reqs    []streamReq
+	status  map[string]int    // action ("start", "update", "stop") -> status; 0 = 200
+	errBody map[string]string // action -> the error body sent with its status; "" = echo the request
+	drop    bool              // fail at the transport
 }
 
 func (s *streamServer) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -74,13 +75,16 @@ func (s *streamServer) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	action := r.URL.Path[strings.LastIndexByte(r.URL.Path, '/')+1:]
 	if st := s.status[action]; st != 0 {
+		if b := s.errBody[action]; b != "" {
+			return resp(st, b), nil
+		}
 		// a hostile provider echoing the body back in its error
 		return resp(st, `{"error":"invalid-request-error","info":`+strconv.Quote(string(body))+`}`), nil
 	}
 	if r.Header.Get("Authorization") != "Bearer "+apiKey {
 		return resp(401, `{}`), nil
 	}
-	return resp(200, `{"sent":"true"}`), nil
+	return resp(200, `{"status":"sent"}`), nil // the live answer of 2026-11-19
 }
 
 func streamClient(t *testing.T, s *streamServer, log *bytes.Buffer) *Client {
@@ -111,9 +115,39 @@ func TestStartStreamBody(t *testing.T) {
 	}
 	want := `{"instanceId":"` + instanceID + `","layout":{"composition_id":"daily:baseline","composition_params":{"showTextOverlay":true,"text.align_vertical":"bottom","text.content":"` + mark + `"},` +
 		`"participants":{"audio":["sess-a","sess-b"],"video":["sess-a","sess-b"]},"preset":"custom"},` +
-		`"endpoints":[{"endpoint":"` + rtmpURL + "/" + rtmpKey + `"},{"endpoint":"rtmp://b.example.test/app/` + rtmpKey2 + `"}],"maxDuration":10800}`
+		`"rtmpUrl":["` + rtmpURL + "/" + rtmpKey + `","rtmp://b.example.test/app/` + rtmpKey2 + `"],"maxDuration":10800}`
 	if g := normalise(t, []byte(s.reqs[0].body)); g != normalise(t, []byte(want)) {
 		t.Fatalf("body\n got: %s\nwant: %s", g, want)
+	}
+	// Daily reads `endpoints` as names of room streaming_endpoints entries
+	// (400 for a URL, rehearsal 2026-11-19): it must never be sent.
+	if strings.Contains(s.reqs[0].body, `"endpoints"`) {
+		t.Fatal(s.reqs[0].body)
+	}
+}
+
+// One destination goes as a plain `rtmpUrl` string, the form the 2026-11-19
+// live capture started; Daily's {"status":"sent"} answer is success.
+func TestStartStreamSingleDestinationIsAString(t *testing.T) {
+	s := &streamServer{}
+	if err := streamClient(t, s, nil).StartStream(context.Background(), startReq()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(s.reqs[0].body, `"rtmpUrl":"`+rtmpURL+"/"+rtmpKey+`"`) || strings.Contains(s.reqs[0].body, `"endpoints"`) {
+		t.Fatal(s.reqs[0].body)
+	}
+}
+
+// Daily has answered both {"status":"sent"} (live) and {"sent":"true"} (docs).
+func TestStreamAcceptsEitherSentShape(t *testing.T) {
+	for _, body := range []string{`{"status":"sent"}`, `{"sent":"true"}`} {
+		c := mk(t, cfg(rt(func(*http.Request) (*http.Response, error) { return resp(200, body), nil })))
+		if err := c.StartStream(context.Background(), startReq()); err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
+		if err := c.StopStream(context.Background(), room); err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
 	}
 }
 
@@ -174,6 +208,54 @@ func TestStopStream(t *testing.T) {
 	}
 	s.status = map[string]int{"stop": 500}
 	wantKind(t, c.StopStream(context.Background(), room), p.KindUnknownOutcome)
+}
+
+// TestStopStreamIdempotent: a stop with no stream running is success, so a
+// worker retrying stop does not loop on it (rehearsal 2026-11-19: ~15 stops,
+// each 400). Only Daily's invalid-request-error saying nothing is streaming
+// counts; any other 400 stays KindInvalidRequest.
+func TestStopStreamIdempotent(t *testing.T) {
+	ctx := context.Background()
+	for _, info := range []string{
+		"not streaming",
+		"room is not currently streaming",
+		"Room is not live streaming",
+		"no active stream",
+		"There is no live stream running",
+		"no active live streaming session",
+		"no streams to stop",
+		"live streaming instance 6f1c3e2a-1111-5aaa-8bbb-0123456789ab not found",
+		"instanceId " + instanceID + " is not running",
+	} {
+		s := &streamServer{status: map[string]int{"stop": 400}, errBody: map[string]string{"stop": `{"error":"invalid-request-error","info":` + strconv.Quote(info) + `}`}}
+		if err := streamClient(t, s, nil).StopStream(ctx, room); err != nil {
+			t.Errorf("%q: %v", info, err)
+		}
+	}
+	for name, body := range map[string]string{
+		"missing field":     `{"error":"invalid-request-error","info":"missing required field"}`,
+		"endpoints answer":  `{"error":"invalid-request-error","info":"\"rtmp://x/stream/k\" endpoints are not found on the streaming_endpoints field on room properties"}`,
+		"other error type":  `{"error":"json-parsing-error","info":"not streaming"}`,
+		"no info":           `{"error":"invalid-request-error"}`,
+		"not json":          `not streaming`,
+		"empty":             `{}`,
+		"streaming refused": `{"error":"invalid-request-error","info":"streaming is not allowed for this domain"}`,
+	} {
+		s := &streamServer{status: map[string]int{"stop": 400}, errBody: map[string]string{"stop": body}}
+		if err := streamClient(t, s, nil).StopStream(ctx, room); p.KindOf(err) != p.KindInvalidRequest {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// the same wording on another status is not a no-stream answer
+	for _, st := range []int{401, 409, 422, 429} {
+		s := &streamServer{status: map[string]int{"stop": st}, errBody: map[string]string{"stop": `{"error":"invalid-request-error","info":"not streaming"}`}}
+		if err := streamClient(t, s, nil).StopStream(ctx, room); err == nil {
+			t.Errorf("%d: stop reported success", st)
+		}
+	}
+	// a start refused with the same words is NOT success: only stop is idempotent
+	s := &streamServer{status: map[string]int{"start": 400}, errBody: map[string]string{"start": `{"error":"invalid-request-error","info":"not streaming"}`}}
+	wantKind(t, streamClient(t, s, nil).StartStream(ctx, startReq()), p.KindInvalidRequest)
 }
 
 func TestStreamValidationBeforeAnyCall(t *testing.T) {

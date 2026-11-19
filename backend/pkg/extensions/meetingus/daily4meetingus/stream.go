@@ -2,23 +2,31 @@ package daily4meetingus
 
 // Live streaming (RTMP) for a group room via Daily's REST API:
 //
-//	start   POST /rooms/{name}/live-streaming/start   {instanceId, endpoints: [{endpoint}], layout}
+//	start   POST /rooms/{name}/live-streaming/start   {instanceId, rtmpUrl, layout, maxDuration}
 //	update  POST /rooms/{name}/live-streaming/update  {instanceId, layout}
 //	stop    POST /rooms/{name}/live-streaming/stop    {instanceId}
 //
-// Each answers 200 {"sent":"true"} when the request was forwarded to the media
-// server, NOT when the stream is live: a bad stream key or a dropped
-// destination arrives later as a streaming.error / streaming.warning webhook
-// (see ClassifyStreamEvent). PROVISIONAL (testdata/README.md, live streaming;
-// probe script testdata/live-stream-probe.sh): the "custom" layout with
-// composition "daily:baseline", its participants selection by session id
-// (PRIVACY: see provider4meetingus.StreamLayout), instanceId on stop, 403 as
-// "account cannot stream" and 404 as "no call" are taken from Daily's public
-// documentation, not from live captures.
+// Each answers 200 {"status":"sent"} (live capture 2026-11-19; Daily's docs
+// show {"sent":"true"}; the body is not interpreted, so either is accepted)
+// when the request was forwarded to the media server, NOT when the stream is
+// live: a bad stream key or a dropped destination arrives later as a
+// streaming.error / streaming.warning webhook (see ClassifyStreamEvent).
+// PROVISIONAL (testdata/README.md, live streaming; probe script
+// testdata/live-stream-probe.sh): 403 as "account cannot stream", 404 as "no
+// call" and the wording of the stop-with-no-stream answer are taken from
+// Daily's public documentation or inferred, not from live captures.
 //
-// Destinations are passed through as per-start direct `endpoints` objects
-// (Daily discourages sensitive values in `rtmpUrl`): they are never stored,
-// never sent as a room property (streaming_endpoints) and never logged.
+// Destinations ("{url}/{key}") are passed per start in `rtmpUrl`: a string
+// for one destination, an array of strings for several (the same layout goes
+// to each). They are never stored, never sent as a room property
+// (streaming_endpoints) and never logged. The direct `endpoints` field is NOT
+// usable for this: Daily's REST start reads each `endpoints[].endpoint` as the
+// NAME of an entry in the room's streaming_endpoints property, and answers 400
+// "... endpoints are not found on the streaming_endpoints field on room
+// properties" for a URL (live capture 2026-11-19). Daily's daily-js docs
+// advise against sensitive values in `rtmpUrl` because a client-side call
+// exposes them; here the call is server-to-server over TLS with the API key,
+// so the key travels only in that one request body.
 
 import (
 	"context"
@@ -28,6 +36,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -99,13 +108,42 @@ func layoutOf(l p.StreamLayout) streamLayout {
 
 // streamCall posts one live-streaming action. It is a mutation: never retried,
 // and a lost answer is KindUnknownOutcome. 403 (the key is valid but the
-// account may not use the feature) is KindStreamingNotAllowed.
-func (c *Client) streamCall(ctx context.Context, op, room, action string, body any) error {
-	_, err := doJSON[json.RawMessage](c, ctx, op, http.MethodPost, "/rooms/"+room+"/live-streaming/"+action, body, false)
-	if p.StatusOf(err) == http.StatusForbidden {
+// account may not use the feature) is KindStreamingNotAllowed. When errBody is
+// set, a refused call's provider body is kept there (never logged or returned).
+func (c *Client) streamCall(ctx context.Context, op, room, action string, body any, errBody *[]byte) error {
+	payload, _ := json.Marshal(body) // fixed, always-encodable request types
+	var out json.RawMessage
+	e := c.once(ctx, op, http.MethodPost, "/rooms/"+room+"/live-streaming/"+action, payload, &out, true, errBody)
+	if e == nil {
+		return nil
+	}
+	if e.Status == http.StatusForbidden {
 		return p.NewError(p.KindStreamingNotAllowed, op, http.StatusForbidden)
 	}
-	return err
+	return e
+}
+
+// notStreaming matches the `info` of Daily's 400 answer to a stop when the
+// room has no stream to stop. PROVISIONAL: the rehearsal of 2026-11-19 saw
+// this 400 on every stop with no stream running, but the client discarded the
+// body, so the wording is matched by its meaning ("not streaming", "no active
+// stream", "instance ... not found"), not by one exact string.
+var notStreaming = regexp.MustCompile(`(?i)\b(not|isn't|no longer)( currently)? (live[- ]?)?streaming\b` +
+	`|\bno (active |running |ongoing |current )?(live[- ]?)?(stream|streaming|streams)\b` +
+	`|\binstance(id)?\b[^."]{0,60}\bnot (found|running|active|started|live)\b`)
+
+// stoppedAlready: a 400 whose provider body is exactly an
+// invalid-request-error saying nothing is streaming. Any other 400 (a
+// malformed body, a missing field, an unknown answer) stays KindInvalidRequest.
+func stoppedAlready(err error, body []byte) bool {
+	if p.KindOf(err) != p.KindInvalidRequest || p.StatusOf(err) != http.StatusBadRequest {
+		return false
+	}
+	var b struct {
+		Error string `json:"error"`
+		Info  string `json:"info"`
+	}
+	return json.Unmarshal(body, &b) == nil && b.Error == "invalid-request-error" && notStreaming.MatchString(b.Info)
 }
 
 // streamLog is the safe summary of one call: scalars only, so no handler ever
@@ -130,8 +168,15 @@ func (c *Client) logStream(ctx context.Context, op string, err error, l streamLo
 		slog.String("op", op), slog.String("kind", string(p.KindOf(err))), slog.Int("status", p.StatusOf(err)))
 }
 
-type streamEndpoint struct {
-	Endpoint string `json:"endpoint"`
+// rtmpURLs is Daily's `rtmpUrl`: a plain string for one destination (the
+// form the 2026-11-19 live capture started), an array for several.
+type rtmpURLs []string
+
+func (u rtmpURLs) MarshalJSON() ([]byte, error) {
+	if len(u) == 1 {
+		return json.Marshal(u[0])
+	}
+	return json.Marshal([]string(u))
 }
 
 // StartStream starts the room's stream instance to every destination
@@ -151,16 +196,16 @@ func (c *Client) StartStream(ctx context.Context, req p.StreamStart) (err error)
 	if !sessionsOnly(req.Layout.OnAir) {
 		return p.NewError(p.KindInvalidRequest, op, 0)
 	}
-	endpoints := make([]streamEndpoint, len(req.Destinations))
+	urls := make(rtmpURLs, len(req.Destinations))
 	for i, d := range req.Destinations {
-		endpoints[i] = streamEndpoint{d.Target().Reveal()}
+		urls[i] = d.Target().Reveal()
 	}
 	return c.streamCall(ctx, op, req.Room, "start", struct {
-		InstanceID  string           `json:"instanceId"`
-		Endpoints   []streamEndpoint `json:"endpoints"`
-		Layout      streamLayout     `json:"layout"`
-		MaxDuration int64            `json:"maxDuration"` // seconds
-	}{streamInstanceID(req.Room), endpoints, layoutOf(req.Layout), int64(req.EffectiveMaxDuration() / time.Second)})
+		InstanceID  string       `json:"instanceId"`
+		RTMPURL     rtmpURLs     `json:"rtmpUrl"`
+		Layout      streamLayout `json:"layout"`
+		MaxDuration int64        `json:"maxDuration"` // seconds
+	}{streamInstanceID(req.Room), urls, layoutOf(req.Layout), int64(req.EffectiveMaxDuration() / time.Second)}, nil)
 }
 
 // UpdateStream changes the on-air sessions and overlay of a running stream.
@@ -181,15 +226,15 @@ func (c *Client) UpdateStream(ctx context.Context, req p.StreamUpdate) (err erro
 	return c.streamCall(ctx, op, req.Room, "update", struct {
 		InstanceID string       `json:"instanceId"`
 		Layout     streamLayout `json:"layout"`
-	}{streamInstanceID(req.Room), layoutOf(req.Layout)})
+	}{streamInstanceID(req.Room), layoutOf(req.Layout)}, nil)
 }
 
-// StopStream stops the room's stream. 404 (no room or no call, hence no
-// stream) is success. A stop with no stream running may instead answer 400
-// (PROVISIONAL, testdata/README.md question 40), returned as
-// KindInvalidRequest. Stopping is idempotent in effect: callers may retry it
-// safely, and should on KindUnknownOutcome so a lost answer does not leave a
-// stream running.
+// StopStream stops the room's stream. It is idempotent: 404 (no room or no
+// call, hence no stream) is success, and so is Daily's 400
+// invalid-request-error saying no stream is running (stoppedAlready; the
+// 2026-11-19 rehearsal, testdata/README.md question 40). Any other 400 stays
+// KindInvalidRequest. Callers may retry it safely, and should on
+// KindUnknownOutcome so a lost answer does not leave a stream running.
 func (c *Client) StopStream(ctx context.Context, room string) (err error) {
 	const op = "stop_stream"
 	var l streamLog
@@ -201,8 +246,10 @@ func (c *Client) StopStream(ctx context.Context, room string) (err error) {
 	body := struct {
 		InstanceID string `json:"instanceId"`
 	}{streamInstanceID(room)}
-	if err := c.streamCall(ctx, op, room, "stop", body); !errors.Is(err, p.ErrNotFound) {
-		return err
+	var refusal []byte
+	err = c.streamCall(ctx, op, room, "stop", body, &refusal)
+	if errors.Is(err, p.ErrNotFound) || stoppedAlready(err, refusal) {
+		return nil
 	}
-	return nil
+	return err
 }
