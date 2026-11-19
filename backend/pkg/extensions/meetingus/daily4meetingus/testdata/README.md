@@ -209,6 +209,7 @@ until the exit trap stops it.
     only. Two failure modes: Daily answers the WHOLE start (and every update)
     with 400, so no stream starts; or Daily IGNORES the field, so EVERY camera
     and microphone in the call is broadcast, including people never put on air.
+    (Update sends the same layout WITHOUT `composition_id`; see item 44.)
     The probe must start AND update with one selected and one unselected
     session and confirm on the received stream that the unselected one is
     absent. If the field is rejected or ignored, FAIL CLOSED (do not just drop
@@ -276,6 +277,25 @@ until the exit trap stops it.
     first half: the second needs an operator to keep one stream running past
     its 600 s and watch the destination, which the probe does not do (its
     trap stops every stream on exit).
+
+44. ANSWERED by the AskStage rehearsal of 2026-11-19 (attempt 3 and two
+    direct probes): `POST /rooms/:name/live-streaming/update` with
+    `layout.composition_id` answers 400 `invalid-request-error` "layout.composition_id
+    can only be set in a start* call, not on update", at +0 s, +1.5 s, +4 s
+    and +8 s after a 200 start. Every stage sync therefore failed and
+    `StageStream` stopped the stream within a second of starting it. The same
+    update WITHOUT `composition_id` (preset `custom`, `composition_params`,
+    `participants`) answered 200 `{"status":"sent"}` at every delay and the
+    RTMP receiver kept publishing. `UpdateStream` now omits `composition_id`;
+    the stream keeps the start's `daily:baseline` composition.
+    ANSWERED for item 34 by rehearsal attempt 4 (same day, this driver): one
+    continuous 1 min 43 s stream across 14 updates. The recording's colour
+    and tone markers show the caller added by an update in picture and sound
+    within about 1.3 s, and removed by the update after their transfer in both
+    within about 0.2 s. The same person in the private room was never in the
+    broadcast, and host and co-host stayed throughout. So `participants`
+    applies on update without `composition_id`, and an update that removes a
+    session drops it from the received stream.
 
 ## Answered by the first real Daily run (2026-11-13)
 

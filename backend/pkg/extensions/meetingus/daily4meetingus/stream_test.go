@@ -183,11 +183,11 @@ func TestStartStreamWithoutOverlay(t *testing.T) {
 
 func TestUpdateStreamBodyCarriesNoDestination(t *testing.T) {
 	s := &streamServer{}
-	err := streamClient(t, s, nil).UpdateStream(context.Background(), p.StreamUpdate{Room: room, Layout: p.StreamLayout{OnAir: []string{"sess-c"}}})
+	err := streamClient(t, s, nil).UpdateStream(context.Background(), p.StreamUpdate{Room: room, Layout: p.StreamLayout{OnAir: []string{"sess-c"}, Overlay: mark}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"instanceId":"` + instanceID + `","layout":{"composition_id":"daily:baseline","composition_params":{"showTextOverlay":false},"participants":{"audio":["sess-c"],"video":["sess-c"]},"preset":"custom"}}`
+	want := `{"instanceId":"` + instanceID + `","layout":{"composition_params":{"showTextOverlay":true,"text.align_vertical":"bottom","text.content":"` + mark + `"},"participants":{"audio":["sess-c"],"video":["sess-c"]},"preset":"custom"}}`
 	if s.reqs[0].path != "/v1/rooms/"+room+"/live-streaming/update" || normalise(t, []byte(s.reqs[0].body)) != normalise(t, []byte(want)) {
 		t.Fatalf("%+v", s.reqs)
 	}
