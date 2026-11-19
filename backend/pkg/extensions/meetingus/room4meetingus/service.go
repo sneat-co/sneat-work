@@ -189,7 +189,7 @@ func (s *Service) authorize(ctx context.Context, tx dal.ReadTransaction, b Produ
 	if r := checkDecision(dec, b.Kinds, loc, now, 0); r != "" {
 		v := verdict{dec: dec, reason: r, byAuthority: !dec.Allowed && r.Class() == c.ClassPolicy}
 		if r == c.ReasonOpensLater { // a member before the window: the opening instant is shown
-			if sched, err := b.Schedule.Schedule(ctx, ro, subject); err == nil && validSchedule(sched, loc) {
+			if sched, err := b.Schedule.Schedule(ctx, ro, subject); err == nil && validSchedule(sched, loc, b.Room) {
 				v.sched = sched
 			}
 		}
@@ -199,14 +199,14 @@ func (s *Service) authorize(ctx context.Context, tx dal.ReadTransaction, b Produ
 	if err != nil {
 		return verdict{}, fmt.Errorf("%w: %w", errSchedule, err)
 	}
-	if validSchedule(sched, loc) && !sched.Cancelled {
+	if validSchedule(sched, loc, b.Room) && !sched.Cancelled {
 		if sched, err = liveSchedule(ctx, tx, loc, sched, now); err != nil {
 			return verdict{}, err
 		}
 	}
 	v := verdict{dec: dec, sched: sched}
 	switch {
-	case !validSchedule(sched, loc):
+	case !validSchedule(sched, loc, b.Room):
 		v.reason = c.ReasonScheduleUnavailable
 	case sched.Cancelled:
 		v.reason = c.ReasonCancelled
@@ -300,6 +300,7 @@ func liveSchedule(ctx context.Context, tx dal.ReadTransaction, loc Location, sch
 	live := sched
 	live.OccurrenceRevision, live.OpensAt, live.StartsAt, live.EndsAt = g.OccurrenceRevision, g.OpensAt, g.StartsAt, g.EndsAt
 	live.ExtensionMinutes = int(g.ClosesAt.Sub(g.EndsAt) / time.Minute)
+	live.MaxConnections = g.MaxConnections
 	return live, nil
 }
 
@@ -323,8 +324,9 @@ func checkDecision(d c.EntryDecision, kinds c.KindSet, loc Location, now time.Ti
 	return ""
 }
 
-func validSchedule(s c.Schedule, loc Location) bool {
-	return s.MeetingID == loc.MeetingID && s.OccurrenceRevision != "" && len(s.OccurrenceRevision) <= 128 &&
+// validSchedule also bounds the per-room cap by the binding's room kind.
+func validSchedule(s c.Schedule, loc Location, room RoomKind) bool {
+	return s.MaxConnections >= 0 && s.MaxConnections <= room.MaxConnections() && s.MeetingID == loc.MeetingID && s.OccurrenceRevision != "" && len(s.OccurrenceRevision) <= 128 &&
 		!s.OpensAt.IsZero() && !s.StartsAt.Before(s.OpensAt) && s.EndsAt.After(s.StartsAt) &&
 		s.EndsAt.Sub(s.OpensAt) <= maxScheduleSpan && s.ExtensionMinutes >= 0 && s.ExtensionMinutes <= maxExtensionMinutes &&
 		(s.Kind == c.SessionGroup || s.Kind == c.SessionOneToOne) && validRoster(s.RosterContactIDs)

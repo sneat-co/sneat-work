@@ -73,7 +73,7 @@ func (s *Service) ReconcileRoomTiming(ctx context.Context, sub c.Subject, expect
 	if err != nil {
 		return RoomTimingOutcome{}, err
 	}
-	if actual.Name != before.gate.RoomName || !actual.Profile.Equal(s.cf.products[loc.Product].Room.Profile(expectedClose)) {
+	if actual.Name != before.gate.RoomName || !actual.Profile.Equal(before.gate.roomProfile(s.cf.products[loc.Product].Room, expectedClose)) {
 		return RoomTimingOutcome{}, errProvider
 	}
 	var out RoomTimingOutcome
@@ -123,7 +123,7 @@ func (s *Service) readTiming(ctx context.Context, tx dal.ReadTransaction, loc Lo
 	if err != nil {
 		return z, err
 	}
-	if !validSchedule(sched, loc) || sched.Cancelled || sched.EndsAt.Nanosecond() != 0 || !closesAt(sched).Equal(expected) || !sched.EndsAt.After(s.now()) {
+	if !validSchedule(sched, loc, b.Room) || sched.Cancelled || sched.EndsAt.Nanosecond() != 0 || !closesAt(sched).Equal(expected) || !sched.EndsAt.After(s.now()) {
 		return z, ErrRoomTimingConflict
 	}
 	if err := p.ValidateExpiryAt(expected, s.now()); err != nil {

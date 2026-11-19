@@ -164,7 +164,7 @@ func TestTruncatedPresenceReadsAsEveryoneShown(t *testing.T) {
 	e.join(e.mustAdmit("u1", 2))
 	churn := e.mustAdmit("u2", 3)
 	room := e.gate(1).RoomName
-	for range 100 {
+	for range 8*p.MaxRoomConnections + 4 { // over one presence page (daily4meetingus maxPresence)
 		if _, err := e.fake.Join(room, churn.Credential.Reveal()); err != nil {
 			t.Fatal(err)
 		}

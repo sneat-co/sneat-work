@@ -147,12 +147,15 @@ type ProductBinding struct {
 	Roster c.SessionRosterSource
 	// Kinds are the participant kinds the product's decisions may carry.
 	// Optional: empty means c.GroupKinds (member and mentor), the behaviour
-	// before show kinds existed. A show product sets c.ShowKinds. A decision
-	// of any other kind is malformed (authority_unavailable).
+	// before show kinds existed. A show product sets c.ShowKinds, plus
+	// c.KindViewer to admit view-only viewers (only a RoomShow binding may
+	// list it). A decision of any other kind is malformed
+	// (authority_unavailable).
 	Kinds c.KindSet
 	// Room is the provider room profile of the product's rooms. Optional:
 	// empty is RoomGroup (12 connections, the behaviour before show rooms);
-	// a show product sets RoomShow (10).
+	// a show product sets RoomShow (30: 10 staff and stage, 20 viewers). A
+	// product lowers one room's cap through c.Schedule.MaxConnections.
 	Room RoomKind
 	// InProcessOnly hides the product from the generic HTTP room endpoints
 	// (room_enter, room_state, agenda, consent): they answer for it exactly
@@ -207,6 +210,14 @@ func (k RoomKind) Profile(expiresAt time.Time) p.RoomProfile {
 
 // MaxConnections is the kind's connection cap.
 func (k RoomKind) MaxConnections() int { return k.Profile(time.Time{}).MaxConnections }
+
+// roomProfile is the provider room profile of the epoch, expiring at
+// expiresAt: the room kind's, lowered to the epoch's pinned per-room cap
+// (GateRecord.MaxConnections, from c.Schedule.MaxConnections) when it has
+// one. Room creation and every readback compare against it.
+func (g *GateRecord) roomProfile(k RoomKind, expiresAt time.Time) p.RoomProfile {
+	return k.Profile(expiresAt).WithMaxConnections(g.MaxConnections)
+}
 
 // IntentFailure describes an entry whose intent could not be written.
 type IntentFailure struct {
@@ -443,7 +454,7 @@ func (cf *config) validate() error {
 		within(cf.sweep, 5*time.Second, 10*time.Minute)
 	for id, b := range cf.products {
 		ok = ok && productPattern.MatchString(string(id)) && id != UnservedProduct && b.Authority != nil && b.Schedule != nil && b.validSubject() && (!b.ConsentMemberStatusVisible || b.Disclosure != nil && b.Roster != nil) &&
-			b.Kinds.Validate() == nil && b.Room.Validate() == nil
+			b.Kinds.Validate() == nil && b.Room.Validate() == nil && (b.Room == RoomShow || !slices.Contains(b.Kinds, c.KindViewer))
 	}
 	if !ok {
 		return ErrInvalidConfig

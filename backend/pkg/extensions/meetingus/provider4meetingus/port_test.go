@@ -112,7 +112,7 @@ func TestProfile(t *testing.T) {
 	bad := []func(*RoomProfile){
 		func(p *RoomProfile) { p.Private = false },
 		func(p *RoomProfile) { p.MaxConnections = 0 },
-		func(p *RoomProfile) { p.MaxConnections = 13 },
+		func(p *RoomProfile) { p.MaxConnections = MaxRoomConnections + 1 },
 		func(p *RoomProfile) { p.ExpiresAt = time.Time{} },
 		func(p *RoomProfile) { p.ExpiresAt = time.Unix(1800003600, 5) },
 		func(p *RoomProfile) { p.EjectAtExpiry = false },

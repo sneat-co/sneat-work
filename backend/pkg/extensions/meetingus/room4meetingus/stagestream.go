@@ -225,7 +225,7 @@ func (s *Service) OnAirLayout(ctx context.Context, sub c.Subject, overlay string
 	}
 	var entitled []string
 	for _, uid := range room.Stage.OnAir {
-		if excluded[uid] || gate.ejectionOf(uid) >= 0 {
+		if excluded[uid] || gate.ejectionOf(uid) >= 0 || gate.viewOnly(uid) {
 			out.Removed = append(out.Removed, uid)
 			continue
 		}

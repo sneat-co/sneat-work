@@ -20,10 +20,17 @@ const (
 	KindModerator ParticipantKind = "moderator"
 	KindSpeaker   ParticipantKind = "speaker"
 	KindOrganizer ParticipantKind = "organizer"
+	// KindViewer is a view-only show participant (askstage spec
+	// video-without-stream): their token can receive but never send, and
+	// they start with camera and microphone off. A viewer is never on air,
+	// never a speaker and never passes the broadcast gate. ShowKinds does not
+	// include it: a show binding that admits viewers lists it explicitly
+	// (append(ShowKinds(), KindViewer)).
+	KindViewer ParticipantKind = "viewer"
 )
 
 // MaxKindSet bounds a KindSet: every known kind once.
-const MaxKindSet = 6
+const MaxKindSet = 7
 
 // ErrInvalidKind: an unknown participant kind, or a kind set with an
 // unknown or repeated kind or more than MaxKindSet entries.
@@ -41,11 +48,14 @@ func ShowKinds() []ParticipantKind {
 // Validate accepts only a known kind.
 func (k ParticipantKind) Validate() error {
 	switch k {
-	case KindMember, KindMentor, KindHost, KindModerator, KindSpeaker, KindOrganizer:
+	case KindMember, KindMentor, KindHost, KindModerator, KindSpeaker, KindOrganizer, KindViewer:
 		return nil
 	}
 	return ErrInvalidKind
 }
+
+// ViewOnly reports whether the kind may only watch and listen (KindViewer).
+func (k ParticipantKind) ViewOnly() bool { return k == KindViewer }
 
 // KindSet is the set of kinds a product's room admits. Empty means
 // GroupKinds, so a product that names none keeps the member and mentor

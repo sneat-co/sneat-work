@@ -30,7 +30,7 @@ func TestRoomKindValidate(t *testing.T) {
 }
 
 // The provider room is created with the binding's profile: 12 for a group
-// binding (CommittedMe, the default), 10 for a show binding.
+// binding (CommittedMe, the default), 30 for a show binding.
 func TestRoomProfileFollowsBinding(t *testing.T) {
 	for _, tc := range []struct {
 		kind RoomKind

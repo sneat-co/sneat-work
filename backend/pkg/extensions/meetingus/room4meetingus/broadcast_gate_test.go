@@ -27,7 +27,7 @@ func (r *broadcastGateReads) GetMulti(ctx context.Context, recs []record.Record)
 }
 
 func TestBroadcastGateInTx(t *testing.T) {
-	for _, mode := range []string{"healthy", "opening-boundary", "closing-boundary", "before-open", "expired", "closed", "not-ready", "missing-room", "missing-gate", "missing-locator", "room-product", "room-space", "room-meeting", "room-key", "epoch-zero", "epoch-high", "gate-epoch", "gate-product", "gate-space", "gate-meeting", "gate-key", "provider-account", "provider-mode", "provider-name", "zero-open", "start-before-open", "end-at-start", "close-before-end", "revoked", "ejected", "missing-participant", "bad-contact", "bad-alias", "duplicate-self", "duplicate-alias", "locator-linkage", "historical-kind"} {
+	for _, mode := range []string{"healthy", "opening-boundary", "closing-boundary", "before-open", "expired", "closed", "not-ready", "missing-room", "missing-gate", "missing-locator", "room-product", "room-space", "room-meeting", "room-key", "epoch-zero", "epoch-high", "gate-epoch", "gate-product", "gate-space", "gate-meeting", "gate-key", "provider-account", "provider-mode", "provider-name", "zero-open", "start-before-open", "end-at-start", "close-before-end", "revoked", "ejected", "missing-participant", "bad-contact", "bad-alias", "duplicate-self", "duplicate-alias", "locator-linkage", "historical-kind", "viewer"} {
 		t.Run(mode, func(t *testing.T) {
 			e := newEnv(t, withRoomKind(RoomShow))
 			e.mustAdmit("u1", 1)
@@ -148,6 +148,9 @@ func TestBroadcastGateInTx(t *testing.T) {
 				want = ErrInvalidRequest
 			case "historical-kind":
 				g.Participants[0].Kind = "not-current-authority"
+			case "viewer": // a view-only viewer never broadcasts
+				g.Participants[0].Kind = string(c.KindViewer)
+				want = c.ErrBroadcastGateDenied
 			}
 			e.put(RoomKey(loc), &room)
 			e.put(EpochKey(loc, 1), &g)

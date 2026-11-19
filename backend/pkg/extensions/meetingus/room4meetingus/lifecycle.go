@@ -502,7 +502,7 @@ type lifecycleInput struct {
 // reads again): a schedule outage never closes a room.
 func (s *Service) lifecycleSchedule(ctx context.Context, tx dal.ReadTransaction, b ProductBinding, loc Location) *c.Schedule {
 	sched, err := b.Schedule.Schedule(ctx, readOnly{tx: tx}, c.Subject{Product: loc.Product, SpaceID: loc.SpaceID, MeetingID: loc.MeetingID})
-	if err != nil || !validSchedule(sched, loc) {
+	if err != nil || !validSchedule(sched, loc, b.Room) {
 		logus.Warningf(ctx, "meetingus room: sweep schedule unavailable: session=%s", loc.MeetingID)
 		return nil
 	}

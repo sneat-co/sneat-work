@@ -234,6 +234,13 @@ type Subject struct {
 // entry opens (CommittedMe: StartsAt minus five minutes). The room closes for
 // everyone at EndsAt plus ExtensionMinutes. RosterContactIDs are Contactus
 // contact ids in the occurrence's space.
+//
+// MaxConnections is an optional per-room cap on provider connections (the
+// provider room's max_participants), for a product that needs a room smaller
+// than its binding's room kind allows (AskStage: a demo show room of 6).
+// Zero means the room kind's cap. It must not exceed that cap
+// (schedule_unavailable otherwise). An epoch pins the value it was created
+// with: a later change applies from the next epoch.
 type Schedule struct {
 	MeetingID          string
 	OccurrenceRevision string
@@ -245,6 +252,7 @@ type Schedule struct {
 	SeriesID           string
 	RosterContactIDs   []string
 	Cancelled          bool
+	MaxConnections     int
 }
 
 // ScheduleSource is the product's schedule port. Read-only, all reads through

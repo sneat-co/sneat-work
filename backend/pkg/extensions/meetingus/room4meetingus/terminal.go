@@ -110,7 +110,7 @@ func (s *Service) readTerminalRoom(ctx context.Context, tx dal.ReadTransaction, 
 	if err != nil {
 		return z, err
 	}
-	if !validSchedule(sched, loc) || !sched.Cancelled {
+	if !validSchedule(sched, loc, b.Room) || !sched.Cancelled {
 		return z, ErrTerminalRoomConflict
 	}
 	r := &RoomRecord{}

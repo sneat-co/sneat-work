@@ -15,6 +15,13 @@ const (
 )
 
 // participant returns the user's alias entry in this epoch.
+// viewOnly reports whether userID entered the epoch as a view-only viewer
+// (c.KindViewer): such a person is never on air.
+func (g *GateRecord) viewOnly(userID string) bool {
+	pe, ok := g.participant(userID)
+	return ok && c.ParticipantKind(pe.Kind).ViewOnly()
+}
+
 func (g *GateRecord) participant(userID string) (ParticipantEntry, bool) {
 	for _, pe := range g.Participants {
 		if pe.UserID == userID {

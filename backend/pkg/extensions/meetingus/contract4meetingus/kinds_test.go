@@ -7,7 +7,7 @@ import (
 )
 
 func TestParticipantKindValidate(t *testing.T) {
-	for _, k := range []ParticipantKind{KindMember, KindMentor, KindHost, KindModerator, KindSpeaker, KindOrganizer} {
+	for _, k := range []ParticipantKind{KindMember, KindMentor, KindHost, KindModerator, KindSpeaker, KindOrganizer, KindViewer} {
 		if err := k.Validate(); err != nil {
 			t.Errorf("%q: %v", k, err)
 		}
@@ -40,14 +40,15 @@ func TestKindSets(t *testing.T) {
 
 func TestKindSetValidate(t *testing.T) {
 	good := []KindSet{nil, {}, {KindMember}, KindSet(GroupKinds()), KindSet(ShowKinds()),
-		{KindMember, KindMentor, KindHost, KindModerator, KindSpeaker, KindOrganizer}}
+		{KindMember, KindMentor, KindHost, KindModerator, KindSpeaker, KindOrganizer},
+		{KindMember, KindMentor, KindHost, KindModerator, KindSpeaker, KindOrganizer, KindViewer}}
 	for _, s := range good {
 		if err := s.Validate(); err != nil {
 			t.Errorf("%v: %v", s, err)
 		}
 	}
 	bad := []KindSet{{KindHost, KindHost}, {"admin"}, {KindMember, ""},
-		{KindMember, KindMentor, KindHost, KindModerator, KindSpeaker, KindOrganizer, KindMember}}
+		{KindMember, KindMentor, KindHost, KindModerator, KindSpeaker, KindOrganizer, KindViewer, KindMember}}
 	for _, s := range bad {
 		if err := s.Validate(); !errors.Is(err, ErrInvalidKind) {
 			t.Errorf("%v: %v", s, err)
@@ -66,5 +67,23 @@ func TestKindSetAdmits(t *testing.T) {
 	}
 	if (KindSet{"admin"}).Admits("admin") {
 		t.Fatal("an unknown kind is never admitted, even when listed")
+	}
+}
+
+// A viewer is admitted only by a set that lists it: the show kinds do not.
+func TestKindViewer(t *testing.T) {
+	for _, tc := range []struct {
+		kind     ParticipantKind
+		viewOnly bool
+	}{{KindViewer, true}, {KindHost, false}, {KindSpeaker, false}, {KindMember, false}, {"", false}} {
+		if got := tc.kind.ViewOnly(); got != tc.viewOnly {
+			t.Errorf("%q: ViewOnly %v", tc.kind, got)
+		}
+	}
+	if KindSet(ShowKinds()).Admits(KindViewer) || KindSet(nil).Admits(KindViewer) {
+		t.Fatal("viewer admitted by a set that does not list it")
+	}
+	if !KindSet(append(ShowKinds(), KindViewer)).Admits(KindViewer) {
+		t.Fatal("viewer refused by a set that lists it")
 	}
 }

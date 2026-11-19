@@ -113,7 +113,7 @@ func providerOutcome(err error) ProviderState {
 
 func (e *entry) ensure(ctx context.Context, epoch int, gate GateRecord) (GateRecord, error) {
 	ectx, cancel := context.WithTimeout(ctx, e.s.cf.claimTTL*4/5)
-	room, perr := e.s.cf.transport.EnsureRoom(ectx, gate.RoomName, e.b.Room.Profile(gate.ClosesAt))
+	room, perr := e.s.cf.transport.EnsureRoom(ectx, gate.RoomName, gate.roomProfile(e.b.Room, gate.ClosesAt))
 	cancel()
 	next := providerOutcome(perr)
 	err := e.s.rw(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {

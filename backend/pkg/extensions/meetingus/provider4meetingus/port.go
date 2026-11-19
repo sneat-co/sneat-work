@@ -16,11 +16,19 @@ import (
 const (
 	// MaxGroupConnections is the group room connection cap.
 	MaxGroupConnections = 12
-	// MaxShowConnections is the show room connection cap (askstage spec
-	// show-length-limit, REQ room-size: the host, the caller on air and
-	// backstage). It is below MaxGroupConnections, so a show profile is a
-	// valid group-shaped profile.
-	MaxShowConnections = 10
+	// MaxShowStaffConnections is the show room's share for the host, the
+	// caller on air and backstage (askstage spec show-length-limit, REQ
+	// room-size).
+	MaxShowStaffConnections = 10
+	// MaxShowViewerConnections is the show room's share for view-only
+	// viewers (askstage spec video-without-stream).
+	MaxShowViewerConnections = 20
+	// MaxShowConnections is the show room connection cap: staff and stage
+	// plus viewers (10 + 20).
+	MaxShowConnections = MaxShowStaffConnections + MaxShowViewerConnections
+	// MaxRoomConnections is the largest cap any room profile may carry (the
+	// larger of the group and show caps).
+	MaxRoomConnections = max(MaxGroupConnections, MaxShowConnections)
 	// MaxTokenLifetime is the hard cap on a token's validity (expiry minus not-before).
 	MaxTokenLifetime = 2 * time.Minute
 	// DefaultTokenLifetime applies when a request leaves Expires zero.
@@ -179,9 +187,20 @@ func ShowProfile(expiresAt time.Time) RoomProfile {
 	return p
 }
 
-// Validate checks the profile is the permitted group profile.
+// WithMaxConnections lowers the profile's cap to n (a per-room cap, for
+// example AskStage's demo room of 6). Zero, or n at or above the current
+// cap, leaves the profile unchanged: a per-room cap never raises a room.
+func (p RoomProfile) WithMaxConnections(n int) RoomProfile {
+	if n > 0 && n < p.MaxConnections {
+		p.MaxConnections = n
+	}
+	return p
+}
+
+// Validate checks the profile is a permitted group-shaped profile, with
+// 1..MaxRoomConnections connections.
 func (p RoomProfile) Validate() error {
-	if !p.Private || p.MaxConnections < 1 || p.MaxConnections > MaxGroupConnections ||
+	if !p.Private || p.MaxConnections < 1 || p.MaxConnections > MaxRoomConnections ||
 		p.ExpiresAt.Unix() <= 0 || p.ExpiresAt.Nanosecond() != 0 ||
 		!p.EjectAtExpiry || p.RecordingEnabled || !p.EnforceUniqueUserIDs {
 		return NewError(KindInvalidProfile, "validate_profile", 0)
@@ -227,12 +246,18 @@ func SplitUserID(userID string) (alias Alias, slot int, ok bool) {
 // provider user id is UserID(Alias, Slot); no display name is ever sent. Tokens
 // are never owner tokens and carry no recording rights. Zero NotBefore means "now" and zero
 // Expires means NotBefore + DefaultTokenLifetime (see WithDefaults).
+//
+// ViewOnly asks for a view-only token (a show viewer,
+// contract4meetingus.KindViewer): it may receive and is present, but may not
+// send, and joins with camera and microphone off. False is the participant
+// token, unchanged.
 type TokenRequest struct {
 	Room      string
 	Alias     Alias
 	Slot      int
 	NotBefore time.Time
 	Expires   time.Time
+	ViewOnly  bool
 }
 
 // WithDefaults fills a zero NotBefore with now (whole seconds) and a zero

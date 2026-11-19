@@ -289,20 +289,24 @@ type GateRecord struct {
 	// then opens a new epoch (review M4, pending owner confirmation).
 	// Informational only (State, audit): no decision reads it; the rollover
 	// reads the schedule's current revision.
-	PendingRevision string               `json:"pendingRevision,omitempty" firestore:"pendingRevision,omitempty"`
-	Account         string               `json:"account" firestore:"account"`
-	Mode            string               `json:"mode" firestore:"mode"`
-	RoomName        string               `json:"roomName" firestore:"roomName"`
-	State           GateState            `json:"state" firestore:"state"`
-	OpensAt         time.Time            `json:"opensAt" firestore:"opensAt"`
-	StartsAt        time.Time            `json:"startsAt" firestore:"startsAt"`
-	EndsAt          time.Time            `json:"endsAt" firestore:"endsAt"`
-	ClosesAt        time.Time            `json:"closesAt" firestore:"closesAt"`
-	Provider        ProviderRecord       `json:"provider" firestore:"provider"`
-	Participants    []ParticipantEntry   `json:"participants" firestore:"participants"`
-	OpenAdmissions  []OpenAdmissionEntry `json:"openAdmissions" firestore:"openAdmissions"`
-	Credentials     []CredentialEntry    `json:"credentials" firestore:"credentials"`
-	Connections     []ConnectionEntry    `json:"connections" firestore:"connections"`
+	PendingRevision string    `json:"pendingRevision,omitempty" firestore:"pendingRevision,omitempty"`
+	Account         string    `json:"account" firestore:"account"`
+	Mode            string    `json:"mode" firestore:"mode"`
+	RoomName        string    `json:"roomName" firestore:"roomName"`
+	State           GateState `json:"state" firestore:"state"`
+	OpensAt         time.Time `json:"opensAt" firestore:"opensAt"`
+	StartsAt        time.Time `json:"startsAt" firestore:"startsAt"`
+	EndsAt          time.Time `json:"endsAt" firestore:"endsAt"`
+	ClosesAt        time.Time `json:"closesAt" firestore:"closesAt"`
+	// MaxConnections is the epoch's per-room cap, pinned from the schedule
+	// (c.Schedule.MaxConnections) when the epoch was created; zero is the
+	// binding's room kind cap. See roomProfile.
+	MaxConnections int                  `json:"maxConnections,omitempty" firestore:"maxConnections,omitempty"`
+	Provider       ProviderRecord       `json:"provider" firestore:"provider"`
+	Participants   []ParticipantEntry   `json:"participants" firestore:"participants"`
+	OpenAdmissions []OpenAdmissionEntry `json:"openAdmissions" firestore:"openAdmissions"`
+	Credentials    []CredentialEntry    `json:"credentials" firestore:"credentials"`
+	Connections    []ConnectionEntry    `json:"connections" firestore:"connections"`
 	// Shown: per participant slot the latest readback applied showed, the
 	// provider session it showed, and whether a leave event for that session
 	// was recorded (such a listing never confirms the slot).

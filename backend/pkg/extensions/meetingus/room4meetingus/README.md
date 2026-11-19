@@ -166,6 +166,14 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
    on air each require their own authorization. Meetingus records the
    admitted kind in `AdmissionRecord.kind` and the epoch gate’s participant
    `kind`. Other products choose the kinds their rooms admit.
+   **Viewers** (`c.KindViewer`, askstage video-without-stream): a show
+   binding (`Room: RoomShow`, config refuses it elsewhere) admits view-only
+   viewers by listing the kind (`Kinds: append(c.ShowKinds(), c.KindViewer)`).
+   A viewer's token is view-only (`TokenRequest.ViewOnly`: Daily
+   `permissions.canSend` false, `start_audio_off` and `start_video_off`
+   true); a viewer never passes `BroadcastGateInTx` and is never put on air
+   (`OnAirLayout` lists them in `Removed`). A show room holds 30 connections
+   (`p.MaxShowConnections`: 10 staff and stage plus 20 viewers).
    **A speaker is checked by the room itself** (show kinds): their own
    accepted, unexpired stage turn (`turn_required` otherwise) and a broadcast
    "yes" on their attendee record (`consent_required` otherwise), at every
@@ -181,9 +189,13 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
    schedule leaves the refusal without an instant).
 8. **Schedule validity.** Other meeting id, empty revision, no opening,
    opening after start, end not after start, opening-to-end span over 23 h,
-   extension outside 0..60 min, unknown session kind, or a roster over 256
-   ids or with a malformed id:
-   `schedule_unavailable`. A cancelled occurrence is `cancelled`.
+   extension outside 0..60 min, unknown session kind, a roster over 256
+   ids or with a malformed id, or a per-room cap (`MaxConnections`) below
+   zero or above the binding's room kind cap:
+   `schedule_unavailable`. A nonzero `c.Schedule.MaxConnections` lowers the
+   provider room's `max_participants` (AskStage: a demo room of 6); the
+   epoch pins it (`GateRecord.MaxConnections`) and room creation and timing
+   readback compare against the pinned value. A cancelled occurrence is `cancelled`.
 9. **Window.** `now >= OpensAt` enters (T-5 exactly allocates); earlier is
    `opens_later` with zero provider calls and zero documents under the space
    (only the neutral intent; tested by scanning every committed write).

@@ -36,11 +36,11 @@ const (
 	// maxPresence bounds one presence page. It is a sanity bound against a
 	// runaway response, NOT a room-size check: Daily lists a departed
 	// connection for ~30 s and one user id up to 3 times (rejoins and
-	// displacement, measured 2026-11-13), so a full room of 12 with churn
-	// lists far more than 12 entries. 8 x 12 leaves twice the observed 3
-	// listings per connection, plus headroom; entries are then de-duplicated
-	// by user id.
-	maxPresence = 8 * p.MaxGroupConnections
+	// displacement, measured 2026-11-13), so a full room with churn lists
+	// far more entries than connections. 8 x the largest room cap
+	// (p.MaxRoomConnections) leaves twice the observed 3 listings per
+	// connection, plus headroom; entries are then de-duplicated by user id.
+	maxPresence = 8 * p.MaxRoomConnections
 )
 
 // roomHostPattern admits Daily domains; *.daily.test is the reserved,
@@ -314,6 +314,15 @@ func participantPermissions() tokenPermissions {
 	return tokenPermissions{Presence: true, Send: true, Receive: map[string]bool{"base": true}}
 }
 
+// viewerPermissions is a view-only token's: present and receiving, never
+// sending (Daily accepts canSend as a bool or a list of media; false sends
+// nothing).
+func viewerPermissions() tokenPermissions {
+	p := participantPermissions()
+	p.Send = false
+	return p
+}
+
 type createProps struct {
 	Exp           int64            `json:"exp"`
 	Max           int              `json:"max_participants"`
@@ -459,20 +468,37 @@ func (c *Client) CloseRoom(ctx context.Context, name string) error {
 }
 
 type tokenProps struct {
-	Room        string           `json:"room_name"`
-	UserID      string           `json:"user_id"`
-	NotBefore   int64            `json:"nbf"`
-	Exp         int64            `json:"exp"`
-	IsOwner     bool             `json:"is_owner"`
-	Recording   bool             `json:"enable_recording"`
-	RecordingUI bool             `json:"enable_recording_ui"`
-	StartCloud  bool             `json:"start_cloud_recording"`
-	Transcribe  bool             `json:"auto_start_transcription"`
-	Permissions tokenPermissions `json:"permissions"`
+	Room        string `json:"room_name"`
+	UserID      string `json:"user_id"`
+	NotBefore   int64  `json:"nbf"`
+	Exp         int64  `json:"exp"`
+	IsOwner     bool   `json:"is_owner"`
+	Recording   bool   `json:"enable_recording"`
+	RecordingUI bool   `json:"enable_recording_ui"`
+	StartCloud  bool   `json:"start_cloud_recording"`
+	Transcribe  bool   `json:"auto_start_transcription"`
+	// StartAudioOff and StartVideoOff are sent only for a view-only token,
+	// so a participant token's body is unchanged.
+	StartAudioOff bool             `json:"start_audio_off,omitempty"`
+	StartVideoOff bool             `json:"start_video_off,omitempty"`
+	Permissions   tokenPermissions `json:"permissions"`
 }
 
-// IssueEntryToken mints a non-owner, no-recording participant token for the
-// device slot user id "{alias}-{slot}". No display name is ever sent. The
+// entryTokenProps is the token body of req: a participant token, or for
+// req.ViewOnly a viewer token (canSend false, camera and microphone off).
+func entryTokenProps(req p.TokenRequest) tokenProps {
+	props := tokenProps{Room: req.Room, UserID: req.UserID(), NotBefore: req.NotBefore.Unix(), Exp: req.Expires.Unix(),
+		Permissions: participantPermissions()}
+	if req.ViewOnly {
+		props.Permissions = viewerPermissions()
+		props.StartAudioOff, props.StartVideoOff = true, true
+	}
+	return props
+}
+
+// IssueEntryToken mints a non-owner, no-recording participant token (a
+// view-only token for req.ViewOnly) for the device slot user id
+// "{alias}-{slot}". No display name is ever sent. The
 // request is bounded by the injected clock (see TokenRequest.ValidateAt).
 // It deliberately sends no eject_at_token_exp or eject_after_elapsed
 // (PROVISIONAL: either would override the room timers).
@@ -488,8 +514,7 @@ func (c *Client) IssueEntryToken(ctx context.Context, req p.TokenRequest) (p.Cre
 	}
 	body := struct {
 		Properties tokenProps `json:"properties"`
-	}{tokenProps{Room: req.Room, UserID: req.UserID(), NotBefore: req.NotBefore.Unix(), Exp: req.Expires.Unix(),
-		Permissions: participantPermissions()}}
+	}{entryTokenProps(req)}
 	resp, err := doJSON[struct {
 		Token string `json:"token"`
 	}](c, ctx, op, http.MethodPost, "/meeting-tokens", body, false)

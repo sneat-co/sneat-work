@@ -371,7 +371,7 @@ func (e *entry) run(ctx context.Context) EnterResult {
 	}
 	alias, _ := p.ParseAlias(s2.adm.Alias) // a malformed stored alias is refused by the transport as invalid
 	cred, err := e.s.cf.transport.IssueEntryToken(ctx, p.TokenRequest{Room: s2.gate.RoomName, Alias: alias, Slot: s2.adm.Slot,
-		NotBefore: wholeSecond(e.s.now()), Expires: s2.adm.PlannedExpiry})
+		NotBefore: wholeSecond(e.s.now()), Expires: s2.adm.PlannedExpiry, ViewOnly: s2.adm.Kind.ViewOnly()})
 	if err != nil {
 		// Only a definite refusal proves no token exists; otherwise the
 		// credential stays in the ledger until a readback retires it.
@@ -514,7 +514,7 @@ func (e *entry) createEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st
 	gate := &GateRecord{Epoch: epoch, MeetingKey: meetingKey, Product: string(e.loc.Product), SpaceID: string(e.loc.SpaceID),
 		MeetingID: e.loc.MeetingID, OccurrenceRevision: v.sched.OccurrenceRevision, Account: cf.account, Mode: string(cf.mode),
 		RoomName: name, State: GateOpen, OpensAt: v.sched.OpensAt, StartsAt: v.sched.StartsAt, EndsAt: v.sched.EndsAt,
-		ClosesAt: closesAt(v.sched), Provider: ProviderRecord{State: ProviderNone, UpdatedAt: now},
+		ClosesAt: closesAt(v.sched), MaxConnections: v.sched.MaxConnections, Provider: ProviderRecord{State: ProviderNone, UpdatedAt: now},
 		Participants: []ParticipantEntry{}, Credentials: []CredentialEntry{}, Connections: []ConnectionEntry{},
 		OpenAdmissions: []OpenAdmissionEntry{{AdmissionID: adm.ID, UserID: adm.UserID, Deadline: adm.Deadline}}, Seq: 1, CreatedAt: now}
 	gate.event(EventOpened, "", "", now)
