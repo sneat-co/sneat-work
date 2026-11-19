@@ -580,3 +580,44 @@ func TestEjectBanAndExpiryUpdate(t *testing.T) {
 		}
 	}
 }
+
+// A view-only token withholds send and starts with camera and microphone
+// off; a sending token starts with both on. Any other mix is refused.
+func TestViewOnlyTokenRules(t *testing.T) {
+	const view = `{"hasPresence":true,"canSend":false,"canReceive":{"base":true},"canAdmin":false}`
+	for _, tc := range []struct {
+		extra, perms string
+		status       int
+	}{
+		{`,"start_audio_off":true,"start_video_off":true`, view, 200},
+		{``, okPerms, 200},
+		{`,"start_audio_off":false,"start_video_off":false`, okPerms, 200},
+		{``, view, 400},                           // send-less without media off
+		{`,"start_audio_off":true`, view, 400},    // only the microphone off
+		{`,"start_video_off":true`, view, 400},    // only the camera off
+		{`,"start_audio_off":true`, okPerms, 400}, // a sender muted at join
+		{`,"start_video_off":true`, okPerms, 400}, // a sender with the camera off at join
+		{`,"start_audio_off":true,"start_video_off":true`, okPerms, 400},
+	} {
+		f, _ := newFake()
+		if st, b, _ := call(t, f, "POST", "/v1/meeting-tokens", tokenBody(roomName, "alias-1", tc.extra, tc.perms)); st != tc.status {
+			t.Fatal(tc.extra, tc.perms, st, b)
+		}
+	}
+}
+
+// The view-only fixture is served, and its token joins the room.
+func TestViewerFixtureServedByFake(t *testing.T) {
+	f, _ := newFake()
+	for _, name := range []string{"create_room", "meeting_token_viewer"} {
+		fx := loadFixture(t, name)
+		st, got, _ := call(t, f, fx.Request.Method, fx.Request.Path, string(fx.Request.Body))
+		if st != fx.Response.Status {
+			t.Fatalf("%s: status %d (%s)", name, st, got)
+		}
+		sameJSON(t, []byte(got), fx.Response.Body)
+	}
+	if _, err := f.Join(roomName, FakeToken(roomName, "abcdefghijklmnopqrstuvwxyz012345-1", 1800000000, 1800000060, 1)); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -69,23 +69,27 @@ func TestViewerAdmissionAndToken(t *testing.T) {
 	}
 }
 
-// A viewer listed on the stage is never put on air: Removed, not streamed.
+// A viewer listed on the stage of a show room is never put on air, even
+// with a broadcast "yes": Removed, not streamed. The host beside them is.
 func TestViewerNeverOnAir(t *testing.T) {
-	e, sessions, _ := twoConnected(t)
-	g := e.gate(1)
-	for i := range g.Participants {
-		if g.Participants[i].UserID == "u2" {
-			g.Participants[i].Kind = string(c.KindViewer)
+	e := newEnv(t, withRoomKind(RoomShow), withKinds(viewerKinds()...))
+	e.clk.Set(tStart)
+	e.auth.Decide(oneDevice(c.KindHost))
+	hostSession := e.join(e.mustAdmit("u_host01", 1))
+	e.auth.Decide(oneDevice(c.KindViewer))
+	e.join(e.mustAdmit("u2", 2))
+	for _, uid := range []string{"u_host01", "u2"} {
+		if _, err := e.svc.SetConsent(e.ctx, c.ConsentChange{Subject: stageSubject, UserID: uid, Answer: c.ConsentYes, Wording: "broadcast-v1"}); err != nil {
+			t.Fatal(err)
 		}
 	}
-	e.put(EpochKey(loc, 1), &g)
 	x, f := newStageStream(t, e)
-	e.setStage(stageChange(0, "u2", "u1"))
+	e.setStage(stageChange(0, "u2", "u_host01"))
 	oa, err := x.Sync(e.ctx, stageSubject, mark)
-	if err != nil || !slices.Equal(oa.Layout.OnAir, []string{sessions[0]}) || !slices.Equal(oa.Removed, []string{"u2"}) {
+	if err != nil || !slices.Equal(oa.Layout.OnAir, []string{hostSession}) || !slices.Equal(oa.Removed, []string{"u2"}) {
 		t.Fatal(oa, err)
 	}
-	if s := f.sent(); len(s) != 1 || !slices.Equal(s[0].Layout.OnAir, []string{sessions[0]}) {
+	if s := f.sent(); len(s) != 1 || !slices.Equal(s[0].Layout.OnAir, []string{hostSession}) {
 		t.Fatalf("%+v", s)
 	}
 }
@@ -145,29 +149,127 @@ func TestPerRoomMaxConnections(t *testing.T) {
 	}
 }
 
-// A live epoch keeps the cap it was created with when the occurrence moves:
-// the new revision's cap applies from the next epoch.
-func TestLiveEpochKeepsPinnedCap(t *testing.T) {
+// An epoch keeps the cap it was created with: a timing change of the same
+// occurrence keeps the room at 6 even when the schedule now says 8, and the
+// moved occurrence's cap applies from the next epoch.
+func TestEpochKeepsPinnedCap(t *testing.T) {
 	e := newEnv(t, withRoomKind(RoomShow))
 	e.clk.Set(tStart)
 	schedule := baseSchedule()
 	schedule.MaxConnections = 6
 	e.sched.Set(schedule, nil)
 	e.mustAdmit("u1", 1)
+	first := e.gate(1).RoomName
+
+	schedule.MaxConnections, schedule.EndsAt = 8, schedule.EndsAt.Add(time.Hour)
+	e.sched.Set(schedule, nil)
+	if out, err := e.svc.ReconcileRoomTiming(e.ctx, subj, closesAt(schedule)); err != nil || !out.Confirmed {
+		t.Fatal(out, err)
+	}
+	if room, err := e.tr.Transport.GetRoom(e.ctx, first); err != nil || room.Profile.MaxConnections != 6 {
+		t.Fatal(room.Profile, err)
+	}
+
 	moved := schedule
-	moved.OccurrenceRevision, moved.MaxConnections = "rev2", 8
-	live, err := liveScheduleOf(e, moved)
-	if err != nil || live.MaxConnections != 6 || live.OccurrenceRevision != "rev1" {
-		t.Fatal(live, err)
+	moved.OccurrenceRevision = "rev2"
+	moved.OpensAt, moved.StartsAt, moved.EndsAt = tStart.Add(3*time.Hour), tStart.Add(3*time.Hour+5*time.Minute), tStart.Add(4*time.Hour)
+	e.sched.Set(moved, nil)
+	if err := e.svc.ScheduleChanged(e.ctx, subj); err != nil {
+		t.Fatal(err)
+	}
+	e.mustAdmit("u1", 2) // the live epoch, on its own times and cap
+	if e.room().CurrentEpoch != 1 || e.gate(1).MaxConnections != 6 {
+		t.Fatal(e.room().CurrentEpoch, e.gate(1).MaxConnections)
+	}
+	e.clk.Set(closesAt(schedule))
+	if r := e.tick(); r.Closed != 1 {
+		t.Fatalf("%+v", r)
+	}
+	e.clk.Set(moved.OpensAt)
+	e.mustAdmit("u1", 3)
+	g := e.gate(2)
+	if e.room().CurrentEpoch != 2 || g.MaxConnections != 8 || g.OccurrenceRevision != "rev2" {
+		t.Fatalf("%+v", g)
+	}
+	if room, err := e.tr.Transport.GetRoom(e.ctx, g.RoomName); err != nil || room.Profile.MaxConnections != 8 {
+		t.Fatal(room.Profile, err)
 	}
 }
 
-func liveScheduleOf(e *env, sched c.Schedule) (live c.Schedule, err error) {
-	err = e.svc.ro(e.ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
-		live, err = liveSchedule(ctx, tx, loc, sched, e.clk.Now())
-		return err
-	})
-	return live, err
+func devices(kind c.ParticipantKind, n int) func(c.EntryQuery) (c.EntryDecision, error) {
+	return func(q c.EntryQuery) (c.EntryDecision, error) {
+		d := allow(q.UserID, q.At)
+		d.Kind, d.MaxDevices = kind, n
+		return d, nil
+	}
+}
+
+// A speaker who connected two devices and then re-enters as a viewer loses
+// broadcast at once, and every sending device is superseded (not only slot
+// 1): the view-only token takes slot 1, nothing of the old polarity stays
+// counted.
+func TestSpeakerBackToViewerSupersedesEverySlot(t *testing.T) {
+	e := newEnv(t, withRoomKind(RoomShow), withKinds(viewerKinds()...))
+	e.clk.Set(tStart)
+	e.auth.Decide(oneDevice(c.KindHost))
+	e.mustAdmit("u_host01", 9)
+	e.acceptTurn("u1")
+	e.auth.Decide(devices(c.KindSpeaker, 2))
+	e.join(e.mustAdmit("u1", 1))
+	e.join(e.mustAdmit("u1", 2))
+	if g := e.gate(1); g.activeCredentials("u1") != 2 {
+		t.Fatal(g.Credentials)
+	}
+	if err := e.broadcastGate("u1"); err != nil {
+		t.Fatal(err)
+	}
+	e.auth.Decide(devices(c.KindViewer, 2))
+	e.mustAdmit("u1", 3)
+	g := e.gate(1)
+	pe, _ := g.participant("u1")
+	if pe.Kind != string(c.KindSpeaker) || pe.CurrentKind != string(c.KindViewer) || g.activeCredentials("u1") != 1 {
+		t.Fatalf("%+v %+v", pe, g.Credentials)
+	}
+	for _, cr := range g.Credentials {
+		if cr.UserID == "u1" && cr.AdmissionID != g.Credentials[len(g.Credentials)-1].AdmissionID && cr.SupersededAt == nil {
+			t.Fatalf("not superseded: %+v", cr)
+		}
+	}
+	if last := g.Credentials[len(g.Credentials)-1]; last.Slot != 1 {
+		t.Fatalf("%+v", last)
+	}
+	if err := e.broadcastGate("u1"); !errors.Is(err, c.ErrBroadcastGateDenied) {
+		t.Fatal("a viewer kept broadcast:", err)
+	}
+}
+
+// Only a revealed credential changes the stored kind: a speaker entry whose
+// token fails leaves the person a viewer (no broadcast), and a retry
+// switches them.
+func TestFailedSwitchKeepsKind(t *testing.T) {
+	e := newEnv(t, withRoomKind(RoomShow), withKinds(viewerKinds()...))
+	e.clk.Set(tStart)
+	e.auth.Decide(oneDevice(c.KindViewer))
+	e.join(e.mustAdmit("u1", 1))
+	e.acceptTurn("u1")
+	e.auth.Decide(oneDevice(c.KindSpeaker))
+	e.tr.tokenOverride = func(p.TokenRequest) (p.Credential, error) {
+		return p.Credential{}, p.NewError(p.KindInvalidRequest, "issue_entry_token", 400)
+	}
+	if r := e.enter("u1", 2); r.Outcome != OutcomeRefused {
+		t.Fatalf("%+v", r)
+	}
+	if pe, _ := func() (ParticipantEntry, bool) { g := e.gate(1); return g.participant("u1") }(); pe.CurrentKind != "" {
+		t.Fatalf("%+v", pe)
+	}
+	if err := e.broadcastGate("u1"); !errors.Is(err, c.ErrBroadcastGateDenied) {
+		t.Fatal(err)
+	}
+	e.tr.tokenOverride = nil
+	e.mustAdmit("u1", 3)
+	if err := e.broadcastGate("u1"); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // oneDevice is kindDecision with AskStage's one device per person.

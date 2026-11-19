@@ -454,6 +454,9 @@ type countingTransport struct {
 	closeErr, ejectErr, getErr atomic.Value // error
 	banErr                     atomic.Value // error
 	banNoop                    atomic.Bool  // BanAlias reports success without banning (a provider that did not apply it)
+	presenceOverride           func() []p.PresentParticipant
+	ejectMu                    sync.Mutex
+	ejectSizes                 []int // the number of session ids of every Eject call
 }
 
 func loadErr(v *atomic.Value) error {
@@ -477,6 +480,9 @@ func (t *countingTransport) CloseRoom(ctx context.Context, name string) error {
 }
 func (t *countingTransport) Eject(ctx context.Context, room string, ids ...string) error {
 	t.ejects.Add(1)
+	t.ejectMu.Lock()
+	t.ejectSizes = append(t.ejectSizes, len(ids))
+	t.ejectMu.Unlock()
 	if e := loadErr(&t.ejectErr); e != nil {
 		return e
 	}
@@ -527,6 +533,9 @@ func (t *countingTransport) Presence(ctx context.Context, room string) ([]p.Pres
 	}
 	if e := loadErr(&t.presenceErr); e != nil {
 		return nil, e
+	}
+	if t.presenceOverride != nil {
+		return t.presenceOverride(), nil
 	}
 	return t.Transport.Presence(ctx, room)
 }

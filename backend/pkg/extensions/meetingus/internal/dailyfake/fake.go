@@ -653,9 +653,10 @@ func (f *Fake) mintToken(in []byte) (int, []byte) {
 		}
 	}
 	// Our tokens must never hide a participant from presence or deafen them.
-	// Only a view-only token (camera and microphone off) may withhold send.
-	viewOnly := pr.AudioOff && pr.VideoOff
-	if pm := pr.Permissions; pm.Presence == nil || !*pm.Presence || pm.Send == nil || *pm.Send == viewOnly || !pm.Receive["base"] {
+	// A sending token starts with camera and microphone on; only a view-only
+	// token withholds send, and it starts with both off.
+	if pm := pr.Permissions; pm.Presence == nil || !*pm.Presence || pm.Send == nil || !pm.Receive["base"] ||
+		pr.AudioOff == *pm.Send || pr.VideoOff == *pm.Send {
 		return apiError(http.StatusBadRequest, "tokens must grant presence, send (none for a view-only token) and receive")
 	}
 	f.tokSeq++

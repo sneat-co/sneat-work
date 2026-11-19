@@ -32,7 +32,7 @@ const (
 	baseBackoff    = 200 * time.Millisecond
 	maxBackoff     = 5 * time.Second
 	maxRetryAfter  = 3600 // seconds; clamps a hostile Retry-After before it is multiplied
-	maxEjectIDs    = 100
+	maxEjectIDs    = p.MaxEjectIDs
 	// maxPresence bounds one presence page. It is a sanity bound against a
 	// runaway response, NOT a room-size check: Daily lists a departed
 	// connection for ~30 s and one user id up to 3 times (rejoins and

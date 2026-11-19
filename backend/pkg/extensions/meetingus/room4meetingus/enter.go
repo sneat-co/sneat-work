@@ -606,7 +606,7 @@ func (e *entry) joinEpoch(ctx context.Context, tx dal.ReadwriteTransaction, st *
 	case r != "":
 	case gate.openOf(e.req.UserID) >= v.dec.MaxDevices+openAdmissionsSlack:
 		r = c.ReasonTooManyDevices // one person cannot fill the gate with open admissions
-	case gate.freeSlot(e.req.UserID, pe.Alias, v.dec.MaxDevices) == 0 && gate.switchSlot(e.req.UserID, v.dec.Kind) == 0:
+	case gate.freeSlot(e.req.UserID, pe.Alias, v.dec.MaxDevices) == 0 && !gate.kindSwitch(e.req.UserID, v.dec.Kind):
 		// every slot looks busy: a cached snapshot of the room decides at
 		// once (refusals allocate nothing); otherwise run takes a readback
 		if sn, ok := e.s.readbacks.cached(roomReadbackKey(e.loc, epoch), now, e.s.cf.readback); ok {
@@ -853,22 +853,24 @@ func (e *entry) tx2(ctx context.Context, epoch int) (st step, err error) {
 		var wait time.Duration
 		supersede := false
 		var supersededAt, supersededThrough time.Time
+		supersededSlot := 0 // the slot whose devices are superseded; 0: every slot
 		if r == "" {
 			if alias, err = e.aliasFor(gate); err != nil {
 				return err
 			}
 			maxDevices := min(adm.MaxDevices, v.dec.MaxDevices)
-			if slot = gate.freeSlot(e.req.UserID, alias, maxDevices); slot == 0 {
+			if gate.kindSwitch(e.req.UserID, adm.Kind) {
+				// a kind switch replaces every device of the person at once, on
+				// slot 1 (slot 0 below: all slots). No token of this admission
+				// exists yet: every session so far is an old device's.
+				slot, supersede, supersededSlot, supersededAt, supersededThrough = 1, true, 0, now, now
+			} else if slot = gate.freeSlot(e.req.UserID, alias, maxDevices); slot == 0 {
 				switch sc := e.onSnapshot(gate, alias, maxDevices); {
-				case gate.switchSlot(e.req.UserID, adm.Kind) > 0:
-					// a kind switch replaces the person's device at once
-					// (no token of this admission exists yet: every session so far is the old device's)
-					slot, supersede, supersededAt, supersededThrough = gate.switchSlot(e.req.UserID, adm.Kind), true, now, now
 				case e.snap == nil:
 					r, wait = c.ReasonCheckingDevices, time.Second // a slot was taken since tx1: retry decides it
 				case sc.slot > 0:
 					// one readback left the slot out: allocate, never retire (R2-M1 (a))
-					slot, supersede, supersededAt, supersededThrough = sc.slot, true, e.snap.At, e.snap.At.Add(-e.s.cf.freshness)
+					slot, supersede, supersededSlot, supersededAt, supersededThrough = sc.slot, true, sc.slot, e.snap.At, e.snap.At.Add(-e.s.cf.freshness)
 				default:
 					r, wait, _ = e.noSlot(gate, alias, maxDevices, sc, *e.snap, now) // tx2 writes the gate either way
 				}
@@ -907,9 +909,9 @@ func (e *entry) tx2(ctx context.Context, epoch int) (st step, err error) {
 			}
 			doc.keepHistory(func() {
 				doc.prune(gate, e.req.UserID) // retired ones go before the cap is applied (R3-m2)
-				doc.addSupersession(Supersession{Slot: slot, At: supersededAt, Through: supersededThrough})
+				doc.addSupersession(Supersession{Slot: supersededSlot, At: supersededAt, Through: supersededThrough})
 			})
-			gate.supersede(e.req.UserID, slot, supersededAt)
+			gate.supersede(e.req.UserID, supersededSlot, supersededAt)
 			docRec = rec
 		}
 		gate.clearChallenge(e.req.UserID) // admitted: the device check is over
@@ -920,8 +922,6 @@ func (e *entry) tx2(ctx context.Context, epoch int) (st step, err error) {
 		if _, ok := gate.participant(e.req.UserID); !ok {
 			gate.Participants = append(gate.Participants, ParticipantEntry{UserID: e.req.UserID, Alias: alias, ContactID: adm.ContactID,
 				Kind: string(adm.Kind), FirstAdmissionID: adm.ID})
-		} else {
-			gate.admitKind(e.req.UserID, adm.Kind)
 		}
 		gate.Credentials = append(gate.Credentials, CredentialEntry{AdmissionID: adm.ID, UserID: e.req.UserID, Alias: alias, Slot: slot,
 			PlannedAt: now, PlannedExpiry: adm.PlannedExpiry})
@@ -997,6 +997,7 @@ func (e *entry) tx3(ctx context.Context, epoch int, issued time.Time) (st step, 
 			return putAttempt(ctx, tx, o.att, o.attRec, attemptStateFor(r), r, now)
 		}
 		adm.State, adm.ActualExpiry, adm.UpdatedAt = AdmissionMinted, &issued, now
+		gate.admitKind(e.req.UserID, adm.Kind) // only a revealed credential changes the person's kind
 		st.res = EnterResult{Outcome: OutcomeAdmitted, Attempt: AttemptAdmitted, Admission: AdmissionMinted, RoomURL: gate.Provider.URL,
 			CredentialExpiresAt: issued, OpensAt: gate.OpensAt, StartsAt: gate.StartsAt, ClosesAt: gate.ClosesAt}
 		if err := tx.SetMulti(ctx, append(writes, o.admRec)); err != nil {

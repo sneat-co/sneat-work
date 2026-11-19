@@ -316,12 +316,12 @@ func (g *GateRecord) checkSlots(userID, alias string, maxDevices int, sn presenc
 	return out
 }
 
-// supersede marks the user's unretired credentials of slot superseded on the
-// readback taken at: they stop holding the slot, and stay in the safety set.
+// supersede marks the user's unretired credentials of slot (0: every slot)
+// superseded at at: they stop holding the slot, and stay in the safety set.
 func (g *GateRecord) supersede(userID string, slot int, at time.Time) {
 	for i := range g.Credentials {
 		cr := &g.Credentials[i]
-		if cr.UserID == userID && cr.Slot == slot && cr.RetiredAt == nil && cr.SupersededAt == nil {
+		if cr.UserID == userID && (slot == 0 || cr.Slot == slot) && cr.RetiredAt == nil && cr.SupersededAt == nil {
 			t := at
 			cr.SupersededAt = &t
 		}

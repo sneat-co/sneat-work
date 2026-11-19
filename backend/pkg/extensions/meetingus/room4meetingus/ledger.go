@@ -22,19 +22,18 @@ func (g *GateRecord) viewOnly(userID string) bool {
 	return ok && pe.currentKind().ViewOnly()
 }
 
-// switchSlot is the slot an admission of kind takes over at once when the
-// person's latest admission was view-only and this one is not, or the
-// reverse (a viewer called on as a speaker, a speaker back to watching): the
-// lowest slot, 1. The person's device on it is replaced, not waited for:
-// the new token carries the same provider user id, so the provider
-// (enforce_unique_user_ids) drops the old connection when the new one
-// joins, and the person never holds a sending and a view-only device on
-// one slot. Without a kind switch, or for someone not yet in the epoch, 0.
-func (g *GateRecord) switchSlot(userID string, kind c.ParticipantKind) int {
-	if pe, ok := g.participant(userID); ok && pe.currentKind().ViewOnly() != kind.ViewOnly() {
-		return 1
-	}
-	return 0
+// kindSwitch reports an admission of kind for a person whose latest minted
+// admission was view-only while this one is not, or the reverse (a viewer
+// called on as a speaker, a speaker back to watching). Such an admission
+// takes slot 1 at once and supersedes every unretired credential of the
+// person on every slot, never waiting for presence: the new token carries
+// the provider user id of slot 1, so the provider (enforce_unique_user_ids)
+// drops that connection when the new one joins, and no other slot keeps a
+// credential of the old polarity counted. False for someone not yet in the
+// epoch.
+func (g *GateRecord) kindSwitch(userID string, kind c.ParticipantKind) bool {
+	pe, ok := g.participant(userID)
+	return ok && pe.currentKind().ViewOnly() != kind.ViewOnly()
 }
 
 // admitKind records kind as the person's latest admission kind.

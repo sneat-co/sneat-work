@@ -119,3 +119,13 @@ func TestFakeViewOnlyTokenRules(t *testing.T) {
 		})
 	}
 }
+
+// The view-only token request matches its (provisional) fixture.
+func TestContractViewerToken(t *testing.T) {
+	fx := loadFixture(t, "meeting_token_viewer")
+	c := mk(t, cfg(serving(t, fx)))
+	cred, err := c.IssueEntryToken(context.Background(), p.TokenRequest{Room: room, Alias: al(t, aliasA), Slot: 1, NotBefore: t0, Expires: t0.Add(time.Minute), ViewOnly: true})
+	if err != nil || cred.Reveal() == "" || !cred.ExpiresAt().Equal(t0.Add(time.Minute)) {
+		t.Fatal(cred, err)
+	}
+}

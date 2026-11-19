@@ -173,12 +173,14 @@ Admission states: `pending`, `minting`, `held` (reserved), `minted`, `joined`
    `permissions.canSend` false, `start_audio_off` and `start_video_off`
    true); a viewer never passes `BroadcastGateInTx` and is never put on air
    (`OnAirLayout` lists them in `Removed`). Both judge a person by their
-   latest admission's kind (`ParticipantEntry.CurrentKind`, set when it
-   differs from the first admission's `kind`). **Kind switch:** an admission
-   whose view-only-ness differs from the person's latest (a viewer called on
-   as a speaker, or back) takes slot 1 over at once, without waiting for
-   presence: the old credential is superseded at that instant and the new
-   token's provider user id is the same, so the provider
+   latest minted admission's kind (`ParticipantEntry.CurrentKind`, written
+   in tx3 when the credential is revealed, only when it differs from the
+   first admission's `kind`; a failed mint or a tx3 refusal changes nothing).
+   **Kind switch:** an admission whose view-only-ness differs from the
+   person's latest (a viewer called on as a speaker, or back) takes slot 1
+   at once, without waiting for presence: every unretired credential of the
+   person, on every slot, is superseded at that instant (a slot-0
+   supersession) and the new token's provider user id is slot 1's, so the provider
    (`enforce_unique_user_ids`) drops the old connection when the new one
    joins. A show room holds 30 connections (`p.MaxShowConnections`: 10
    staff and stage plus 20 viewers). `Service.AdmittedPeople(ctx, subject)`

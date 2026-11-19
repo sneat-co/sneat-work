@@ -1101,3 +1101,25 @@ func TestExtensionReconnectAfterTheOtherLeft(t *testing.T) {
 	}
 	e.db.fault = nil
 }
+
+// A presence listing longer than one Eject call takes (a full show room with
+// churn: up to 8 x 30 entries) is ejected in batches of p.MaxEjectIDs.
+func TestCleanupEjectsInBatches(t *testing.T) {
+	e, _, _ := twoConnected(t)
+	e.editGate(func(g *GateRecord) { g.ClosesAt = tStart.Add(25 * time.Minute) })
+	e.clk.Set(tStart.Add(26 * time.Minute))
+	if res := e.enter("u1", 3); res.Reason != c.ReasonEnded {
+		t.Fatalf("%+v", res)
+	}
+	listed := make([]p.PresentParticipant, p.MaxEjectIDs+50)
+	for i := range listed {
+		listed[i] = p.PresentParticipant{SessionID: fmt.Sprintf("listed-%d", i)}
+	}
+	e.tr.presenceOverride = func() []p.PresentParticipant { return listed }
+	if r := e.tick(); r.Closed != 1 {
+		t.Fatalf("%+v", r)
+	}
+	if !slices.Equal(e.tr.ejectSizes, []int{p.MaxEjectIDs, 50}) {
+		t.Fatal(e.tr.ejectSizes)
+	}
+}

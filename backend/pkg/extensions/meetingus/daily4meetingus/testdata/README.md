@@ -102,6 +102,12 @@ Hard-wired choices to confirm (not questions of shape)
     reads the ISSUED expiry from that claim (the room's credential ledger keys
     retirement on it) and treats a token without a decodable `exp` as an
     unknown outcome: it is never revealed and stays counted.
+24a. View-only token (`meeting_token_viewer.json`, a show viewer): does
+    `permissions.canSend: false` with `start_audio_off: true` and
+    `start_video_off: true` give a participant who is present and receives
+    every track but cannot publish camera, microphone or screen, even when
+    the client calls `setLocalAudio(true)`? Daily documents `canSend` as a
+    boolean or a list of media types; we send the boolean.
 
 Webhooks (seeded from the legacy `daily4commitius/webhook.go`, not captured;
 fixtures `webhook_*.json`, implementation `../webhook.go`)

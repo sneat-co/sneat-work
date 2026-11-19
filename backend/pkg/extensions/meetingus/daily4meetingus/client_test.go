@@ -797,13 +797,13 @@ func TestTokenRequestBodyAndDefaults(t *testing.T) {
 			t.Fatalf("%s=%v", k, props[k])
 		}
 	}
-	for _, k := range []string{"eject_at_token_exp", "eject_after_elapsed", "user_name"} {
+	for _, k := range []string{"eject_at_token_exp", "eject_after_elapsed", "user_name", "start_audio_off", "start_video_off"} {
 		if _, present := props[k]; present {
 			t.Fatalf("%s must be omitted", k)
 		}
 	}
-	if props["permissions"].(map[string]any)["canAdmin"] != false {
-		t.Fatal("admin")
+	if perms := props["permissions"].(map[string]any); perms["canAdmin"] != false || perms["canSend"] != true {
+		t.Fatal("permissions", perms)
 	}
 }
 

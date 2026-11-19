@@ -29,6 +29,9 @@ const (
 	// MaxRoomConnections is the largest cap any room profile may carry (the
 	// larger of the group and show caps).
 	MaxRoomConnections = max(MaxGroupConnections, MaxShowConnections)
+	// MaxEjectIDs is the most provider session ids one Transport.Eject call
+	// accepts; a caller ejecting more sends batches.
+	MaxEjectIDs = 100
 	// MaxTokenLifetime is the hard cap on a token's validity (expiry minus not-before).
 	MaxTokenLifetime = 2 * time.Minute
 	// DefaultTokenLifetime applies when a request leaves Expires zero.
@@ -355,7 +358,7 @@ type Transport interface {
 	// accepts in one page return the partial list WITH a KindTruncated
 	// error: read it as "everyone shown".
 	Presence(ctx context.Context, room string) ([]PresentParticipant, error)
-	// Eject disconnects the given provider sessions. It does not stop a
+	// Eject disconnects the given provider sessions (1..MaxEjectIDs). It does not stop a
 	// rejoin. Sessions that are not live (presence lists departed ones for
 	// ~30 s) are KindNotLive: nothing to eject for them.
 	Eject(ctx context.Context, room string, providerSessionIDs ...string) error
