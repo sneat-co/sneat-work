@@ -170,3 +170,23 @@ func TestProbeErrorCodesAreAllowListed(t *testing.T) {
 		t.Fatal(r.out)
 	}
 }
+
+// The probe's start body is the one StartStream sends: destinations in
+// `rtmpUrl` (a string for one, an array for several), never `endpoints`
+// (rehearsal 2026-11-19: Daily reads endpoints as room streaming_endpoints names).
+func TestProbeStartBodyUsesRTMPURL(t *testing.T) {
+	fn := `export LC_ALL=C BAD_KEY=bad MAX_DURATION=600
+eval "$(sed -n -e '/^instance()/p' -e '/^layout_jq=/,/end)/p' -e '/^target_jq=/p' -e '/^start_body() {/,/^}/p' "$0")"
+start_body grouptest-a null good; start_body grouptest-a '["s1"]' good+bad`
+	r := runProbe(t, []string{"-c", fn, filepath.Join("testdata", "live-stream-probe.sh")})
+	lines := strings.Split(strings.TrimSpace(r.out), "\n")
+	if r.code != 0 || len(lines) != 2 {
+		t.Fatalf("exit %d\n%s", r.code, r.out)
+	}
+	if !strings.Contains(lines[0], `"rtmpUrl":"rtmp://ingest.invalid/live/`+probeRTMPKey+`"`) ||
+		!strings.Contains(lines[1], `"rtmpUrl":["rtmp://ingest.invalid/live/`+probeRTMPKey+`","rtmp://ingest.invalid/live/bad"]`) ||
+		!strings.Contains(lines[1], `"participants":{"video":["s1"],"audio":["s1"]}`) ||
+		strings.Contains(r.out, `"endpoints"`) {
+		t.Fatal(r.out)
+	}
+}
