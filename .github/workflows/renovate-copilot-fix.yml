@@ -13,7 +13,7 @@ name: Renovate Copilot fix
 
 on:
   workflow_run:
-    workflows: ["Backend CI", "Frontend CI"]
+    workflows: ["Frontend CI"]
     types: [completed]
   workflow_dispatch:
     inputs:
@@ -45,5 +45,5 @@ jobs:
       - uses: sneat-co/cicd/actions/renovate-copilot-fix@main
         with:
           copilot-trigger-token: ${{ secrets.COPILOT_TRIGGER_TOKEN }}
-          check-hint: "(cd backend && go vet ./... && go test ./...) ; pnpm nx affected --target=lint,test,build --base=origin/main"
+          check-hint: "pnpm nx affected --target=lint,test,build --base=origin/main"
           pr: ${{ inputs.pr }}
