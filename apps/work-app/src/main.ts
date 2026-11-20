@@ -7,7 +7,7 @@ import {
   provideRolesByType,
 } from '@sneat/app';
 import type { SneatApp } from '@sneat/core';
-import { authRoutes } from '@sneat/auth-ui';
+import { AUTH_PANEL_UI_CONFIG, authRoutes } from '@sneat/auth-ui';
 import { provideWork } from '@sneat/extension-work';
 import { App } from './app/app';
 import { appRoutes } from './app/app.routes';
@@ -23,6 +23,9 @@ bootstrapApplication(App, {
     // SneatApp union yet. Remove the cast once @sneat/core allows any string
     // (or once the app id is registered).
     provideAppInfo({ appId: 'work' as SneatApp, appTitle: 'Sneat Work' }),
+    // Company SSO is off by default in @sneat/auth-ui; Sneat Work opts in.
+    // Read once @sneat/auth-ui includes sneat-libs#208.
+    { provide: AUTH_PANEL_UI_CONFIG, useValue: { showCompanySso: true } },
     provideRouter([...appRoutes, ...authRoutes]),
     provideRolesByType(undefined),
   ],
