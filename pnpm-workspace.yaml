@@ -12,17 +12,17 @@ overrides:
   # transitive subtrees that are incompatible with the ESM/CJS import model.
   '@jridgewell/sourcemap-codec': 1.6.0
   'magic-string': 1.4.5
-  '@angular-devkit/core': 22.2.6
-  '@angular-devkit/schematics': 22.2.6
-  '@angular/router': 22.2.5
-  '@angular/platform-server': 22.2.5
-  '@angular/platform-browser-dynamic': 22.2.5
-  '@angular/platform-browser': 22.2.5
-  '@angular/forms': 22.2.5
-  '@angular/core': 22.2.5
-  '@angular/compiler': 22.2.5
-  '@angular/common': 22.2.5
-  '@angular/animations': 22.2.5
+  '@angular-devkit/core': 22.3.0
+  '@angular-devkit/schematics': 22.3.0
+  '@angular/router': 22.3.0
+  '@angular/platform-server': 22.3.0
+  '@angular/platform-browser-dynamic': 22.3.0
+  '@angular/platform-browser': 22.3.0
+  '@angular/forms': 22.3.0
+  '@angular/core': 22.3.0
+  '@angular/compiler': 22.3.0
+  '@angular/common': 22.3.0
+  '@angular/animations': 22.3.0
   '@sneat/api-firebase-auth': 0.27.53
   '@sneat/api-public': 0.27.53
   '@sneat/api': 0.27.53
