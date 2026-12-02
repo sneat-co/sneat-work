@@ -78,6 +78,7 @@ Flow at [`sneat.work/flow/`](https://sneat.work/flow/). `sneat.team` → `sneat.
 The independent `sneat-dev/workbench-web` Worker handles the old
 `sneat.work/bench*` route. It sends visitors directly to
 [**Sneat Workbench**](https://sneat.dev/workbench/), preserving equivalent deep links and query parameters.
+The footer also links to [Sneat Cockpit](https://sneat.dev/cockpit/), the developer control centre.
 
 ```sh
 cd landings

@@ -238,10 +238,10 @@ attached, point it at `app.sneat.work`.
 
 - **Landing** = Astro static build (Cloudflare Workers static assets), owns
   `sneat.work` `/` and the module pages.
-- **Workbench** = independent static site from private `sneat-co/workbench-web`,
-  dispatched to `workbench-web` by `sneat.work/bench*`, strictly served only at
-  pathname `/bench` and `/bench/*`, with other matches delegated through
-  `SNEAT_WORK`; its separate `wb-sneat-dev` Worker redirects the legacy hostname.
+- **Developer products** have canonical marketing pages at
+  [Sneat Workbench](https://sneat.dev/workbench/) and [Sneat Cockpit](https://sneat.dev/cockpit/).
+  The independent `sneat-dev/workbench-web` Worker redirects legacy `/bench`
+  URLs on `sneat.work`. See the [Workbench route](#independent-workbench-route) above.
 - **App** = the Angular SPA (`apps/work-app`), assembled into the same `dist/` and
   served on **`app.sneat.work`** (root-mounted), not under `/app/`.
 - **One worker, two custom domains**, static assets with `/` hostname-routed in `worker.js` — a single
