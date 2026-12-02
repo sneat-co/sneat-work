@@ -163,7 +163,7 @@ static assets. Only `/` needs code (it is host-dependent); `wrangler.jsonc` sets
 | Host | Serves |
 |------|--------|
 | `sneat.work` | Public product & module landings (`/`, `/team/`, `/flow/`, `/privacy/`) |
-| `sneat.work/bench` | WB Workbench website from the independent `workbench-web` Worker |
+| `sneat.work/bench` | Legacy Workbench redirect from the independent `workbench-web` Worker |
 | `app.sneat.work` | The authenticated Sneat Work Angular app (root-mounted SPA) |
 
 The Angular app is assembled into the single `dist/` (see
@@ -176,22 +176,10 @@ so deep links look like `https://app.sneat.work/space/{spaceType}/{spaceID}`.
 
 ### Independent Workbench route
 
-The private `sneat-co/workbench-web` repository owns the Workbench website and
-deploys the `workbench-web` Cloudflare Worker. Cloudflare route matching includes
-the query string, so the route is `sneat.work/bench*`; an exact `/bench` route
-would miss `/bench?source=docs`. Inside the Worker, a strict pathname check serves
-only `/bench` and `/bench/*`. The original query remains on the request, including
-at the canonical root. Lookalike prefixes such as `/benchmark` delegate unchanged
-through the `SNEAT_WORK` service binding to the parent `sneat-work` Worker.
-
-The parent no longer reserves `/bench`: a missing or nondispatched Bench request
-falls through to the static-assets SPA fallback (app shell, 200) on `sneat.work`;
-the zone redirect rule above does not match it, so it is not sent to `app.sneat.work`.
-
-The same repository deploys a separate redirect-only `wb-sneat-dev` Worker for
-the legacy `wb.sneat.dev` hostname. It returns a 308 redirect to
-`https://sneat.work/bench`, preserving the request's path suffix and query
-string. There is no service binding between these Workers.
+The independent `sneat-dev/workbench-web` Worker owns `sneat.work/bench*` and
+the `wb.sneat.dev` legacy host. Both redirect equivalent paths and their queries
+directly to `https://sneat.dev/workbench/`. The Workbench Worker documents the
+redirect map. The parent site links directly to the new canonical URL.
 
 Firebase Auth's more-specific `app.sneat.work/__/*` zone route is unchanged and
 continues to target `firebase-auth-proxy`; it is outside both Bench routes.
