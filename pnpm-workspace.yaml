@@ -14,15 +14,15 @@ overrides:
   'magic-string': 1.4.5
   '@angular-devkit/core': 22.3.0
   '@angular-devkit/schematics': 22.3.0
-  '@angular/router': 22.3.0
-  '@angular/platform-server': 22.3.0
-  '@angular/platform-browser-dynamic': 22.3.0
-  '@angular/platform-browser': 22.3.0
-  '@angular/forms': 22.3.0
-  '@angular/core': 22.3.0
-  '@angular/compiler': 22.3.0
-  '@angular/common': 22.3.0
-  '@angular/animations': 22.3.0
+  '@angular/router': 22.3.2
+  '@angular/platform-server': 22.3.2
+  '@angular/platform-browser-dynamic': 22.3.2
+  '@angular/platform-browser': 22.3.2
+  '@angular/forms': 22.3.2
+  '@angular/core': 22.3.2
+  '@angular/compiler': 22.3.2
+  '@angular/common': 22.3.2
+  '@angular/animations': 22.3.2
   '@sneat/api-firebase-auth': 0.27.53
   '@sneat/api-public': 0.27.53
   '@sneat/api': 0.27.53
