@@ -83,7 +83,7 @@ test('app.sneat.work is only a custom domain of the redirect Worker', () => {
   );
   assert.notEqual(cfg.name, jsonc('wrangler.jsonc').name);
   assert.equal(cfg.workers_dev, false);
-  // Logs and traces on, but never with query strings: legacy links carry
+  // Logs on (not traces), but never with query strings: legacy links carry
   // one-time auth codes (/sign-in-from-email-link?oobCode=..., /sso/callback?code=...).
   assert.equal(cfg.observability?.enabled, true);
   assert.equal(cfg.observability?.redact_query_string, true);

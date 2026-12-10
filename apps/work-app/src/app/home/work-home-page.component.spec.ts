@@ -489,6 +489,10 @@ describe('WorkHomePageComponent', () => {
 // user state, the HTTP API and the overlay controllers are stubbed. A per-space
 // read added anywhere in that chain fails here.
 describe('the booted app at /main', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('renders the home with no Firestore read beyond the user record', async () => {
     const reads = spyOnFirestoreReads();
     const authState = authenticated(userRecord);

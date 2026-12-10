@@ -5,7 +5,7 @@
   "main": "worker.js",
   "compatibility_date": "2026-06-23",
   "workers_dev": false,
-  // Logs and traces for app.sneat.work hits, with query strings removed:
+  // Logs (not traces) for app.sneat.work hits, with query strings removed:
   // legacy links carry one-time auth codes
   // (/sign-in-from-email-link?oobCode=..., /sso/callback?code=...).
   "observability": {
