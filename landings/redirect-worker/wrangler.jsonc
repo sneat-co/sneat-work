@@ -7,8 +7,9 @@
   "workers_dev": false,
   // Taking over this custom domain from the `sneat-work` Worker: in CI
   // (non-interactive) wrangler deploys custom domains with
-  // override_existing_origin, so the first deploy moves app.sneat.work here.
-  // The DNS record and certificate already exist and are kept.
+  // override_existing_origin, so the first deploy is expected to move
+  // app.sneat.work here, reusing its existing DNS record and certificate
+  // (expected from the wrangler/API options, not yet observed).
   // .github/workflows/deploy-landings.yml deploys this BEFORE sneat-work.
   //
   // The more-specific zone route app.sneat.work/__/* (firebase-auth-proxy)

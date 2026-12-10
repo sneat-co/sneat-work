@@ -202,20 +202,26 @@ deployment stays assets-only; only `app.sneat.work` hits are billed.
 CI (`.github/workflows/deploy-landings.yml`) deploys it **before** `sneat-work`:
 
 1. `deploy-app-redirect` runs `wrangler deploy --config redirect-worker/wrangler.jsonc`.
-   On its first run this creates the `sneat-work-app-redirect` script and moves
-   the existing `app.sneat.work` custom domain from `sneat-work` to it
-   (non-interactive wrangler sends `override_existing_origin: true`; the DNS
-   record and certificate are kept).
+   On its first run this creates the `sneat-work-app-redirect` script and is
+   expected to move the existing `app.sneat.work` custom domain from
+   `sneat-work` to it (non-interactive wrangler sends
+   `override_existing_origin: true`). Expected, not yet observed: the existing
+   DNS record and certificate are reused.
 2. `deploy` (needs 1) runs `wrangler deploy` for `sneat-work` with only
    `sneat.work` in `routes`. wrangler publishes custom domains with
-   `override_scope`, so had step 1 not moved `app.sneat.work`, this deploy would
-   detach it and delete its DNS record. That is why the order is enforced.
+   `override_scope`, so had step 1 not moved `app.sneat.work`, this deploy is
+   expected to detach it from `sneat-work` (and possibly drop its DNS record).
+   That is why the order is enforced.
 3. The smoke (`landings/scripts/post-deploy-smoke.mjs`) checks the landing, the
    `/en/` pages, the legacy 301s, the app shell and
    `app.sneat.work/space/team/x?q=1` → `301 https://sneat.work/space/team/x?q=1`.
 
-Token permissions for the org `CLOUDFLARE_API_TOKEN` (not verifiable from the
-repo; see [Token scopes](#token-scopes--permissions)):
+Token permissions for the org `CLOUDFLARE_API_TOKEN`. sneat-co/cicd's README
+documents it as `Workers Scripts:Edit`, with Workers Routes / `Zone:DNS:Edit`
+"only needed when CI must (re)attach custom domains"; the actual grants are not
+visible from any repo. Every current `sneat-work` deploy already reconciles both
+custom domains, so the token can publish custom domains for its own script (see
+[Token scopes](#token-scopes--permissions)):
 
 | Step | Needs |
 |------|-------|

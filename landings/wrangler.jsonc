@@ -19,8 +19,8 @@
   // ONE custom domain. app.sneat.work is NOT listed here: it belongs to the
   // sneat-work-app-redirect Worker (redirect-worker/wrangler.jsonc), which
   // 301s every path to sneat.work. wrangler deploys custom domains with
-  // override_scope, so a domain dropped from this list is detached from this
-  // Worker on deploy; CI therefore deploys the redirect Worker FIRST (it takes
+  // override_scope, so a domain dropped from this list is expected to be
+  // detached from this Worker on deploy; CI therefore deploys the redirect Worker FIRST (it takes
   // app.sneat.work over), then this one. See docs/HOSTING.md.
   //
   // Firebase Auth's `/__/*` is NOT served here: a more-specific zone route

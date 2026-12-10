@@ -1,7 +1,7 @@
 // app.sneat.work -> https://sneat.work, permanently, for every path.
 //
 // Sneat Work is root-mounted on sneat.work (backstage ADR 0001; the founder's
-// 2026-12-10 decision, recorded as backstage ADR 0039). app.sneat.work served
+// 2026-12-10 decision, being recorded as backstage ADR 0039). app.sneat.work served
 // the app until then, so old bookmarks, invitation links and deep links
 // (/space/team/x, /my, /login...) must land on the same path at the apex,
 // query string included. The fragment never reaches the server; browsers carry
