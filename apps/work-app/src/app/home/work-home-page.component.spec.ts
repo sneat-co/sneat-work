@@ -62,13 +62,11 @@ describe('WorkHomePageComponent', () => {
   const retryUserRecord = vi.fn();
   const toastCreate = vi.fn();
   const alertCreate = vi.fn();
-  const navigateRoot = vi.fn();
 
   beforeEach(() => {
     userState$ = new BehaviorSubject<unknown>(authenticated(userRecord));
     apiPost.mockReset();
     retryUserRecord.mockReset();
-    navigateRoot.mockReset().mockResolvedValue(true);
     toastCreate
       .mockReset()
       .mockImplementation(async () => ({ present: async () => undefined }));
@@ -190,27 +188,46 @@ describe('WorkHomePageComponent', () => {
   });
 
   describe('user record failed to load', () => {
-    beforeEach(() => {
-      userState$.next(authenticated(undefined, 'failed'));
-    });
-
-    it('shows an error with a retry instead of a skeleton forever', () => {
-      const host = render();
+    const expectErrorWithRetry = (host: HTMLElement) => {
       expect(host.querySelector('ion-skeleton-text')).toBeNull();
       expect(host.textContent).toContain('Could not load your spaces');
+      expect(host.textContent).not.toContain('No companies yet');
       const retry = host.querySelector<HTMLElement>(
         'ion-button[data-testid="retry-user-record"]',
       );
       expect(retry).not.toBeNull();
       retry?.click();
       expect(retryUserRecord).toHaveBeenCalledTimes(1);
+    };
+
+    const expectSkeleton = (host: HTMLElement) => {
+      expect(host.querySelector('ion-skeleton-text')).not.toBeNull();
+      expect(host.textContent).not.toContain('Could not load your spaces');
+      expect(host.textContent).not.toContain('No companies yet');
+    };
+
+    it('shows an error with a retry instead of a skeleton forever', () => {
+      userState$.next(authenticated(undefined, 'failed'));
+      expectErrorWithRetry(render());
     });
 
     it('shows the skeleton while the record is still loading', () => {
       userState$.next(authenticated(undefined, 'loading'));
-      const host = render();
-      expect(host.querySelector('ion-skeleton-text')).not.toBeNull();
-      expect(host.textContent).not.toContain('Could not load your spaces');
+      expectSkeleton(render());
+    });
+
+    // auth-core's SneatUserService emits a placeholder record ({ title }) for
+    // a new user while it creates the real one, and keeps it when that fails.
+    const placeholder = { title: 'Test User' };
+
+    it('shows the error and Retry when record creation failed (placeholder record)', () => {
+      userState$.next(authenticated(placeholder, 'failed'));
+      expectErrorWithRetry(render());
+    });
+
+    it('shows the skeleton, not empty groups, while the record is being created', () => {
+      userState$.next(authenticated(placeholder, 'loading'));
+      expectSkeleton(render());
     });
   });
 
@@ -254,6 +271,22 @@ describe('WorkHomePageComponent', () => {
   });
 
   describe('add company', () => {
+    const createButton = (host: HTMLElement) =>
+      [...host.querySelectorAll('ion-button')].find((b) =>
+        b.textContent?.includes('Create'),
+      ) as HTMLElement & { disabled?: boolean };
+
+    /** Types into the real ion-input, as Ionic's value accessor reads it. */
+    const typeName = (host: HTMLElement, value: string | null) => {
+      const input = host.querySelector('ion-input') as HTMLElement & {
+        value?: string | null;
+      };
+      input.value = value;
+      input.dispatchEvent(new CustomEvent('ionInput'));
+    };
+
+    /** Opens the form, types the name (null first, as a cleared input
+     * reports it) and clicks Create. */
     const startAdd = async (title: string) => {
       const fixture = createFixture();
       const host = fixture.nativeElement as HTMLElement;
@@ -262,12 +295,15 @@ describe('WorkHomePageComponent', () => {
       ) as HTMLElement;
       addButton.click();
       fixture.detectChanges();
-      const component = fixture.componentInstance as unknown as {
-        companyName: { set(v: string): void };
-        addCompany(): void;
-      };
-      component.companyName.set(title);
-      component.addCompany();
+      // NgModel writes its initial value asynchronously.
+      await flush();
+      typeName(host, null);
+      fixture.detectChanges();
+      expect(createButton(host).disabled).toBe(true);
+      typeName(host, title);
+      fixture.detectChanges();
+      expect(createButton(host).disabled).toBe(false);
+      createButton(host).click();
       fixture.detectChanges();
       await flush();
       return fixture;
@@ -280,6 +316,7 @@ describe('WorkHomePageComponent', () => {
         of({ space: { id: 'new1', dbo: { type: 'company', title: 'NewCo' } } }),
       );
       await startAdd('  NewCo ');
+      expect(apiPost).toHaveBeenCalledTimes(1);
       expect(apiPost).toHaveBeenCalledWith(
         'spaces/create_space',
         expect.objectContaining({ type: 'company', title: 'NewCo' }),
@@ -303,10 +340,22 @@ describe('WorkHomePageComponent', () => {
       expect(watchByID).not.toHaveBeenCalled();
     });
 
-    it('shows an error toast when creating fails', async () => {
-      vi.spyOn(console, 'error').mockImplementation(() => undefined);
-      apiPost.mockReturnValue(throwError(() => new Error('boom')));
-      const fixture = await startAdd('NewCo');
+    it('keeps Create disabled for a blank name', async () => {
+      const fixture = createFixture();
+      const host = fixture.nativeElement as HTMLElement;
+      (
+        [...host.querySelectorAll('ion-button')].find((b) =>
+          b.textContent?.includes('Add'),
+        ) as HTMLElement
+      ).click();
+      fixture.detectChanges();
+      await flush();
+      typeName(host, '   ');
+      fixture.detectChanges();
+      expect(createButton(host).disabled).toBe(true);
+    });
+
+    const expectFailedCreate = (fixture: { nativeElement: unknown }) => {
       expect(toastCreate).toHaveBeenCalledWith(
         expect.objectContaining({
           message: 'Failed to create the company',
@@ -316,7 +365,30 @@ describe('WorkHomePageComponent', () => {
       // The form stays open with the typed name, ready to retry.
       const host = fixture.nativeElement as HTMLElement;
       expect(host.querySelector('ion-input')).not.toBeNull();
+    };
+
+    it('shows an error toast when creating fails', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      apiPost.mockReturnValue(throwError(() => new Error('boom')));
+      expectFailedCreate(await startAdd('NewCo'));
     });
+
+    it.each([
+      ['no space', {}],
+      ['no space.id', { space: {} }],
+      ['a blank space.id', { space: { id: '  ' } }],
+    ])(
+      'shows an error toast and opens nothing when the response has %s',
+      async (_, response) => {
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const navRoot = vi
+          .spyOn(TestBed.inject(NavController), 'navigateRoot')
+          .mockResolvedValue(true);
+        apiPost.mockReturnValue(of(response));
+        expectFailedCreate(await startAdd('NewCo'));
+        expect(navRoot).not.toHaveBeenCalled();
+      },
+    );
   });
 
   describe('leave space', () => {

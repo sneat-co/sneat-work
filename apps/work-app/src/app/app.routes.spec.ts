@@ -84,8 +84,43 @@ describe('login returns to the Work home', () => {
     expect(await navigate('/login?returnTo=%2Fmy')).toBe(
       '/login?returnTo=%2Fmy',
     );
+    expect(await navigate('/login?returnTo=%2Fmy%3Ftab%3D1')).toBe(
+      '/login?returnTo=%2Fmy%3Ftab%3D1',
+    );
     expect(await navigate('/login#/space/company/acme')).toBe(
       '/login#/space/company/acme',
+    );
+  });
+
+  it('replaces a returnTo the login page would ignore with /main', async () => {
+    // auth-ui's login page drops these (safeAuthReturnPath) and falls back to
+    // the user's family space, so the guard must not treat them as targets.
+    for (const returnTo of [
+      '',
+      'https://evil.com',
+      '//evil.com',
+      '/\\evil.com',
+      'main',
+      '/%2F%2Fevil.com',
+      '/x?code=1',
+    ]) {
+      expect(
+        await navigate(`/login?returnTo=${encodeURIComponent(returnTo)}`),
+      ).toBe('/login?returnTo=%2Fmain');
+    }
+    expect(
+      await navigate('/login?mode=sign-up&returnTo=https://evil.com'),
+    ).toBe('/login?mode=sign-up&returnTo=%2Fmain');
+  });
+
+  it('drops an unsafe #/ fragment and returns to /main', async () => {
+    expect(await navigate('/login#//evil.com')).toBe('/login?returnTo=%2Fmain');
+    expect(await navigate('/login#/\\evil.com')).toBe(
+      '/login?returnTo=%2Fmain',
+    );
+    // A safe returnTo still wins over an unsafe fragment, as on the login page.
+    expect(await navigate('/login?returnTo=%2Fmy#//evil.com')).toBe(
+      '/login?returnTo=%2Fmy#//evil.com',
     );
   });
 

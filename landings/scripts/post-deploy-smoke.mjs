@@ -26,7 +26,9 @@ async function get(url, redirect = 'follow') {
   let res;
   let body;
   try {
-    res = await fetch(url, { redirect });
+    // A stalled connection (DNS/TLS while the edge propagates) fails fast
+    // and is retried instead of hanging the job; covers the body read too.
+    res = await fetch(url, { redirect, signal: AbortSignal.timeout(15_000) });
     body = await res.text();
   } catch (error) {
     // A network error (DNS, reset, TLS while the edge propagates) fails this

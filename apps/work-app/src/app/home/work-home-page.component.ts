@@ -252,21 +252,25 @@ export class WorkHomePageComponent {
   // parent name comes from its `spaces` map. Never watch per-space records here.
   private readonly userState = toSignal(this.userService.userState);
 
-  /** undefined until the user record loads (renders a skeleton). */
+  /**
+   * undefined until the user record is ready (renders a skeleton). Readiness
+   * matches @sneat/auth-core's isSneatAccountReady: while a new user's record
+   * is being created, SneatUserService emits a placeholder record ({ title })
+   * with status 'loading' (and keeps it on 'failed'), which has no spaces yet.
+   */
   protected readonly workSpaces = computed(() => {
-    const record = this.userState()?.record;
-    return record
+    const state = this.userState();
+    return state?.userRecordStatus === 'ready' && state.record
       ? groupWorkSpaces(
-          (record.spaces ?? {}) as Record<string, UserSpaceBriefLike>,
+          (state.record.spaces ?? {}) as Record<string, UserSpaceBriefLike>,
         )
       : undefined;
   });
 
-  /** The user record failed to load and there is nothing to show. */
-  protected readonly recordFailed = computed(() => {
-    const state = this.userState();
-    return !state?.record && state?.userRecordStatus === 'failed';
-  });
+  /** The user record failed to load or be created: show the error + Retry. */
+  protected readonly recordFailed = computed(
+    () => this.userState()?.userRecordStatus === 'failed',
+  );
 
   /**
    * Router state per row (stable object identities, so routerLink inputs do
@@ -379,13 +383,19 @@ function toSpaceContext(space: WorkSpaceRow): ISpaceContext {
 /**
  * The new space's context from the create_space response, as
  * @sneat/space-services' SpaceService.createSpace builds it (the response's
- * record wins; the request fills what the record lacks).
+ * record wins; the request fills what the record lacks). Throws when the
+ * response has no space ID, so the caller reports the failure and keeps the
+ * form open instead of navigating to space/company/undefined.
  */
 function spaceContextFromCreated(
   request: ICreateSpaceRequest,
-  response: ICreateSpaceResponse,
+  response: ICreateSpaceResponse | null | undefined,
 ): ISpaceContext {
-  const { id, dbo } = response.space;
+  const id = response?.space?.id?.trim();
+  if (!id) {
+    throw new Error('create_space response is missing space.id');
+  }
+  const dbo = response?.space?.dbo;
   const type = dbo?.type ?? request.type;
   const title = dbo?.title ?? request.title ?? '';
   return {
