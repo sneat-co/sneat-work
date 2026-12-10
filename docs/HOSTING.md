@@ -201,7 +201,10 @@ deployment stays assets-only; only `app.sneat.work` hits are billed.
 
 CI (`.github/workflows/deploy-landings.yml`) deploys it **before** `sneat-work`:
 
-1. `deploy-app-redirect` runs `wrangler deploy --config redirect-worker/wrangler.jsonc`.
+1. `deploy-app-redirect` first runs the full landings `pnpm build` (routing and
+   redirect-Worker tests, Astro build, work-app build, assembly) as a gate, so
+   `app.sneat.work` never starts redirecting to a `sneat.work` bundle that does
+   not build. Only then does it run `wrangler deploy --config redirect-worker/wrangler.jsonc`.
    On its first run this creates the `sneat-work-app-redirect` script and is
    expected to move the existing `app.sneat.work` custom domain from
    `sneat-work` to it (non-interactive wrangler sends
