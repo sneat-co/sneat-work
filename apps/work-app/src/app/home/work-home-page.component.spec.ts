@@ -506,6 +506,13 @@ describe('the booted app at /main', () => {
             authStatus: of('authenticated'),
             authState: of(authState),
             authUser: of(authState.user),
+            // The authenticated lifecycle completes a redirect sign-in on
+            // start; with no Firebase Auth here getRedirectResult rejects,
+            // which it hands to these.
+            fbAuth: undefined,
+            rememberPendingCredentialLink: () => true,
+            onRedirectSignInResult: vi.fn(),
+            onRedirectSignInError: vi.fn(),
           },
         },
         {
