@@ -31,10 +31,14 @@ name: Deploy landing (Cloudflare)
 # Failure modes (none leaves app.sneat.work bouncing users to an old
 # sneat.work):
 #   - build/tests fail: nothing deploys.
-#   - the domain lookup fails or is unsure: step 2 keeps app.sneat.work (the
-#     safe default); step 3 moves it as usual.
-#   - step 2 fails: the redirect Worker is not deployed; both hosts keep
-#     serving what they served before.
+#   - the domain lookup fails or is unsure (its token permission is expected,
+#     not verified): step 2 keeps app.sneat.work (the safe default); step 3
+#     moves it as usual.
+#   - step 2 fails: the redirect Worker is not deployed. Before the upload,
+#     both hosts keep serving what they served before; at the custom-domain
+#     step (wrangler uploads the version first), sneat.work may already serve
+#     the new bundle while app.sneat.work keeps its previous owner, so it
+#     serves that bundle too or 301s to it.
 #   - step 3 fails: sneat.work serves the new bundle; app.sneat.work either
 #     still belongs to `sneat-work` and serves the same new bundle (no 301
 #     yet), or, after the cutover, still runs the previous redirect Worker,

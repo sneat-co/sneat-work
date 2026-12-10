@@ -236,7 +236,7 @@ Failure modes — none leaves `app.sneat.work` sending users to an old
 |----------|--------|
 | 1 build/tests | Nothing deploys. |
 | 2 lookup | Step 3 keeps `app.sneat.work`; step 4 moves it as usual (one extra domain move). |
-| 3 `sneat-work` deploy | The redirect is not deployed; both hosts keep serving what they served before. |
+| 3 `sneat-work` deploy | The redirect is not deployed. Failing before the upload: both hosts keep serving what they served before. Failing at the custom-domain step (wrangler uploads the version first): `sneat.work` may already serve the new bundle, and `app.sneat.work` keeps its previous owner, so it serves the new bundle too or 301s to it. |
 | 4 redirect deploy | `sneat.work` has the new bundle. Cutover run: `app.sneat.work` is still on `sneat-work` and serves the same new bundle (no 301 yet). Later runs: the previous redirect Worker keeps 301ing to the new `sneat.work`. Re-run the workflow. |
 | 5 smoke | Both are live and the job is red; investigate, `wrangler rollback` per Worker if needed. |
 
@@ -253,7 +253,7 @@ custom domains, so the token can publish custom domains for its own script (see
 | Step | Needs |
 |------|-------|
 | Create/upload the `sneat-work-app-redirect` script | `Account → Workers Scripts: Edit` (already used by every deploy) |
-| Look up who owns `app.sneat.work` (step 2) | Read access to the account's Workers custom domains (`Workers Scripts: Read`, included in Edit). Without it the lookup fails safe (see the table above). |
+| Look up who owns `app.sneat.work` (step 2) | Read access to the account's Workers custom domains; expected (not verified) to come with `Workers Scripts: Edit`. Without it the lookup fails safe (see the table above). |
 | Move the existing `app.sneat.work` custom domain to it | `Account → Workers Scripts: Edit` and `Zone → Workers Routes: Edit` on `sneat.work` at least (the access every `sneat-work` deploy already uses to reconcile its custom domains). Unverified whether reassigning an attached domain also needs `Zone → DNS: Edit`; budget for it. |
 
 If the token cannot move the domain, step 4 fails after `sneat.work` deployed;
