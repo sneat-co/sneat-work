@@ -108,8 +108,9 @@ pnpm smoke          # live routing checks against https://sneat.work + app.sneat
 Deploy config: `landings/wrangler.jsonc` (assets-only worker `sneat-work`,
 custom domain `sneat.work`) and `landings/redirect-worker/wrangler.jsonc`
 (worker `sneat-work-app-redirect`, custom domain `app.sneat.work`). CI:
-`.github/workflows/deploy-landings.yml` deploys the redirect Worker first, then
-`sneat-work`, then runs the smoke. Cloudflare and Firebase steps outside the
+`.github/workflows/deploy-landings.yml` builds once, deploys `sneat-work` (keeping
+`app.sneat.work` attached until the redirect Worker has it), then the redirect
+Worker, then runs the smoke. Cloudflare and Firebase steps outside the
 repo: [`docs/HOSTING.md`](docs/HOSTING.md).
 
 ## Standards

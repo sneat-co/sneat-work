@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
@@ -58,6 +68,9 @@ test('sneat.work is assets-only and unknown paths are a real 404', () => {
   );
   assert.equal(existsSync(join(root, 'worker.js')), false);
   assert.equal(existsSync(join(root, 'src', 'pages', '404.astro')), true);
+  // No second, un-noindexed copy of the site on *.workers.dev; nothing
+  // (deploy, smoke) uses that hostname.
+  assert.equal(cfg.workers_dev, false);
 });
 
 test('app.sneat.work is only a custom domain of the redirect Worker', () => {
@@ -69,6 +82,11 @@ test('app.sneat.work is only a custom domain of the redirect Worker', () => {
     [['app.sneat.work', true]],
   );
   assert.notEqual(cfg.name, jsonc('wrangler.jsonc').name);
+  assert.equal(cfg.workers_dev, false);
+  // Logs and traces on, but never with query strings: legacy links carry
+  // one-time auth codes (/sign-in-from-email-link?oobCode=..., /sso/callback?code=...).
+  assert.equal(cfg.observability?.enabled, true);
+  assert.equal(cfg.observability?.redact_query_string, true);
 });
 
 test('_redirects owns the landing root, legacy 301s, and app-shell proxies', () => {
@@ -160,24 +178,19 @@ test('app-shell prefixes cover the routes declared in work-app', () => {
   const routing = read('..', 'apps', 'work-app', 'src', 'app', 'app.routes.ts');
   const declared = [...routing.matchAll(/path:\s*'([^']*)'/g)].map((m) => m[1]);
   assert.ok(declared.includes('main'), 'the signed-in home is /main');
+  assert.ok(declared.includes('**'), 'unknown app paths fall back to /main');
   for (const path of declared) {
-    if (!path) continue;
+    // '' is the root redirect; '**' is the in-app fallback, not a URL prefix.
+    if (!path || path === '**') continue;
     const prefix = path.split('/')[0];
     assert.ok(
       APP_SHELL_PREFIXES.includes(prefix),
       `/${path} is not proxied to the app shell`,
     );
   }
-  // Not string literals in that file: @sneat/auth-ui authRoutes.
-  for (const prefix of [
-    'login',
-    'sign-in-from-email-link',
-    'sso',
-    'spaces',
-    'space',
-  ]) {
-    assert.ok(APP_SHELL_PREFIXES.includes(prefix), prefix);
-  }
+  // @sneat/auth-ui's authRoutes are not string literals in that file; the
+  // work-app spec (app.routes.spec.ts) checks the real list against
+  // APP_SHELL_PREFIXES.
 });
 
 test('_headers noindex the app shell and do not disallow crawlers', () => {
@@ -208,20 +221,67 @@ test('_headers noindex the app shell and do not disallow crawlers', () => {
   assert.match(shell, /<title>Sneat Work<\/title>/);
 });
 
+// Runs the real scripts/assemble-app.mjs against a throwaway fixture laid out
+// like the monorepo: <tmp>/dist/apps/work-app/browser (the app build) and
+// <tmp>/landings/dist (the Astro build). The script resolves both relative to
+// its working directory, so cwd = <tmp>/landings keeps it inside the fixture.
 test('assemble moves the landing and writes the shell beside it', () => {
-  const assemble = read('scripts', 'assemble-app.mjs');
-  assert.match(
-    assemble,
-    /rename\(`\$\{DIST\}\/index\.html`, `\$\{DIST\}\/landing\.html`\)/,
-  );
-  assert.match(
-    assemble,
-    /cp\(`\$\{BROWSER\}\/index\.html`, `\$\{DIST\}\/app-shell\.html`/,
-  );
-  assert.doesNotMatch(
-    assemble,
-    /cp\(`\$\{BROWSER\}\/index\.html`, `\$\{DIST\}\/index\.html`/,
-  );
+  const tmp = mkdtempSync(join(tmpdir(), 'sneat-work-assemble-'));
+  const write = (path, body) => {
+    mkdirSync(dirname(join(tmp, path)), { recursive: true });
+    writeFileSync(join(tmp, path), body);
+  };
+  const fixture = (path) => readFileSync(join(tmp, path), 'utf8');
+  const has = (path) => existsSync(join(tmp, path));
+  const assemble = () =>
+    spawnSync(process.execPath, [join(root, 'scripts', 'assemble-app.mjs')], {
+      cwd: join(tmp, 'landings'),
+      encoding: 'utf8',
+    });
+  const shell = '<html><body><work-root></work-root></body></html>';
+  const landing = '<html><body><section id="modules"></section></body></html>';
+  try {
+    write('dist/apps/work-app/browser/index.html', shell);
+    write('dist/apps/work-app/browser/main-ABC123.js', 'console.log(1)');
+    write('dist/apps/work-app/browser/assets/i18n/index.html', 'nested');
+    write('landings/dist/index.html', landing);
+    write('landings/dist/en/team/index.html', 'team page');
+    write('landings/dist/_redirects', '/ /landing 200');
+
+    const run = assemble();
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(fixture('landings/dist/landing.html'), landing);
+    assert.equal(fixture('landings/dist/app-shell.html'), shell);
+    assert.equal(has('landings/dist/index.html'), false, 'no root index.html');
+    assert.equal(fixture('landings/dist/main-ABC123.js'), 'console.log(1)');
+    // Landing pages are kept; the app's own index.html files are never copied.
+    assert.equal(fixture('landings/dist/en/team/index.html'), 'team page');
+    assert.equal(fixture('landings/dist/_redirects'), '/ /landing 200');
+    assert.equal(has('landings/dist/assets/i18n/index.html'), false);
+
+    // A second run has no landing home to move: it fails rather than move
+    // something else over landing.html.
+    const again = assemble();
+    assert.notEqual(again.status, 0);
+    assert.match(again.stderr, /Landing home not found/);
+    assert.equal(fixture('landings/dist/landing.html'), landing);
+
+    // An app shell where the landing home should be is refused too.
+    write('landings/dist/index.html', shell);
+    const shellAsHome = assemble();
+    assert.notEqual(shellAsHome.status, 0);
+    assert.match(shellAsHome.stderr, /already the app shell/);
+
+    // Without the app build it fails before touching dist/.
+    rmSync(join(tmp, 'dist'), { recursive: true });
+    write('landings/dist/index.html', landing);
+    const noApp = assemble();
+    assert.notEqual(noApp.status, 0);
+    assert.match(noApp.stderr, /App build not found/);
+    assert.equal(fixture('landings/dist/index.html'), landing);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 // Every source file under src/ (walked, so a new page or component is covered

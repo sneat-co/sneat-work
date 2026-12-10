@@ -75,6 +75,15 @@ describe('groupWorkSpaces edge cases', () => {
     expect(result.otherSpacesCount).toBe(2);
   });
 
+  it('hides a squad of a sport_club parent (the other @sneat/core club type)', () => {
+    const result = groupWorkSpaces({
+      club: { title: 'Riverside Rowing', type: 'sport_club' },
+      u16: { title: 'Juniors', type: 'team', parentSpaceID: 'club' },
+    });
+    expect(result.groups[1].rows).toEqual([]);
+    expect(result.otherSpacesCount).toBe(2);
+  });
+
   it('hides a team whose parent carries the club marker', () => {
     const result = groupWorkSpaces({
       org: { title: 'Org', type: 'company', modules: ['sneatclub'] },
@@ -116,6 +125,57 @@ describe('groupWorkSpaces edge cases', () => {
       'gametable',
       'schoolus',
     ]);
+  });
+});
+
+describe('"My teams" grouping', () => {
+  const rows = (userSpaces: Parameters<typeof groupWorkSpaces>[0]) =>
+    groupWorkSpaces(userSpaces).groups[1].rows.map((r) => [
+      r.parentTitle ?? null,
+      r.title,
+    ]);
+
+  it('groups teams by parent company, then by team title', () => {
+    // Sorting by team title alone would interleave the companies:
+    // Alpha (Acme), Middle (Beta), Zeta (Acme).
+    expect(
+      rows({
+        acme: { title: 'Acme', type: 'company' },
+        beta: { title: 'beta', type: 'company' },
+        zeta: { title: 'Zeta', type: 'team', parentSpaceID: 'acme' },
+        middle: { title: 'Middle', type: 'team', parentSpaceID: 'beta' },
+        alpha: { title: 'alpha', type: 'team', parentSpaceID: 'acme' },
+      }),
+    ).toEqual([
+      ['Acme', 'alpha'],
+      ['Acme', 'Zeta'],
+      ['beta', 'Middle'],
+    ]);
+  });
+
+  it('lists teams without a known parent last, by title', () => {
+    expect(
+      rows({
+        acme: { title: 'Acme', type: 'company' },
+        orphan: { title: 'Orphans', type: 'team', parentSpaceID: 'gone' },
+        free: { title: 'Freelancers', type: 'team' },
+        zeta: { title: 'Zeta', type: 'team', parentSpaceID: 'acme' },
+        alpha: { title: 'Alpha', type: 'team', parentSpaceID: 'acme' },
+      }),
+    ).toEqual([
+      ['Acme', 'Alpha'],
+      ['Acme', 'Zeta'],
+      [null, 'Freelancers'],
+      [null, 'Orphans'],
+    ]);
+  });
+
+  it('still sorts companies by title alone', () => {
+    const { groups } = groupWorkSpaces({
+      z: { title: 'Zed', type: 'company' },
+      a: { title: 'acme', type: 'company' },
+    });
+    expect(groups[0].rows.map((r) => r.title)).toEqual(['acme', 'Zed']);
   });
 });
 

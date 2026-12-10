@@ -6,11 +6,13 @@ import { NavController } from '@ionic/angular/nav-controller';
 import { ToastController } from '@ionic/angular/toast-controller';
 import { SneatApiService, SneatFirestoreService } from '@sneat/api';
 import { getStandardSneatProviders } from '@sneat/app';
-import { SneatUserService } from '@sneat/auth-core';
+import { SneatAuthStateService, SneatUserService } from '@sneat/auth-core';
 import { SpaceService } from '@sneat/space-services';
 import { BehaviorSubject, NEVER, of, throwError } from 'rxjs';
 import { MockInstance, vi } from 'vitest';
 import { workAppEnvironmentConfig } from '../../environments/environment';
+import { App } from '../app';
+import { workAppProviders } from '../app.config';
 import { WorkHomePageComponent } from './work-home-page.component';
 
 @Component({ template: '' })
@@ -55,8 +57,37 @@ const flush = () => new Promise((resolve) => setTimeout(resolve));
 // missing provider surfaces here as NG0201 and a per-space read is observed.
 // Only the user record (SneatUserService), the HTTP API (SneatApiService), the
 // Firestore watch entry point and the Ionic overlay controllers are stubbed.
+/**
+ * Every Firestore read entry point of @sneat/api's SneatFirestoreService
+ * (0.27.54; it has no getByID or watchCollection). Each is stubbed to never
+ * emit, so nothing reaches the network and any call is recorded.
+ */
+const FIRESTORE_READS = [
+  'watchByID',
+  'watchByDocRef',
+  'getByDocRef',
+  'watchSnapshotsByFilter',
+  'watchByFilter',
+] as const;
+
+const spyOnFirestoreReads = () =>
+  Object.fromEntries(
+    FIRESTORE_READS.map((method) => [
+      method,
+      vi
+        .spyOn(SneatFirestoreService.prototype, method)
+        .mockReturnValue(NEVER as never),
+    ]),
+  ) as unknown as Record<(typeof FIRESTORE_READS)[number], MockInstance>;
+
+const firestoreReadCalls = (spies: Record<string, MockInstance>) =>
+  Object.entries(spies)
+    .filter(([, spy]) => spy.mock.calls.length)
+    .map(([method, spy]) => `${method} x${spy.mock.calls.length}`);
+
 describe('WorkHomePageComponent', () => {
   let userState$: BehaviorSubject<unknown>;
+  let firestoreReads: ReturnType<typeof spyOnFirestoreReads>;
   let watchByID: MockInstance;
   const apiPost = vi.fn();
   const retryUserRecord = vi.fn();
@@ -73,12 +104,11 @@ describe('WorkHomePageComponent', () => {
     alertCreate
       .mockReset()
       .mockImplementation(async () => ({ present: async () => undefined }));
-    // The library's per-space Firestore entry point (SpaceService →
-    // subscribeForSpaceChanges → SneatFirestoreService.watchByID). Never
-    // resolves, so nothing reaches the network.
-    watchByID = vi
-      .spyOn(SneatFirestoreService.prototype, 'watchByID')
-      .mockReturnValue(NEVER);
+    // The library's per-space Firestore entry point is SpaceService →
+    // subscribeForSpaceChanges → SneatFirestoreService.watchByID; the other
+    // read methods are spied too, so a one-shot get or a query is caught.
+    firestoreReads = spyOnFirestoreReads();
+    watchByID = firestoreReads.watchByID;
     TestBed.configureTestingModule({
       imports: [WorkHomePageComponent],
       providers: [
@@ -163,7 +193,7 @@ describe('WorkHomePageComponent', () => {
       userState$.next(authenticated({ ...userRecord }));
       fixture.detectChanges();
       await flush();
-      expect(watchByID).not.toHaveBeenCalled();
+      expect(firestoreReadCalls(firestoreReads)).toEqual([]);
       expect(fixture.debugElement.injector.get(SpaceService, null)).toBeNull();
     });
 
@@ -337,7 +367,7 @@ describe('WorkHomePageComponent', () => {
         }),
       );
       expect(toastCreate).not.toHaveBeenCalled();
-      expect(watchByID).not.toHaveBeenCalled();
+      expect(firestoreReadCalls(firestoreReads)).toEqual([]);
     });
 
     it('keeps Create disabled for a blank name', async () => {
@@ -449,5 +479,59 @@ describe('WorkHomePageComponent', () => {
         expect.objectContaining({ message: 'Failed to leave Acme' }),
       );
     });
+  });
+});
+
+// The whole booted app, not just the page: the real App (<work-root>, which
+// extends BaseAppComponent and starts the authenticated lifecycle), the real
+// provider composition of main.ts (getStandardSneatProviders, provideWork(),
+// the real routes with sneatAuthGuard), navigated to /main. Only the auth and
+// user state, the HTTP API and the overlay controllers are stubbed. A per-space
+// read added anywhere in that chain fails here.
+describe('the booted app at /main', () => {
+  it('renders the home with no Firestore read beyond the user record', async () => {
+    const reads = spyOnFirestoreReads();
+    const authState = authenticated(userRecord);
+    TestBed.configureTestingModule({
+      imports: [App],
+      providers: [
+        ...workAppProviders(),
+        {
+          provide: SneatAuthStateService,
+          useValue: {
+            authStatus: of('authenticated'),
+            authState: of(authState),
+            authUser: of(authState.user),
+          },
+        },
+        {
+          provide: SneatUserService,
+          useValue: {
+            userState: new BehaviorSubject<unknown>(authState),
+            userChanged: of('u1'),
+            currentUserID: 'u1',
+            retryUserRecordInitialization: vi.fn(),
+          },
+        },
+        { provide: SneatApiService, useValue: { post: vi.fn() } },
+        { provide: ToastController, useValue: { create: vi.fn() } },
+        { provide: AlertController, useValue: { create: vi.fn() } },
+      ],
+    });
+    const fixture = TestBed.createComponent(App);
+    fixture.detectChanges();
+    const router = TestBed.inject(Router);
+    await router.navigateByUrl('/main');
+    for (let i = 0; i < 3; i++) {
+      fixture.detectChanges();
+      await flush();
+    }
+    const host = fixture.nativeElement as HTMLElement;
+    // Positive control: the guard let us in and the home really rendered.
+    expect(router.url).toBe('/main');
+    expect(host.querySelector('work-home-page')).not.toBeNull();
+    expect(host.textContent).toContain('My companies');
+    expect(host.textContent).toContain('Board Game Cafe');
+    expect(firestoreReadCalls(reads)).toEqual([]);
   });
 });

@@ -71,8 +71,10 @@ pnpm build
 npx wrangler deploy --config wrangler.jsonc
 ```
 
-Or via CI: the **Deploy landings (Cloudflare)** GitHub Action
-(`.github/workflows/deploy-landings.yml`, `workflow_dispatch`). It needs two
+Or via CI: the **Deploy landing (Cloudflare)** GitHub Action
+(`.github/workflows/deploy-landings.yml`; on push to `main` and
+`workflow_dispatch`), which also deploys the `app.sneat.work` redirect Worker
+(see [`app.sneat.work` — redirect only](#appsneatwork--redirect-only)). It needs two
 repository secrets:
 
 - `CLOUDFLARE_API_TOKEN` — Workers Scripts:Edit (+ Zone:DNS:Edit if you want CI
@@ -199,25 +201,47 @@ separate, tiny Worker, `sneat-work-app-redirect`
 `301 https://sneat.work<path><query>`. It is a separate Worker so the main
 deployment stays assets-only; only `app.sneat.work` hits are billed.
 
-CI (`.github/workflows/deploy-landings.yml`) deploys it **before** `sneat-work`:
+CI (`.github/workflows/deploy-landings.yml`) deploys both Workers in **one job
+from one build**, `sneat-work` **first**. The shared `sneat-co/cicd`
+`cf-deploy.yml` deploys one wrangler config per job and cannot pass its `dist/`
+to another job, so the job runs the same steps itself (same
+`CLOUDFLARE_API_TOKEN` secret and `CLOUDFLARE_ACCOUNT_ID` variable, landings'
+pinned wrangler):
 
-1. `deploy-app-redirect` first runs the full landings `pnpm build` (routing and
-   redirect-Worker tests, Astro build, work-app build, assembly) as a gate, so
-   `app.sneat.work` never starts redirecting to a `sneat.work` bundle that does
-   not build. Only then does it run `wrangler deploy --config redirect-worker/wrangler.jsonc`.
-   On its first run this creates the `sneat-work-app-redirect` script and is
-   expected to move the existing `app.sneat.work` custom domain from
-   `sneat-work` to it (non-interactive wrangler sends
-   `override_existing_origin: true`). Expected, not yet observed: the existing
-   DNS record and certificate are reused.
-2. `deploy` (needs 1) runs `wrangler deploy` for `sneat-work` with only
-   `sneat.work` in `routes`. wrangler publishes custom domains with
-   `override_scope`, so had step 1 not moved `app.sneat.work`, this deploy is
-   expected to detach it from `sneat-work` (and possibly drop its DNS record).
-   That is why the order is enforced.
-3. The smoke (`landings/scripts/post-deploy-smoke.mjs`) checks the landing, the
+1. **Build and test once:** the landings `pnpm build` (routing and
+   redirect-Worker tests, Astro build, work-app build, assembly). Nothing
+   deploys unless it passes.
+2. **Look up `app.sneat.work`** (`GET /accounts/<id>/workers/domains?hostname=app.sneat.work`).
+   Only a positive answer that it already belongs to `sneat-work-app-redirect`
+   changes the next step; a failed or unclear lookup is treated as "still on
+   `sneat-work`".
+3. **Deploy `sneat-work`** (the new bundle on `sneat.work`). wrangler publishes
+   custom domains with `override_scope`, so a domain missing from the deploy is
+   detached. While `app.sneat.work` is still on `sneat-work` (the cutover run),
+   this step adds `--domain app.sneat.work` (additive to `routes` in wrangler
+   4.171.0), so `app.sneat.work` keeps working and serves the new bundle too.
+4. **Deploy `sneat-work-app-redirect`.** On its first run this creates the
+   script and is expected to move `app.sneat.work` to it (non-interactive
+   wrangler sends `override_existing_origin: true`; expected, not yet observed:
+   the existing DNS record and certificate are reused). It starts 301ing only
+   now, when `sneat.work` already serves the new bundle with `/main`.
+5. **Smoke** (`landings/scripts/post-deploy-smoke.mjs`): the landing, the
    `/en/` pages, the legacy 301s, the app shell and
    `app.sneat.work/space/team/x?q=1` → `301 https://sneat.work/space/team/x?q=1`.
+
+Failure modes — none leaves `app.sneat.work` sending users to an old
+`sneat.work` without `/main`:
+
+| Fails at | Result |
+|----------|--------|
+| 1 build/tests | Nothing deploys. |
+| 2 lookup | Step 3 keeps `app.sneat.work`; step 4 moves it as usual (one extra domain move). |
+| 3 `sneat-work` deploy | The redirect is not deployed; both hosts keep serving what they served before. |
+| 4 redirect deploy | `sneat.work` has the new bundle. Cutover run: `app.sneat.work` is still on `sneat-work` and serves the same new bundle (no 301 yet). Later runs: the previous redirect Worker keeps 301ing to the new `sneat.work`. Re-run the workflow. |
+| 5 smoke | Both are live and the job is red; investigate, `wrangler rollback` per Worker if needed. |
+
+After the cutover, step 2 finds the redirect Worker, step 3 deploys
+`sneat.work` alone, and step 4 changes no domain.
 
 Token permissions for the org `CLOUDFLARE_API_TOKEN`. sneat-co/cicd's README
 documents it as `Workers Scripts:Edit`, with Workers Routes / `Zone:DNS:Edit`
@@ -229,10 +253,12 @@ custom domains, so the token can publish custom domains for its own script (see
 | Step | Needs |
 |------|-------|
 | Create/upload the `sneat-work-app-redirect` script | `Account → Workers Scripts: Edit` (already used by every deploy) |
+| Look up who owns `app.sneat.work` (step 2) | Read access to the account's Workers custom domains (`Workers Scripts: Read`, included in Edit). Without it the lookup fails safe (see the table above). |
 | Move the existing `app.sneat.work` custom domain to it | `Account → Workers Scripts: Edit` and `Zone → Workers Routes: Edit` on `sneat.work` at least (the access every `sneat-work` deploy already uses to reconcile its custom domains). Unverified whether reassigning an attached domain also needs `Zone → DNS: Edit`; budget for it. |
 
-If the token cannot move the domain, step 1 fails and nothing else deploys. Do
-the move once by hand — Workers & Pages → `sneat-work-app-redirect` → Settings →
+If the token cannot move the domain, step 4 fails after `sneat.work` deployed;
+`app.sneat.work` stays on `sneat-work` serving the new bundle. Do the move once
+by hand — Workers & Pages → `sneat-work-app-redirect` → Settings →
 Domains & Routes → Add → Custom Domain → `app.sneat.work` (detach it from
 `sneat-work` first if the dashboard refuses) — then re-run the workflow. The
 script exists after the failed run, because wrangler uploads it before it
@@ -243,7 +269,7 @@ Rules, zone `sneat.work`): `http.host eq "app.sneat.work"` → dynamic
 `concat("https://sneat.work", http.request.uri.path)`, 301, preserve query string
 On. It needs `Zone → Dynamic Redirect: Edit` and a proxied `app.sneat.work` DNS
 record that is not a Worker custom domain (a custom domain answers first). If
-that rule is ever adopted, delete `landings/redirect-worker/` and its CI job.
+that rule is ever adopted, delete `landings/redirect-worker/` and its CI steps.
 
 **Never** add a zone rule that sends `sneat.work/space/*` (or any app path) to
 `app.sneat.work`: with the redirect above it would loop. (Earlier versions of

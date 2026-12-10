@@ -5,6 +5,8 @@
 // Everything is derived from the user record's `spaces` map alone, so the home
 // page costs exactly one Firestore read (the user record it already watches).
 
+import type { SpaceType } from '@sneat/core';
+
 /**
  * The slice of a user-record space brief this page reads. The backend's
  * UserSpaceBrief embeds SpaceBrief, so `modules` and `parentSpaceID` are part
@@ -65,8 +67,12 @@ export interface WorkSpaces {
   readonly otherSpacesCount: number;
 }
 
-/** Club spaces (and their squads) belong to Sneat.club, not Sneat Work. */
-export const SPACE_TYPE_CLUB = 'club';
+/**
+ * Club space types: a club (and its squads) belongs to Sneat.club, not Sneat
+ * Work. Both are concrete space types in @sneat/core (team-type.ts:
+ * 'club' and 'sport_club'), which exports no constant for either.
+ */
+export const CLUB_SPACE_TYPES: readonly SpaceType[] = ['club', 'sport_club'];
 
 const modulesOf = (brief: UserSpaceBriefLike | null | undefined): string[] =>
   Array.isArray(brief?.modules) ? (brief.modules as string[]) : [];
@@ -104,17 +110,35 @@ function isClubSquad(
     : undefined;
   return (
     !!parent &&
-    (parent.type === SPACE_TYPE_CLUB ||
+    (CLUB_SPACE_TYPES.includes(parent.type as SpaceType) ||
       modulesOf(parent).includes(SPORT_CLUB_MODULE))
   );
 }
 
+const compareTitles = (a: string, b: string): number =>
+  a.localeCompare(b, undefined, { sensitivity: 'base' });
+
 const byTitle = (a: WorkSpaceRow, b: WorkSpaceRow): number =>
-  a.title.localeCompare(b.title, undefined, { sensitivity: 'base' });
+  compareTitles(a.title, b.title);
 
 /**
- * Groups the user's spaces into "My companies" and "My teams". Both groups are
- * always returned (an empty group renders its own empty state).
+ * Teams grouped by their parent company: by parent title, then team title.
+ * Teams without a known parent come last.
+ */
+const byParentThenTitle = (a: WorkSpaceRow, b: WorkSpaceRow): number => {
+  if (a.parentTitle !== b.parentTitle) {
+    if (!a.parentTitle) return 1;
+    if (!b.parentTitle) return -1;
+    const byParent = compareTitles(a.parentTitle, b.parentTitle);
+    if (byParent) return byParent;
+  }
+  return byTitle(a, b);
+};
+
+/**
+ * Groups the user's spaces into "My companies" (by title) and "My teams"
+ * (grouped by parent company, see byParentThenTitle). Both groups are always
+ * returned (an empty group renders its own empty state).
  */
 export function groupWorkSpaces(
   userSpaces: Readonly<Record<string, UserSpaceBriefLike | null | undefined>>,
@@ -152,7 +176,7 @@ export function groupWorkSpaces(
   return {
     groups: [
       { id: 'companies', title: 'My companies', rows: companies.sort(byTitle) },
-      { id: 'teams', title: 'My teams', rows: teams.sort(byTitle) },
+      { id: 'teams', title: 'My teams', rows: teams.sort(byParentThenTitle) },
     ],
     otherSpacesCount,
   };

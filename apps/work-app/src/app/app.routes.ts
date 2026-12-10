@@ -1,6 +1,7 @@
 import { inject } from '@angular/core';
 import { CanActivateFn, Route, Router } from '@angular/router';
 import { sneatAuthGuard } from '@sneat/auth-core';
+import { authRoutes } from '@sneat/auth-ui';
 
 /** The signed-in home: where sign-in lands unless a target is given. */
 export const SIGNED_IN_HOME = '/main';
@@ -57,30 +58,116 @@ function isAuthReturnPath(value: unknown): value is string {
 }
 
 /**
- * Makes @sneat/auth-ui's login page return to the Work home after sign-in.
+ * Sign-in steps, never a post-login target: landing back on one after sign-in
+ * shows the login page again (or a dead callback). Matched on the whole path
+ * (`/login`, `/login/x`, `/sso`, `/sso/callback/...`); `/sso/setup` is a real,
+ * guarded page and stays allowed.
+ */
+const AUTH_FLOW_PATH =
+  /^\/(?:(?:login|signed-out|sign-in-from-email-link)(?:\/|$)|sso(?:\/callback(?:\/|$)|$))/;
+
+/**
+ * Whether `value` is a post-login target the login page accepts AND a Sneat
+ * Work destination: its first path segment is a top-level route of this app
+ * (WORK_APP_ROUTE_PREFIXES, all of them app-shell prefixes on sneat.work) and
+ * it is not a sign-in step. Rejects landing pages (`/en/...`, `/`), which are
+ * not app routes: navigating to one in-app fails with NG04002 and strands the
+ * user on the login page's spinner.
  *
- * Its LoginPageComponent picks the post-login target as: a `#/<path>` fragment,
- * else the `returnTo` query parameter, else the last opened space, else the
- * user's FAMILY space, else `/`. A Sneat Work user with a family space would
- * land in /space/family/<id>, which Sneat Work does not serve. auth-ui has no
- * config for that default, so this guard (composition, not a library patch)
- * sets `returnTo=/main` on a /login without a usable target, keeping other
- * query parameters and a non-path fragment. A `returnTo` or `#/<path>`
- * fragment (what sneatAuthGuard sends) counts as a target only when the login
- * page would accept it; an unusable one is replaced (returnTo) or dropped
- * (`#/...` fragment).
+ * Checked on the parsed, percent-decoded pathname, as the login page
+ * navigates to `pathname + search`, so `/main/../login` or `/%6Cogin` cannot
+ * slip through.
+ */
+export function isWorkReturnPath(value: unknown): value is string {
+  if (!isAuthReturnPath(value)) {
+    return false;
+  }
+  let path: string;
+  try {
+    path = decodeURIComponent(
+      new URL(value, 'https://sneat.invalid').pathname,
+    ).replace(/\/+$/, '');
+  } catch {
+    return false;
+  }
+  const firstSegment = path.split('/')[1] ?? '';
+  return (
+    WORK_APP_ROUTE_PREFIXES.includes(firstSegment) && !AUTH_FLOW_PATH.test(path)
+  );
+}
+
+/** Where @sneat/auth-ui's AuthPanelComponent keeps an OAuth sign-in's target. */
+export const LOGIN_REDIRECT_INTENT_KEY = 'sneat.auth.login-redirect-intent';
+const LOGIN_REDIRECT_INTENT_MAX_AGE_MS = 10 * 60 * 1000;
+
+/**
+ * The target auth-ui saved before a redirect-based (OAuth) sign-in left the
+ * page, when it is still valid: auth-ui's login-redirect-intent
+ * (`{ createdAt, returnTo }` in sessionStorage, honoured for 10 minutes;
+ * @sneat/auth-ui 0.27.54, not exported). Read WITHOUT removing it: the login
+ * page consumes it itself.
+ */
+function savedLoginRedirectTarget(): string | undefined {
+  try {
+    if (typeof sessionStorage === 'undefined') return undefined;
+    const value = sessionStorage.getItem(LOGIN_REDIRECT_INTENT_KEY);
+    if (!value) return undefined;
+    const intent = JSON.parse(value) as {
+      createdAt?: unknown;
+      returnTo?: unknown;
+    } | null;
+    const age = Date.now() - Number(intent?.createdAt);
+    if (
+      !Number.isFinite(age) ||
+      age < 0 ||
+      age > LOGIN_REDIRECT_INTENT_MAX_AGE_MS
+    ) {
+      return undefined;
+    }
+    return isWorkReturnPath(intent?.returnTo) ? intent.returnTo : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Makes @sneat/auth-ui's login page return to a Sneat Work page after sign-in.
+ *
+ * Its LoginPageComponent picks the post-login target as: a `#/<path>` fragment
+ * (read from the raw `location.hash`), else the `returnTo` query parameter,
+ * else the target saved before an OAuth redirect, else the last opened space,
+ * else the user's FAMILY space, else `/`. A Sneat Work user with a family
+ * space would land in /space/family/<id>, which Sneat Work does not serve, and
+ * auth-ui has no config for that default. So this guard (composition, not a
+ * library patch) resolves the target the same way, but accepts only Sneat Work
+ * destinations (isWorkReturnPath), and always hands it to the login page as
+ * `returnTo`:
+ *
+ * - a usable `#/<path>` fragment (what sneatAuthGuard sends) becomes
+ *   `returnTo`, and the fragment is removed. The target then never depends on
+ *   `location.hash`, which an OAuth redirect may drop or rewrite, and which
+ *   the login page reads raw (not decoded, unlike the router: `#%2Fmy`);
+ * - else a usable `returnTo` is kept;
+ * - else a usable, unexpired OAuth target saved by auth-ui is used;
+ * - else `/main`.
+ *
+ * Any other `#/...` fragment is dropped; a non-path fragment (`#action=x`) and
+ * other query parameters are kept. The result passes this guard unchanged.
  */
 export const loginReturnsToWorkHome: CanActivateFn = (route) => {
   const fragment = route.fragment ?? undefined;
   const fragmentIsPath = !!fragment?.startsWith('/');
-  if (
-    (fragmentIsPath && isAuthReturnPath(fragment)) ||
-    isAuthReturnPath(route.queryParams['returnTo'])
-  ) {
+  const queryReturnTo: unknown = route.queryParams['returnTo'];
+  if (!fragmentIsPath && isWorkReturnPath(queryReturnTo)) {
     return true;
   }
+  const returnTo =
+    (fragmentIsPath && isWorkReturnPath(fragment) ? fragment : undefined) ??
+    (isWorkReturnPath(queryReturnTo) ? queryReturnTo : undefined) ??
+    savedLoginRedirectTarget() ??
+    SIGNED_IN_HOME;
   return inject(Router).createUrlTree(['/login'], {
-    queryParams: { ...route.queryParams, returnTo: SIGNED_IN_HOME },
+    queryParams: { ...route.queryParams, returnTo },
     fragment: fragmentIsPath ? undefined : fragment,
   });
 };
@@ -118,6 +205,20 @@ export const appRoutes: Route[] = [
     canActivate: [sneatAuthGuard],
   },
   {
+    // sneat.work 200-proxies exact /spaces and /space to the app shell (they
+    // are app-shell prefixes), and @sneat/space-services'
+    // SpaceNavService.navigateToSpaces() opens 'spaces'. Sneat Work's list of
+    // spaces is the home, so both land there instead of a blank outlet.
+    path: 'spaces',
+    pathMatch: 'full',
+    redirectTo: 'main',
+  },
+  {
+    path: 'space',
+    pathMatch: 'full',
+    redirectTo: 'main',
+  },
+  {
     // Space-scoped routes host Work pages, mirroring sneat-app's
     // space/:spaceType/:spaceID mount point.
     path: 'space/:spaceType/:spaceID',
@@ -143,4 +244,34 @@ export const appRoutes: Route[] = [
     canActivate: [sneatAuthGuard],
     data: { title: 'My profile' },
   },
+];
+
+/**
+ * The complete route list the app boots with (main.ts): the app's routes,
+ * then @sneat/auth-ui's with the Work-home login default, then a fallback.
+ * Any other path under an app-shell prefix (served the app shell by
+ * sneat.work's _redirects, e.g. /main/x or /space/company) redirects to the
+ * home instead of failing with NG04002 and leaving the outlet blank. The
+ * fallback must stay last.
+ */
+export function workAppRoutes(auth: readonly Route[] = authRoutes): Route[] {
+  return [
+    ...appRoutes,
+    ...withWorkLoginDefaults(auth),
+    { path: '**', redirectTo: 'main' },
+  ];
+}
+
+/**
+ * First path segments of the app's own routes and @sneat/auth-ui's: the only
+ * prefixes a post-login `returnTo` may start with (isWorkReturnPath). Each is
+ * an app-shell prefix on sneat.work (landings/app-shell-routes.mjs;
+ * app.routes.spec.ts enforces it), so a landing page never qualifies.
+ */
+export const WORK_APP_ROUTE_PREFIXES: readonly string[] = [
+  ...new Set(
+    [...appRoutes, ...authRoutes]
+      .map((route) => route.path?.split('/')[0] ?? '')
+      .filter((prefix) => prefix && !prefix.includes('*')),
+  ),
 ];

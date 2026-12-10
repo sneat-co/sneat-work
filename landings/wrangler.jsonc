@@ -4,7 +4,9 @@
   // so it is identifiable in the Cloudflare dashboard.
   "name": "sneat-work",
   "compatibility_date": "2026-06-23",
-  "workers_dev": true,
+  // No *.workers.dev copy of the site: it would serve the landing without the
+  // canonical host. Nothing (deploy, smoke) uses that hostname.
+  "workers_dev": false,
   // Assets-only: NO Worker script (same model as sneat.app, backstage ADR
   // 0001). Every request is answered by Cloudflare static assets (free, never
   // billed or rate-limited against the Workers request quota). A path with a
@@ -19,9 +21,11 @@
   // ONE custom domain. app.sneat.work is NOT listed here: it belongs to the
   // sneat-work-app-redirect Worker (redirect-worker/wrangler.jsonc), which
   // 301s every path to sneat.work. wrangler deploys custom domains with
-  // override_scope, so a domain dropped from this list is expected to be
-  // detached from this Worker on deploy; CI therefore deploys the redirect Worker FIRST (it takes
-  // app.sneat.work over), then this one. See docs/HOSTING.md.
+  // override_scope, so a domain missing from the list is detached from this
+  // Worker on deploy. While app.sneat.work is still attached here (before the
+  // cutover), CI deploys this Worker with `--domain app.sneat.work` so it
+  // keeps the domain, and only then deploys the redirect Worker, which takes
+  // it over. See .github/workflows/deploy-landings.yml and docs/HOSTING.md.
   //
   // Firebase Auth's `/__/*` is NOT served here: a more-specific zone route
   // `sneat.work/__/*` sends those paths to the firebase-auth-proxy Worker. The
