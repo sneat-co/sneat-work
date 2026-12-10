@@ -65,12 +65,48 @@ export interface WorkSpaces {
   readonly otherSpacesCount: number;
 }
 
+/** Club spaces (and their squads) belong to Sneat.club, not Sneat Work. */
+export const SPACE_TYPE_CLUB = 'club';
+
+const modulesOf = (brief: UserSpaceBriefLike | null | undefined): string[] =>
+  Array.isArray(brief?.modules) ? (brief.modules as string[]) : [];
+
+/**
+ * Product badges for a space, in `modules` order. De-duplicated: a repeated
+ * module ID would otherwise crash `@for … track badge.id` (NG0955).
+ */
 export function productBadges(
   modules: readonly string[] | undefined,
 ): ProductBadge[] {
-  return (modules ?? [])
-    .filter((id) => Object.prototype.hasOwnProperty.call(PRODUCT_BADGES, id))
-    .map((id) => ({ id, label: PRODUCT_BADGES[id] }));
+  const ids = new Set(
+    (Array.isArray(modules) ? modules : []).filter((id) =>
+      Object.prototype.hasOwnProperty.call(PRODUCT_BADGES, id),
+    ),
+  );
+  return [...ids].map((id) => ({ id, label: PRODUCT_BADGES[id] }));
+}
+
+/**
+ * A sports-club squad: the team carries the club marker itself, or its parent
+ * (when the parent is one of the user's spaces) is a club or carries the
+ * marker. The parent check covers briefs written before the club marker was
+ * backfilled onto child teams.
+ */
+function isClubSquad(
+  brief: UserSpaceBriefLike,
+  userSpaces: Readonly<Record<string, UserSpaceBriefLike | null | undefined>>,
+): boolean {
+  if (modulesOf(brief).includes(SPORT_CLUB_MODULE)) {
+    return true;
+  }
+  const parent = brief.parentSpaceID
+    ? userSpaces[brief.parentSpaceID]
+    : undefined;
+  return (
+    !!parent &&
+    (parent.type === SPACE_TYPE_CLUB ||
+      modulesOf(parent).includes(SPORT_CLUB_MODULE))
+  );
 }
 
 const byTitle = (a: WorkSpaceRow, b: WorkSpaceRow): number =>
@@ -81,21 +117,22 @@ const byTitle = (a: WorkSpaceRow, b: WorkSpaceRow): number =>
  * always returned (an empty group renders its own empty state).
  */
 export function groupWorkSpaces(
-  userSpaces: Readonly<Record<string, UserSpaceBriefLike>>,
+  userSpaces: Readonly<Record<string, UserSpaceBriefLike | null | undefined>>,
 ): WorkSpaces {
   const companies: WorkSpaceRow[] = [];
   const teams: WorkSpaceRow[] = [];
   let otherSpacesCount = 0;
 
-  for (const [id, brief] of Object.entries(userSpaces)) {
+  for (const [id, brief] of Object.entries(userSpaces ?? {})) {
+    if (!brief || typeof brief !== 'object') {
+      // A null/invalid brief is not a space the user can open: skip it.
+      continue;
+    }
     const title = brief.title?.trim() || id;
     const badges = productBadges(brief.modules);
     if (brief.type === 'company') {
       companies.push({ id, type: 'company', title, badges });
-    } else if (
-      brief.type === 'team' &&
-      !brief.modules?.includes(SPORT_CLUB_MODULE)
-    ) {
+    } else if (brief.type === 'team' && !isClubSquad(brief, userSpaces)) {
       const parentID = brief.parentSpaceID;
       const parentTitle = parentID
         ? userSpaces[parentID]?.title?.trim() || undefined

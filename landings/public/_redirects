@@ -32,6 +32,8 @@
 # home without a loop: the landing has one public URL, `/` (its canonical).
 /                   /landing                              200
 /landing            /                                     301
+# One hop: without this, html_handling would first send /landing/ to /landing.
+/landing/           /                                     301
 
 # --- Permanent redirects ------------------------------------------------------
 # English is the default locale and owns the bare root.

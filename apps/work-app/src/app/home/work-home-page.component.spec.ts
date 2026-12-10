@@ -1,78 +1,125 @@
+import { Component } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { provideRouter, Router } from '@angular/router';
+import { AlertController } from '@ionic/angular/alert-controller';
+import { NavController } from '@ionic/angular/nav-controller';
+import { ToastController } from '@ionic/angular/toast-controller';
+import { SneatApiService, SneatFirestoreService } from '@sneat/api';
 import { getStandardSneatProviders } from '@sneat/app';
 import { SneatUserService } from '@sneat/auth-core';
 import { SpaceService } from '@sneat/space-services';
-import { BehaviorSubject, of } from 'rxjs';
-import { vi } from 'vitest';
+import { BehaviorSubject, NEVER, of, throwError } from 'rxjs';
+import { MockInstance, vi } from 'vitest';
 import { workAppEnvironmentConfig } from '../../environments/environment';
 import { WorkHomePageComponent } from './work-home-page.component';
 
-// Renders the home page for an AUTHENTICATED user with family, company and team
-// spaces, using the real provider set so a missing provider surfaces here as
-// NG0201 rather than at runtime.
-describe('WorkHomePageComponent', () => {
-  const userState$ = new BehaviorSubject<unknown>({
-    status: 'authenticated',
-    user: {
-      uid: 'u1',
-      isAnonymous: false,
-      emailVerified: true,
-      providerData: [],
-    },
-    record: {
-      title: 'Test User',
-      spaces: {
-        fam: { title: 'Family', type: 'family', roles: ['creator'] },
-        acme: { title: 'Acme', type: 'company', roles: ['creator'] },
-        cafe: {
-          title: 'Board Game Cafe',
-          type: 'company',
-          roles: ['creator'],
-          modules: ['gametable'],
-        },
-        devs: {
-          title: 'Developers',
-          type: 'team',
-          roles: ['creator'],
-          parentSpaceID: 'acme',
-        },
-      },
-    },
-  });
+@Component({ template: '' })
+class BlankPageComponent {}
 
-  const watchSpace = vi.fn();
-  const spaceServiceStub = {
-    watchSpace,
-    createSpace: () => of(),
-    leaveSpace: () => of(undefined),
-  };
+const authenticated = (record: unknown, userRecordStatus = 'ready') => ({
+  status: 'authenticated',
+  user: {
+    uid: 'u1',
+    isAnonymous: false,
+    emailVerified: true,
+    providerData: [],
+  },
+  record,
+  userRecordStatus,
+});
+
+const userRecord = {
+  title: 'Test User',
+  spaces: {
+    fam: { title: 'Family', type: 'family', roles: ['creator'] },
+    acme: { title: 'Acme', type: 'company', roles: ['creator'] },
+    cafe: {
+      title: 'Board Game Cafe',
+      type: 'company',
+      roles: ['creator'],
+      modules: ['gametable'],
+    },
+    devs: {
+      title: 'Developers',
+      type: 'team',
+      roles: ['creator'],
+      parentSpaceID: 'acme',
+    },
+  },
+};
+
+const flush = () => new Promise((resolve) => setTimeout(resolve));
+
+// Renders the home page for an AUTHENTICATED user with family, company and team
+// spaces, using the REAL provider set (no component-provider overrides), so a
+// missing provider surfaces here as NG0201 and a per-space read is observed.
+// Only the user record (SneatUserService), the HTTP API (SneatApiService), the
+// Firestore watch entry point and the Ionic overlay controllers are stubbed.
+describe('WorkHomePageComponent', () => {
+  let userState$: BehaviorSubject<unknown>;
+  let watchByID: MockInstance;
+  const apiPost = vi.fn();
+  const retryUserRecord = vi.fn();
+  const toastCreate = vi.fn();
+  const alertCreate = vi.fn();
+  const navigateRoot = vi.fn();
 
   beforeEach(() => {
-    watchSpace.mockReset();
+    userState$ = new BehaviorSubject<unknown>(authenticated(userRecord));
+    apiPost.mockReset();
+    retryUserRecord.mockReset();
+    navigateRoot.mockReset().mockResolvedValue(true);
+    toastCreate
+      .mockReset()
+      .mockImplementation(async () => ({ present: async () => undefined }));
+    alertCreate
+      .mockReset()
+      .mockImplementation(async () => ({ present: async () => undefined }));
+    // The library's per-space Firestore entry point (SpaceService →
+    // subscribeForSpaceChanges → SneatFirestoreService.watchByID). Never
+    // resolves, so nothing reaches the network.
+    watchByID = vi
+      .spyOn(SneatFirestoreService.prototype, 'watchByID')
+      .mockReturnValue(NEVER);
     TestBed.configureTestingModule({
       imports: [WorkHomePageComponent],
       providers: [
         ...getStandardSneatProviders(workAppEnvironmentConfig),
-        provideRouter([]),
+        provideRouter([
+          { path: 'main', component: BlankPageComponent },
+          { path: 'space/:spaceType/:spaceID', component: BlankPageComponent },
+        ]),
         {
           provide: SneatUserService,
-          useValue: { userState: userState$, currentUserID: 'u1' },
+          useValue: {
+            userState: userState$,
+            currentUserID: 'u1',
+            retryUserRecordInitialization: retryUserRecord,
+          },
         },
+        { provide: SneatApiService, useValue: { post: apiPost } },
+        { provide: ToastController, useValue: { create: toastCreate } },
+        { provide: AlertController, useValue: { create: alertCreate } },
       ],
-    });
-    TestBed.overrideComponent(WorkHomePageComponent, {
-      set: {
-        providers: [{ provide: SpaceService, useValue: spaceServiceStub }],
-      },
     });
   });
 
-  const render = (): HTMLElement => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const createFixture = () => {
     const fixture = TestBed.createComponent(WorkHomePageComponent);
     fixture.detectChanges();
-    return fixture.nativeElement as HTMLElement;
+    return fixture;
   };
+  const render = (): HTMLElement =>
+    createFixture().nativeElement as HTMLElement;
+
+  const companyItems = (host: HTMLElement) =>
+    [
+      ...host.querySelectorAll('ion-card')[0].querySelectorAll('ion-item'),
+    ].filter((item) => item.hasAttribute('tappable'));
 
   it('groups work spaces under "My companies" and "My teams"', () => {
     const host = render();
@@ -111,8 +158,224 @@ describe('WorkHomePageComponent', () => {
     expect(badges).toEqual(['GameTable']);
   });
 
-  it('reads nothing but the user record (no per-space reads)', () => {
-    render();
-    expect(watchSpace).not.toHaveBeenCalled();
+  describe('one Firestore read (the user record)', () => {
+    it('opens no per-space watch and instantiates no SpaceService', async () => {
+      const fixture = createFixture();
+      // A user-record update must not start per-space reads either.
+      userState$.next(authenticated({ ...userRecord }));
+      fixture.detectChanges();
+      await flush();
+      expect(watchByID).not.toHaveBeenCalled();
+      expect(fixture.debugElement.injector.get(SpaceService, null)).toBeNull();
+    });
+
+    it('positive control: the library SpaceService would watch every space', () => {
+      // Proves the spy above observes the leak it guards against: constructing
+      // @sneat/space-services' SpaceService with the same user record opens a
+      // watch on spaces/<id> for every space the user has.
+      TestBed.runInInjectionContext(() => new SpaceService());
+      const watched = watchByID.mock.calls.map(([collection, id]) => [
+        (collection as { path?: string }).path,
+        id,
+      ]);
+      expect(watched).toEqual(
+        expect.arrayContaining([
+          ['spaces', 'acme'],
+          ['spaces', 'cafe'],
+          ['spaces', 'devs'],
+          ['spaces', 'fam'],
+        ]),
+      );
+    });
+  });
+
+  describe('user record failed to load', () => {
+    beforeEach(() => {
+      userState$.next(authenticated(undefined, 'failed'));
+    });
+
+    it('shows an error with a retry instead of a skeleton forever', () => {
+      const host = render();
+      expect(host.querySelector('ion-skeleton-text')).toBeNull();
+      expect(host.textContent).toContain('Could not load your spaces');
+      const retry = host.querySelector<HTMLElement>(
+        'ion-button[data-testid="retry-user-record"]',
+      );
+      expect(retry).not.toBeNull();
+      retry?.click();
+      expect(retryUserRecord).toHaveBeenCalledTimes(1);
+    });
+
+    it('shows the skeleton while the record is still loading', () => {
+      userState$.next(authenticated(undefined, 'loading'));
+      const host = render();
+      expect(host.querySelector('ion-skeleton-text')).not.toBeNull();
+      expect(host.textContent).not.toContain('Could not load your spaces');
+    });
+  });
+
+  describe('space rows', () => {
+    it('link to the space page with routerLink only (no click handler)', async () => {
+      const fixture = createFixture();
+      const router = TestBed.inject(Router);
+      const navigateByUrl = vi.spyOn(router, 'navigateByUrl');
+      const acme = companyItems(fixture.nativeElement).find((item) =>
+        item.textContent?.includes('Acme'),
+      );
+      expect(acme).toBeDefined();
+      acme?.click();
+      await flush();
+      expect(navigateByUrl).toHaveBeenCalledTimes(1);
+      const [url, extras] = navigateByUrl.mock.calls[0];
+      expect(router.serializeUrl(url as never)).toBe('/space/company/acme');
+      expect(extras).toEqual(
+        expect.objectContaining({
+          state: {
+            space: {
+              id: 'acme',
+              type: 'company',
+              brief: { title: 'Acme', type: 'company' },
+            },
+          },
+        }),
+      );
+    });
+
+    it('leaves a modifier-click to the browser (new tab), not the router', async () => {
+      const fixture = createFixture();
+      const navigateByUrl = vi.spyOn(TestBed.inject(Router), 'navigateByUrl');
+      const acme = companyItems(fixture.nativeElement)[0];
+      acme.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, ctrlKey: true, button: 0 }),
+      );
+      await flush();
+      expect(navigateByUrl).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('add company', () => {
+    const startAdd = async (title: string) => {
+      const fixture = createFixture();
+      const host = fixture.nativeElement as HTMLElement;
+      const addButton = [...host.querySelectorAll('ion-button')].find((b) =>
+        b.textContent?.includes('Add'),
+      ) as HTMLElement;
+      addButton.click();
+      fixture.detectChanges();
+      const component = fixture.componentInstance as unknown as {
+        companyName: { set(v: string): void };
+        addCompany(): void;
+      };
+      component.companyName.set(title);
+      component.addCompany();
+      fixture.detectChanges();
+      await flush();
+      return fixture;
+    };
+
+    it('creates the company via the API and opens its page', async () => {
+      const navCtrl = TestBed.inject(NavController);
+      const navRoot = vi.spyOn(navCtrl, 'navigateRoot').mockResolvedValue(true);
+      apiPost.mockReturnValue(
+        of({ space: { id: 'new1', dbo: { type: 'company', title: 'NewCo' } } }),
+      );
+      await startAdd('  NewCo ');
+      expect(apiPost).toHaveBeenCalledWith(
+        'spaces/create_space',
+        expect.objectContaining({ type: 'company', title: 'NewCo' }),
+      );
+      expect(
+        (apiPost.mock.calls[0][1] as { requestID?: string }).requestID,
+      ).toBeTruthy();
+      expect(navRoot).toHaveBeenCalledWith(
+        'space/company/new1',
+        expect.objectContaining({
+          state: {
+            space: expect.objectContaining({
+              id: 'new1',
+              type: 'company',
+              brief: { title: 'NewCo', type: 'company' },
+            }),
+          },
+        }),
+      );
+      expect(toastCreate).not.toHaveBeenCalled();
+      expect(watchByID).not.toHaveBeenCalled();
+    });
+
+    it('shows an error toast when creating fails', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      apiPost.mockReturnValue(throwError(() => new Error('boom')));
+      const fixture = await startAdd('NewCo');
+      expect(toastCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: 'Failed to create the company',
+          color: 'danger',
+        }),
+      );
+      // The form stays open with the typed name, ready to retry.
+      const host = fixture.nativeElement as HTMLElement;
+      expect(host.querySelector('ion-input')).not.toBeNull();
+    });
+  });
+
+  describe('leave space', () => {
+    const clickLeave = async () => {
+      const fixture = createFixture();
+      const navigateByUrl = vi.spyOn(TestBed.inject(Router), 'navigateByUrl');
+      const acme = companyItems(fixture.nativeElement).find((item) =>
+        item.textContent?.includes('Acme'),
+      ) as HTMLElement;
+      (acme.querySelector('ion-button[title="Leave"]') as HTMLElement).click();
+      await flush();
+      return { navigateByUrl };
+    };
+
+    it('asks for confirmation with an Ionic alert and does not open the space', async () => {
+      const { navigateByUrl } = await clickLeave();
+      expect(navigateByUrl).not.toHaveBeenCalled();
+      expect(alertCreate).toHaveBeenCalledTimes(1);
+      expect(alertCreate.mock.calls[0][0].message).toContain('Acme');
+      expect(apiPost).not.toHaveBeenCalled();
+    });
+
+    it('leaves via the API once confirmed', async () => {
+      apiPost.mockReturnValue(of(undefined));
+      await clickLeave();
+      const buttons = alertCreate.mock.calls[0][0].buttons as {
+        text: string;
+        role?: string;
+        handler?: () => void;
+      }[];
+      buttons.find((b) => b.role !== 'cancel')?.handler?.();
+      expect(apiPost).toHaveBeenCalledWith('space/leave_space', {
+        spaceID: 'acme',
+      });
+    });
+
+    it('does nothing when cancelled', async () => {
+      await clickLeave();
+      const buttons = alertCreate.mock.calls[0][0].buttons as {
+        role?: string;
+        handler?: () => void;
+      }[];
+      buttons.find((b) => b.role === 'cancel')?.handler?.();
+      expect(apiPost).not.toHaveBeenCalled();
+    });
+
+    it('shows an error toast when leaving fails', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      apiPost.mockReturnValue(throwError(() => new Error('nope')));
+      await clickLeave();
+      const buttons = alertCreate.mock.calls[0][0].buttons as {
+        role?: string;
+        handler?: () => void;
+      }[];
+      buttons.find((b) => b.role !== 'cancel')?.handler?.();
+      await flush();
+      expect(toastCreate).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Failed to leave Acme' }),
+      );
+    });
   });
 });

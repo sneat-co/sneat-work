@@ -1,5 +1,44 @@
-import { Route } from '@angular/router';
+import { inject } from '@angular/core';
+import { CanActivateFn, Route, Router } from '@angular/router';
 import { sneatAuthGuard } from '@sneat/auth-core';
+
+/** The signed-in home: where sign-in lands unless a target is given. */
+export const SIGNED_IN_HOME = '/main';
+
+/**
+ * Makes @sneat/auth-ui's login page return to the Work home after sign-in.
+ *
+ * Its LoginPageComponent picks the post-login target as: a `#/<path>` fragment,
+ * else the `returnTo` query parameter, else the last opened space, else the
+ * user's FAMILY space, else `/`. A Sneat Work user with a family space would
+ * land in /space/family/<id>, which Sneat Work does not serve. auth-ui has no
+ * config for that default, so this guard (composition, not a library patch)
+ * adds `returnTo=/main` to a bare /login, keeping other query parameters and
+ * the fragment. An explicit `returnTo` or a `#/<path>` fragment (what
+ * sneatAuthGuard sends) is left alone.
+ */
+export const loginReturnsToWorkHome: CanActivateFn = (route) => {
+  const fragment = route.fragment ?? undefined;
+  if (route.queryParamMap.has('returnTo') || fragment?.startsWith('/')) {
+    return true;
+  }
+  return inject(Router).createUrlTree(['/login'], {
+    queryParams: { ...route.queryParams, returnTo: SIGNED_IN_HOME },
+    fragment,
+  });
+};
+
+/** auth-ui's routes with the Work-home default on its `login` route. */
+export function withWorkLoginDefaults(routes: readonly Route[]): Route[] {
+  return routes.map((route) =>
+    route.path === 'login'
+      ? {
+          ...route,
+          canActivate: [...(route.canActivate ?? []), loginReturnsToWorkHome],
+        }
+      : route,
+  );
+}
 
 export const appRoutes: Route[] = [
   {
@@ -30,10 +69,11 @@ export const appRoutes: Route[] = [
   },
   {
     // sneat-auth-menu-item navigates here on sign-out; mirror sneat-app and
-    // redirect to the login page (where the sign-in form is shown).
+    // redirect to the login page (where the sign-in form is shown), returning
+    // to the Work home after the next sign-in (not auth-ui's family fallback).
     path: 'signed-out',
     pathMatch: 'full',
-    redirectTo: 'login',
+    redirectTo: `/login?returnTo=${encodeURIComponent(SIGNED_IN_HOME)}`,
   },
   {
     // User profile (linked auth accounts, country). Linked from the side menu's

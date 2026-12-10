@@ -23,9 +23,29 @@ const check = (cond, msg) => {
 };
 
 async function get(url, redirect = 'follow') {
-  const res = await fetch(url, { redirect });
-  const body = await res.text();
+  let res;
+  let body;
+  try {
+    res = await fetch(url, { redirect });
+    body = await res.text();
+  } catch (error) {
+    // A network error (DNS, reset, TLS while the edge propagates) fails this
+    // attempt like any other check; the retry loop below runs it again.
+    throw new Error(
+      `GET ${url} threw: ${error instanceof Error ? error.message : error}`,
+      { cause: error },
+    );
+  }
   return { status: res.status, body, res };
+}
+
+/** First Angular JS file the shell references, resolved like a browser. */
+function firstShellScript(shellUrl, html) {
+  const baseHref = /<base\s+href="([^"]*)"/i.exec(html)?.[1] ?? '/';
+  const src =
+    /<script\b[^>]*\bsrc="([^"]+\.js)"/i.exec(html)?.[1] ??
+    /<link\b[^>]*rel="modulepreload"[^>]*href="([^"]+\.js)"/i.exec(html)?.[1];
+  return src ? new URL(src, new URL(baseHref, shellUrl)).href : undefined;
 }
 
 const isAppShell = (b) => /<work-root>/.test(b);
@@ -65,6 +85,7 @@ async function runChecks() {
     ['/team/?ref=smoke', '/en/team/?ref=smoke'],
     ['/en/', '/'],
     ['/landing', '/'],
+    ['/landing/', '/'],
   ]) {
     const r = await get(base + from, 'manual');
     const loc = r.res.headers.get('location') || '';
@@ -86,11 +107,27 @@ async function runChecks() {
     const r = await get(base + path, 'manual');
     check(r.status === 200, `GET ${path} → ${r.status}, want 200`);
     check(isAppShell(r.body), `${path} should serve the Angular app shell`);
+    const robots = r.res.headers.get('x-robots-tag') || '';
     check(
-      /noindex/i.test(r.res.headers.get('x-robots-tag') || '') ||
-        /<meta\s+name="robots"\s+content="noindex"/.test(r.body),
-      `${path} should be noindex via X-Robots-Tag or meta`,
+      /\bnoindex\b/i.test(robots),
+      `${path} X-Robots-Tag is "${robots}", want noindex (public/_headers)`,
     );
+  }
+
+  // --- The shell's JS is served (a blank page otherwise) ---
+  {
+    const shell = await get(base + '/main', 'manual');
+    const chunk = firstShellScript(base + '/main', shell.body);
+    check(!!chunk, '/main HTML references no Angular JS chunk');
+    if (chunk) {
+      const r = await get(chunk, 'manual');
+      const type = r.res.headers.get('content-type') || '';
+      check(r.status === 200, `GET ${chunk} → ${r.status}, want 200`);
+      check(
+        /javascript/i.test(type) && !/^\s*</.test(r.body),
+        `${chunk} should be JavaScript, got "${type}"`,
+      );
+    }
   }
 
   // --- Anything else is a real 404, not a soft 200 shell ---
@@ -139,7 +176,11 @@ const ATTEMPTS = Number(process.env.SMOKE_ATTEMPTS || 3);
 const RETRY_DELAY_MS = Number(process.env.SMOKE_RETRY_DELAY_MS || 15_000);
 for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
   failures.length = 0;
-  await runChecks();
+  try {
+    await runChecks();
+  } catch (error) {
+    failures.push(error instanceof Error ? error.message : String(error));
+  }
   if (!failures.length || attempt === ATTEMPTS) break;
   console.warn(
     `Attempt ${attempt}/${ATTEMPTS}: ${failures.length} failure(s); retrying in ${RETRY_DELAY_MS / 1000}s`,

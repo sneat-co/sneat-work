@@ -135,9 +135,11 @@ test(
         assert.doesNotMatch(home.body, /work-root/, path);
       }
 
-      const landing = await get('/landing');
-      assert.equal(landing.status, 301);
-      assert.equal(landing.headers.get('location'), '/');
+      for (const path of ['/landing', '/landing/']) {
+        const landing = await get(path);
+        assert.equal(landing.status, 301, path);
+        assert.equal(landing.headers.get('location'), '/', path);
+      }
 
       for (const p of ['team', 'flow', 'privacy', 'about/tech-stack']) {
         const res = await get(`/en/${p}/`);

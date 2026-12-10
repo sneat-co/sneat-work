@@ -65,11 +65,75 @@ describe('groupWorkSpaces', () => {
   });
 });
 
+describe('groupWorkSpaces edge cases', () => {
+  it('hides a squad of a club parent even without the club marker (pre-backfill brief)', () => {
+    const result = groupWorkSpaces({
+      club: { title: 'FC Example', type: 'club' },
+      u12: { title: 'Boys U12', type: 'team', parentSpaceID: 'club' },
+    });
+    expect(result.groups[1].rows).toEqual([]);
+    expect(result.otherSpacesCount).toBe(2);
+  });
+
+  it('hides a team whose parent carries the club marker', () => {
+    const result = groupWorkSpaces({
+      org: { title: 'Org', type: 'company', modules: ['sneatclub'] },
+      t: { title: 'T', type: 'team', parentSpaceID: 'org' },
+    });
+    expect(result.groups[1].rows).toEqual([]);
+    expect(result.otherSpacesCount).toBe(1);
+  });
+
+  it('keeps a team whose parent is not among the user spaces', () => {
+    const { groups } = groupWorkSpaces({
+      t: { title: 'T', type: 'team', parentSpaceID: 'unknown' },
+    });
+    expect(groups[1].rows.map((r) => r.id)).toEqual(['t']);
+    expect(groups[1].rows[0].parentTitle).toBeUndefined();
+  });
+
+  it('skips null brief entries without crashing or counting them', () => {
+    const result = groupWorkSpaces({
+      gone: null,
+      missing: undefined,
+      acme: { title: 'Acme', type: 'company' },
+      t: { title: 'T', type: 'team', parentSpaceID: 'gone' },
+    });
+    expect(result.groups[0].rows.map((r) => r.id)).toEqual(['acme']);
+    expect(result.groups[1].rows.map((r) => r.id)).toEqual(['t']);
+    expect(result.otherSpacesCount).toBe(0);
+  });
+
+  it('de-duplicates repeated product modules on a row', () => {
+    const { groups } = groupWorkSpaces({
+      cafe: {
+        title: 'Cafe',
+        type: 'company',
+        modules: ['gametable', 'gametable', 'schoolus'],
+      },
+    });
+    expect(groups[0].rows[0].badges.map((b) => b.id)).toEqual([
+      'gametable',
+      'schoolus',
+    ]);
+  });
+});
+
 describe('productBadges', () => {
   it('maps only allowlisted product ids', () => {
     expect(productBadges(['toString', 'schoolus'])).toEqual([
       { id: 'schoolus', label: 'Schoolus' },
     ]);
     expect(productBadges(undefined)).toEqual([]);
+  });
+
+  it('de-duplicates module ids (a repeat would crash @for track, NG0955)', () => {
+    expect(productBadges(['gametable', 'gametable'])).toEqual([
+      { id: 'gametable', label: 'GameTable' },
+    ]);
+  });
+
+  it('ignores a non-array modules value', () => {
+    expect(productBadges('gametable' as unknown as string[])).toEqual([]);
   });
 });

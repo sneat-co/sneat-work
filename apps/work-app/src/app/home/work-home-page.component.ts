@@ -6,6 +6,7 @@ import { IonBadge } from '@ionic/angular/ion-badge';
 import { IonButton } from '@ionic/angular/ion-button';
 import { IonButtons } from '@ionic/angular/ion-buttons';
 import { IonCard } from '@ionic/angular/ion-card';
+import { AlertController } from '@ionic/angular/alert-controller';
 import { IonContent } from '@ionic/angular/ion-content';
 import { IonHeader } from '@ionic/angular/ion-header';
 import { IonIcon } from '@ionic/angular/ion-icon';
@@ -15,16 +16,23 @@ import { IonItemDivider } from '@ionic/angular/ion-item-divider';
 import { IonLabel } from '@ionic/angular/ion-label';
 import { IonList } from '@ionic/angular/ion-list';
 import { IonMenuButton } from '@ionic/angular/ion-menu-button';
+import { IonRouterLink } from '@ionic/angular/ion-router-link';
 import { IonSkeletonText } from '@ionic/angular/ion-skeleton-text';
 import { IonSpinner } from '@ionic/angular/ion-spinner';
 import { IonText } from '@ionic/angular/ion-text';
 import { IonTitle } from '@ionic/angular/ion-title';
 import { IonToolbar } from '@ionic/angular/ion-toolbar';
 import { ToastController } from '@ionic/angular/toast-controller';
+import { SneatApiService } from '@sneat/api';
 import { SneatUserService } from '@sneat/auth-core';
-import { UserRequiredFieldsService } from '@sneat/auth-ui';
-import { ISpaceContext } from '@sneat/space-models';
-import { SpaceNavService, SpaceService } from '@sneat/space-services';
+import {
+  ICreateSpaceRequest,
+  ICreateSpaceResponse,
+  ILeaveSpaceRequest,
+  ISpaceContext,
+} from '@sneat/space-models';
+import { SpaceNavService } from '@sneat/space-services';
+import { map } from 'rxjs';
 import {
   groupWorkSpaces,
   UserSpaceBriefLike,
@@ -43,11 +51,16 @@ const newRequestID = (): string =>
 // (e.g. a company registered by GameTable) render from the space brief's
 // `modules`, and "Team of X" from its `parentSpaceID`, when the backend has
 // copied them onto the user's brief.
+//
+// Do NOT inject @sneat/space-services' SpaceService here: its constructor
+// subscribes to the user record and opens a Firestore watch on spaces/<id> for
+// EVERY space the user has. Create/leave go straight to the HTTP API instead.
 @Component({
   selector: 'work-home-page',
   imports: [
     FormsModule,
     RouterLink,
+    IonRouterLink,
     IonHeader,
     IonToolbar,
     IonTitle,
@@ -67,10 +80,6 @@ const newRequestID = (): string =>
     IonSkeletonText,
     IonText,
   ],
-  // SpaceService and UserRequiredFieldsService are @Injectable() (not
-  // providedIn:'root' before @sneat 0.9.1), so this root-level page provides
-  // them.
-  providers: [SpaceService, UserRequiredFieldsService],
   styles: `
     .badges {
       display: flex;
@@ -108,8 +117,9 @@ const newRequestID = (): string =>
                 <ion-item
                   tappable
                   [lines]="last ? 'none' : 'inset'"
-                  [routerLink]="spaceUrl(space)"
-                  (click)="open($event, space)"
+                  [routerLink]="['/space', space.type, space.id]"
+                  [state]="{ space: spaceContexts().get(space.id) }"
+                  routerDirection="root"
                 >
                   <ion-icon
                     slot="start"
@@ -159,10 +169,9 @@ const newRequestID = (): string =>
             @if (group.id === 'companies' && showAdd()) {
               <ion-item lines="none" [disabled]="adding()">
                 <ion-input
-                  #nameInput
                   placeholder="New company name"
                   [ngModel]="companyName()"
-                  (ngModelChange)="companyName.set($event)"
+                  (ngModelChange)="companyName.set($event ?? '')"
                   (keyup.enter)="addCompany()"
                   (keyup.escape)="cancelAdd()"
                 />
@@ -204,6 +213,24 @@ const newRequestID = (): string =>
             </ion-text>
           </p>
         }
+      } @else if (recordFailed()) {
+        <ion-card>
+          <ion-item lines="none">
+            <ion-label color="danger" class="ion-text-wrap">
+              Could not load your spaces.
+            </ion-label>
+            <ion-buttons slot="end">
+              <ion-button
+                data-testid="retry-user-record"
+                fill="outline"
+                (click)="retryUserRecord()"
+              >
+                <ion-icon name="refresh-outline" slot="start" />
+                <ion-label>Retry</ion-label>
+              </ion-button>
+            </ion-buttons>
+          </ion-item>
+        </ion-card>
       } @else {
         <ion-card>
           <ion-item lines="none">
@@ -216,9 +243,10 @@ const newRequestID = (): string =>
 })
 export class WorkHomePageComponent {
   private readonly userService = inject(SneatUserService);
-  private readonly spaceService = inject(SpaceService);
+  private readonly sneatApiService = inject(SneatApiService);
   private readonly spaceNavService = inject(SpaceNavService);
   private readonly toastController = inject(ToastController);
+  private readonly alertController = inject(AlertController);
 
   // The user record is the page's only Firestore read: every row, badge and
   // parent name comes from its `spaces` map. Never watch per-space records here.
@@ -234,28 +262,33 @@ export class WorkHomePageComponent {
       : undefined;
   });
 
+  /** The user record failed to load and there is nothing to show. */
+  protected readonly recordFailed = computed(() => {
+    const state = this.userState();
+    return !state?.record && state?.userRecordStatus === 'failed';
+  });
+
+  /**
+   * Router state per row (stable object identities, so routerLink inputs do
+   * not change on every check): the space page starts from the brief instead
+   * of waiting for its own read.
+   */
+  protected readonly spaceContexts = computed(() => {
+    const contexts = new Map<string, ISpaceContext>();
+    for (const group of this.workSpaces()?.groups ?? []) {
+      for (const row of group.rows) {
+        contexts.set(row.id, toSpaceContext(row));
+      }
+    }
+    return contexts;
+  });
+
   protected readonly showAdd = signal(false);
   protected readonly companyName = signal('');
   protected readonly adding = signal(false);
 
-  protected spaceUrl(space: WorkSpaceRow): string {
-    return `/space/${space.type}/${space.id}`;
-  }
-
-  private toContext(space: WorkSpaceRow): ISpaceContext {
-    return {
-      id: space.id,
-      type: space.type,
-      brief: { title: space.title, type: space.type },
-    };
-  }
-
-  protected open(event: Event, space: WorkSpaceRow): void {
-    event.preventDefault();
-    event.stopPropagation();
-    this.spaceNavService
-      .navigateToSpace(this.toContext(space))
-      .catch((err) => this.toast(`Failed to open ${space.title}`, err));
+  protected retryUserRecord(): void {
+    this.userService.retryUserRecordInitialization();
   }
 
   protected startAdd(): void {
@@ -273,8 +306,14 @@ export class WorkHomePageComponent {
       return;
     }
     this.adding.set(true);
-    this.spaceService
-      .createSpace({ type: 'company', title, requestID: newRequestID() })
+    const request: ICreateSpaceRequest = {
+      type: 'company',
+      title,
+      requestID: newRequestID(),
+    };
+    this.sneatApiService
+      .post<ICreateSpaceResponse>('spaces/create_space', request)
+      .pipe(map((response) => spaceContextFromCreated(request, response)))
       .subscribe({
         next: (space) => {
           this.adding.set(false);
@@ -292,12 +331,30 @@ export class WorkHomePageComponent {
   }
 
   protected leave(event: Event, space: WorkSpaceRow): void {
+    // The button sits inside the row's link: keep the click from opening it.
     event.preventDefault();
     event.stopPropagation();
-    if (!confirm(`Are you sure you want to leave "${space.title}"?`)) {
-      return;
-    }
-    this.spaceService.leaveSpace({ spaceID: space.id }).subscribe({
+    this.alertController
+      .create({
+        header: 'Leave space?',
+        message: `Are you sure you want to leave "${space.title}"?`,
+        buttons: [
+          { text: 'Cancel', role: 'cancel' },
+          {
+            text: 'Leave',
+            role: 'destructive',
+            handler: () => this.leaveConfirmed(space),
+          },
+        ],
+      })
+      .then((alert) => alert.present())
+      .catch((err) => this.toast(`Failed to leave ${space.title}`, err));
+  }
+
+  private leaveConfirmed(space: WorkSpaceRow): void {
+    const request: ILeaveSpaceRequest = { spaceID: space.id };
+    // The row disappears when the user record drops the space.
+    this.sneatApiService.post<void>('space/leave_space', request).subscribe({
       error: (err) => this.toast(`Failed to leave ${space.title}`, err),
     });
   }
@@ -309,4 +366,37 @@ export class WorkHomePageComponent {
       .then((t) => t.present())
       .catch(console.error);
   }
+}
+
+function toSpaceContext(space: WorkSpaceRow): ISpaceContext {
+  return {
+    id: space.id,
+    type: space.type,
+    brief: { title: space.title, type: space.type },
+  };
+}
+
+/**
+ * The new space's context from the create_space response, as
+ * @sneat/space-services' SpaceService.createSpace builds it (the response's
+ * record wins; the request fills what the record lacks).
+ */
+function spaceContextFromCreated(
+  request: ICreateSpaceRequest,
+  response: ICreateSpaceResponse,
+): ISpaceContext {
+  const { id, dbo } = response.space;
+  const type = dbo?.type ?? request.type;
+  const title = dbo?.title ?? request.title ?? '';
+  return {
+    id,
+    type,
+    ...(dbo ? { dbo } : {}),
+    brief: {
+      title,
+      type,
+      ...(dbo?.parentSpaceID ? { parentSpaceID: dbo.parentSpaceID } : {}),
+      ...(dbo?.roles ? { roles: dbo.roles } : {}),
+    },
+  };
 }

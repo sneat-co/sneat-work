@@ -79,10 +79,13 @@ test('_redirects owns the landing root, legacy 301s, and app-shell proxies', () 
     rows.find(([from]) => from === '/'),
     ['/', '/landing', '200'],
   );
-  assert.deepEqual(
-    rows.find(([from]) => from === '/landing'),
-    ['/landing', '/', '301'],
-  );
+  for (const p of ['/landing', '/landing/']) {
+    assert.deepEqual(
+      rows.find(([from]) => from === p),
+      [p, '/', '301'],
+      `${p} must 301 home in one hop`,
+    );
+  }
   for (const p of ['/en', '/en/']) {
     assert.deepEqual(
       rows.find(([from]) => from === p),
@@ -221,30 +224,78 @@ test('assemble moves the landing and writes the shell beside it', () => {
   );
 });
 
-test('landing links point at /en/ pages and the same-origin app', () => {
-  const files = [
-    ['src', 'components', 'Header.astro'],
-    ['src', 'components', 'Footer.astro'],
-    ['src', 'layouts', 'BaseLayout.astro'],
-    ['src', 'pages', 'index.astro'],
-    ['src', 'pages', 'en', 'team.astro'],
-    ['src', 'pages', 'en', 'flow.astro'],
-    ['src', 'pages', 'en', 'privacy.astro'],
-    ['public', 'llms.txt'],
+// Every source file under src/ (walked, so a new page or component is covered
+// without editing this test) plus the public text files that carry links.
+const linkSourceFiles = () => {
+  const out = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(astro|ts|mjs|js|md|mdx|html|css)$/.test(entry.name))
+        out.push(full);
+    }
+  };
+  walk(join(root, 'src'));
+  out.push(join(root, 'public', 'llms.txt'));
+  return out;
+};
+
+const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// A link to a legacy landing path, root-relative or absolute on sneat.work.
+// Matches the path only when it ends there (quote, `/`+quote, `?`, `#`,
+// whitespace, `)` or end of text), so /en/<page>/ and longer paths that merely
+// start with it never trip it.
+const legacyLinkPatterns = (page) => {
+  const end = `\\/?(?=["'\`?#\\s)<]|$)`;
+  const p = escapeRegExp(page);
+  return [
+    new RegExp(`https?://(?:www\\.)?sneat\\.work/${p}${end}`, 'm'),
+    new RegExp(`["'\`(]/${p}${end}`, 'm'),
   ];
-  for (const f of files) {
-    const text = read(...f);
+};
+
+test('legacy-link check catches root-relative and absolute links only', () => {
+  const [abs, rel] = legacyLinkPatterns('about/tech-stack');
+  assert.match('const url = "https://sneat.work/about/tech-stack/";', abs);
+  assert.match('see https://sneat.work/about/tech-stack', abs);
+  assert.match('<a href="/about/tech-stack">', rel);
+  assert.match("href: '/about/tech-stack/'", rel);
+  assert.doesNotMatch(
+    'const url = "https://sneat.work/en/about/tech-stack/";',
+    abs,
+  );
+  assert.doesNotMatch('<a href="/en/about/tech-stack/">', rel);
+  const [teamAbs, teamRel] = legacyLinkPatterns('team');
+  assert.doesNotMatch('<a href="/teams/">', teamRel);
+  assert.doesNotMatch('https://sneat.work/teamwork', teamAbs);
+});
+
+test('landing links point at /en/ pages and the same-origin app', () => {
+  const files = linkSourceFiles();
+  assert.ok(
+    files.some((f) =>
+      f.endsWith(join('en', 'about', 'tech-stack', 'index.astro')),
+    ),
+    'the src/ walk must reach nested pages',
+  );
+  for (const file of files) {
+    const text = readFileSync(file, 'utf8');
+    const name = file.slice(root.length);
     assert.doesNotMatch(
       text,
       /app\.sneat\.work/,
-      `${f.join('/')} links app.sneat.work`,
+      `${name} links app.sneat.work`,
     );
     for (const page of LEGACY_LANDING_PATHS) {
-      assert.doesNotMatch(
-        text,
-        new RegExp(`(href=|href: )["']/${page}/?["']`),
-        `${f.join('/')} links the legacy /${page}`,
-      );
+      for (const pattern of legacyLinkPatterns(page)) {
+        assert.doesNotMatch(
+          text,
+          pattern,
+          `${name} links the legacy /${page} (use /en/${page}/)`,
+        );
+      }
     }
   }
 });

@@ -14,7 +14,7 @@
 //
 // Run AFTER `astro build` (writes dist/) and the app build (writes browser/).
 import { access, cp, readFile, rename } from 'node:fs/promises';
-import { sep } from 'node:path';
+import { basename } from 'node:path';
 
 // landings/ sits one level under the monorepo root; nx writes the app build to
 // <root>/dist/apps/work-app/browser.
@@ -56,7 +56,7 @@ await rename(`${DIST}/index.html`, `${DIST}/landing.html`);
 await cp(BROWSER, DIST, {
   recursive: true,
   force: true,
-  filter: (src) => !src.endsWith(`${sep}index.html`),
+  filter: (src) => basename(src) !== 'index.html',
 });
 await cp(`${BROWSER}/index.html`, `${DIST}/app-shell.html`, { force: true });
 
