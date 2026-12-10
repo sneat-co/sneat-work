@@ -305,6 +305,52 @@ describe('login returns to the Work home', () => {
     return router.url;
   };
 
+  describe('same-route navigations (only the query or fragment changes)', () => {
+    // No /elsewhere hop: the router stays on the same route config, where
+    // Angular's default runGuardsAndResolvers ('paramsChange') would skip the
+    // guards (e.g. the side menu's "Please sign in" link to /login while on
+    // /login?returnTo=..., or Back/Forward between /login URLs).
+    const go = async (url: string): Promise<string> => {
+      const router = TestBed.inject(Router);
+      await router.navigateByUrl(url);
+      return router.url;
+    };
+
+    it('normalises every /login visit', async () => {
+      expect(await go('/login?returnTo=%2Fmy')).toBe('/login?returnTo=%2Fmy');
+      expect(await go('/login')).toBe('/login?returnTo=%2Fmain');
+      expect(await go('/login#/space/company/acme')).toBe(
+        '/login?returnTo=%2Fspace%2Fcompany%2Facme',
+      );
+      // sneatAuthGuard's redirect from /main while already on /login.
+      expect(await go('/login#/main')).toBe('/login?returnTo=%2Fmain');
+      expect(await go('/login?returnTo=%2Fen%2Fteam%2F')).toBe(
+        '/login?returnTo=%2Fmain',
+      );
+      expect(await go('/login?mode=sign-up')).toBe(
+        '/login?mode=sign-up&returnTo=%2Fmain',
+      );
+    });
+
+    it('normalises every /sso visit', async () => {
+      expect(await go('/sso')).toBe('/sso');
+      expect(await go('/sso?returnTo=%2Fmain')).toBe('/sso');
+      expect(await go('/sso?returnTo=%2Fspace%2Fcompany%2Facme')).toBe(
+        '/sso?returnTo=%2Fspace%2Fcompany%2Facme',
+      );
+      expect(await go('/sso?returnTo=%2Flogin')).toBe('/sso');
+    });
+
+    it('normalises every email-link visit', async () => {
+      expect(await go('/sign-in-from-email-link?oobCode=c1')).toBe(
+        '/sign-in-from-email-link?oobCode=c1',
+      );
+      expect(
+        await go('/sign-in-from-email-link?oobCode=c2&returnTo=%2Flogin'),
+      ).toBe('/sign-in-from-email-link?oobCode=c2');
+    });
+  });
+
   it('signed-out lands on /login with returnTo=/main', async () => {
     expect(await navigate('/signed-out')).toBe('/login?returnTo=%2Fmain');
   });
@@ -538,10 +584,10 @@ describe('login returns to the Work home', () => {
       emailLinkKeepsWorkReturnTo,
     );
     for (const path of ['login', 'sso', 'sign-in-from-email-link']) {
-      expect(
-        typeof guarded.find((r) => r.path === path)?.loadComponent,
-        path,
-      ).toBe('function');
+      const route = guarded.find((r) => r.path === path);
+      expect(typeof route?.loadComponent, path).toBe('function');
+      // Guards re-run when only the query or fragment changes.
+      expect(route?.runGuardsAndResolvers, path).toBe('always');
     }
     // Other auth routes are untouched.
     const isGuarded = (r: Route) =>

@@ -74,8 +74,11 @@ on:
 permissions:
   contents: read
 
+# One group for every ref: a workflow_dispatch on another branch deploys the
+# same two production Workers, so runs must never interleave. Queued, never
+# cancelled mid-deploy.
 concurrency:
-  group: deploy-landings-${{ github.ref }}
+  group: deploy-landings
   cancel-in-progress: false
 
 jobs:
@@ -114,6 +117,17 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: |
+          # Missing configuration is reported as such, not mistaken for a
+          # failed lookup. CLOUDFLARE_ACCOUNT_ID is an org-level Actions
+          # VARIABLE (vars.*), CLOUDFLARE_API_TOKEN an org-level SECRET.
+          missing=""
+          [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || missing="$missing CLOUDFLARE_ACCOUNT_ID (org Actions variable)"
+          [ -n "$CLOUDFLARE_API_TOKEN" ] || missing="$missing CLOUDFLARE_API_TOKEN (org Actions secret)"
+          if [ -n "$missing" ]; then
+            echo "::error::Not configured for this repository:${missing}. Stopping before any deploy."
+            exit 1
+          fi
+
           # keep=true (re-attach app.sneat.work to sneat-work in the next
           # step) only while sneat-work still owns it. Once anything else
           # does -- the redirect Worker, or nothing (detached, or a Zone

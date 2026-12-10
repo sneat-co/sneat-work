@@ -236,12 +236,23 @@ const WORK_AUTH_GUARDS: ReadonlyMap<string, CanActivateFn> = new Map([
 /**
  * auth-ui's routes with Work's post-sign-in targets: the login page defaults
  * to /main, and the SSO and email-link pages keep only usable targets.
+ *
+ * `runGuardsAndResolvers: 'always'`: these routes have no path parameters, so
+ * Angular's default ('paramsChange') would skip the guard when only the query
+ * or fragment changes on the same route, e.g. the menu's link to /login while
+ * on /login?returnTo=..., sneatAuthGuard's /login#/main while on /login, or
+ * Back/Forward between /login URLs. Re-running cannot loop: each guard
+ * returns `true` for the URL it redirects to.
  */
 export function withWorkLoginDefaults(routes: readonly Route[]): Route[] {
   return routes.map((route) => {
     const guard = WORK_AUTH_GUARDS.get(route.path ?? '');
     return guard
-      ? { ...route, canActivate: [...(route.canActivate ?? []), guard] }
+      ? {
+          ...route,
+          runGuardsAndResolvers: 'always',
+          canActivate: [...(route.canActivate ?? []), guard],
+        }
       : route;
   });
 }

@@ -74,14 +74,21 @@ npx wrangler deploy --config wrangler.jsonc
 Or via CI: the **Deploy landing (Cloudflare)** GitHub Action
 (`.github/workflows/deploy-landings.yml`; on push to `main` and
 `workflow_dispatch`), which also deploys the `app.sneat.work` redirect Worker
-(see [`app.sneat.work` — redirect only](#appsneatwork--redirect-only)). It needs two
-repository secrets:
+(see [`app.sneat.work` — redirect only](#appsneatwork--redirect-only)). It runs
+on every push to `main` that touches what the deployed bundle is built from
+(`landings/**`, `apps/**`, `libs/**`, the root `package.json`, `pnpm-lock.yaml`,
+`pnpm-workspace.yaml`, `nx.json`, `tsconfig.base.json`, or the workflow
+itself), and on demand. Runs share one concurrency group across all refs and
+queue rather than cancel. Its Cloudflare configuration is org-level, so the
+repository needs none of its own:
 
-- `CLOUDFLARE_API_TOKEN` — Workers Scripts:Edit (+ Zone:DNS:Edit if you want CI
-  to (re)attach custom domains)
-- `CLOUDFLARE_ACCOUNT_ID`
+- `CLOUDFLARE_API_TOKEN` — org Actions **secret**: Workers Scripts:Edit (+
+  Zone:DNS:Edit if CI must (re)attach custom domains)
+- `CLOUDFLARE_ACCOUNT_ID` — org Actions **variable** (`vars.*`; an identifier,
+  not a secret)
 
-Once the secrets exist you can switch the trigger to `push` on `landings/**`.
+If either is empty for this repository, the job stops with an error before
+deploying anything.
 
 ---
 
