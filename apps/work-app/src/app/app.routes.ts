@@ -75,8 +75,8 @@ const AUTH_FLOW_PATH =
  * user on the login page's spinner.
  *
  * Checked on the parsed, percent-decoded pathname, as the login page
- * navigates to `pathname + search`, so `/main/../login` or `/%6Cogin` cannot
- * slip through.
+ * navigates to `pathname + search`, so `/main/../login`, `/%6Cogin` or
+ * `/sso/callback;x=1` cannot slip through.
  */
 export function isWorkReturnPath(value: unknown): value is string {
   if (!isAuthReturnPath(value)) {
@@ -84,9 +84,13 @@ export function isWorkReturnPath(value: unknown): value is string {
   }
   let path: string;
   try {
-    path = decodeURIComponent(
-      new URL(value, 'https://sneat.invalid').pathname,
-    ).replace(/\/+$/, '');
+    path = decodeURIComponent(new URL(value, 'https://sneat.invalid').pathname)
+      // Angular matrix parameters (`/sso/callback;x=1`) belong to their
+      // segment; the router would still match `callback`.
+      .split('/')
+      .map((segment) => segment.split(';')[0])
+      .join('/')
+      .replace(/\/+$/, '');
   } catch {
     return false;
   }
@@ -172,16 +176,74 @@ export const loginReturnsToWorkHome: CanActivateFn = (route) => {
   });
 };
 
-/** auth-ui's routes with the Work-home default on its `login` route. */
+/**
+ * A guard that removes the `returnTo` query parameter unless `keep` accepts
+ * it, keeping the rest of the URL. Only for top-level routes.
+ */
+function keepsReturnToOnlyIf(
+  keep: (returnTo: string) => boolean,
+): CanActivateFn {
+  return (route) => {
+    const returnTo: unknown = route.queryParams['returnTo'];
+    if (
+      returnTo === undefined ||
+      (typeof returnTo === 'string' && keep(returnTo))
+    ) {
+      return true;
+    }
+    const queryParams = { ...route.queryParams };
+    delete queryParams['returnTo'];
+    return inject(Router).createUrlTree(
+      ['/', ...route.url.map((segment) => segment.path)],
+      { queryParams, fragment: route.fragment ?? undefined },
+    );
+  };
+}
+
+/**
+ * On auth-ui's Company SSO page (`/sso`), keeps only an explicit Work
+ * destination as `returnTo`.
+ *
+ * Its SsoLoginPageComponent sends a regular sign-in for a domain without SSO
+ * to `returnTo` when one is given, and to `/sso/setup?domain=<domain>` (SSO
+ * onboarding) only when it is not. The login page's "Sign in with Company SSO"
+ * button forwards the login page's `returnTo`, which loginReturnsToWorkHome
+ * defaults to `/main`; kept, that default would make SSO setup unreachable.
+ * So `/main` (the default, and where no `returnTo` ends anyway: the SSO
+ * callback falls back to `/`, which redirects to /main) and anything that is
+ * not a Work destination (isWorkReturnPath) are dropped; a deep link such as
+ * `/space/company/acme` stays.
+ */
+export const ssoKeepsExplicitReturnTo: CanActivateFn = keepsReturnToOnlyIf(
+  (returnTo) => isWorkReturnPath(returnTo) && returnTo !== SIGNED_IN_HOME,
+);
+
+/**
+ * On auth-ui's email-link sign-in page, keeps `returnTo` only when it is a
+ * Work destination. The page navigates to `returnTo ?? '/'` after signing in,
+ * so an unusable target (a sign-in step, a landing page) is dropped and the
+ * user lands on the home (`/` redirects to /main).
+ */
+export const emailLinkKeepsWorkReturnTo: CanActivateFn =
+  keepsReturnToOnlyIf(isWorkReturnPath);
+
+const WORK_AUTH_GUARDS: ReadonlyMap<string, CanActivateFn> = new Map([
+  ['login', loginReturnsToWorkHome],
+  ['sso', ssoKeepsExplicitReturnTo],
+  ['sign-in-from-email-link', emailLinkKeepsWorkReturnTo],
+]);
+
+/**
+ * auth-ui's routes with Work's post-sign-in targets: the login page defaults
+ * to /main, and the SSO and email-link pages keep only usable targets.
+ */
 export function withWorkLoginDefaults(routes: readonly Route[]): Route[] {
-  return routes.map((route) =>
-    route.path === 'login'
-      ? {
-          ...route,
-          canActivate: [...(route.canActivate ?? []), loginReturnsToWorkHome],
-        }
-      : route,
-  );
+  return routes.map((route) => {
+    const guard = WORK_AUTH_GUARDS.get(route.path ?? '');
+    return guard
+      ? { ...route, canActivate: [...(route.canActivate ?? []), guard] }
+      : route;
+  });
 }
 
 export const appRoutes: Route[] = [

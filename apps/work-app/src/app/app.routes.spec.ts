@@ -14,7 +14,9 @@ import {
   appRoutes,
   isWorkReturnPath,
   LOGIN_REDIRECT_INTENT_KEY,
+  emailLinkKeepsWorkReturnTo,
   loginReturnsToWorkHome,
+  ssoKeepsExplicitReturnTo,
   WORK_APP_ROUTE_PREFIXES,
   workAppRoutes,
   withWorkLoginDefaults,
@@ -93,24 +95,52 @@ describe('sneat.work serves the app shell for every app route', () => {
 });
 
 describe('unrouted app paths', () => {
-  // The real route list, with lazy pages and guards swapped for a blank page
-  // so the router resolves URLs without loading features or auth.
-  const blank = (routes: readonly Route[]): Route[] =>
-    routes.map((route) =>
-      route.redirectTo !== undefined
-        ? route
-        : {
-            path: route.path,
-            ...(route.pathMatch ? { pathMatch: route.pathMatch } : {}),
-            component: BlankPageComponent,
-          },
+  // The real route tree, including lazy children (loadChildren is resolved),
+  // with pages, guards and providers swapped for a blank page so the router
+  // resolves URLs without rendering features or checking auth. Keeping the
+  // child structure means a wildcard added inside the space routes later
+  // would shadow auth-ui's space-scoped routes here too.
+  const blank = async (routes: readonly Route[]): Promise<Route[]> =>
+    Promise.all(
+      routes.map(async (route): Promise<Route> => {
+        if (route.redirectTo !== undefined) {
+          return route;
+        }
+        let children = route.children;
+        if (route.loadChildren) {
+          const loaded: unknown = await route.loadChildren();
+          if (!Array.isArray(loaded)) {
+            throw new Error(`/${route.path}: loadChildren is not a Route[]`);
+          }
+          children = loaded as Route[];
+        }
+        const hasPage = !!(route.component || route.loadComponent);
+        return {
+          path: route.path,
+          ...(route.pathMatch ? { pathMatch: route.pathMatch } : {}),
+          ...(route.outlet ? { outlet: route.outlet } : {}),
+          ...(hasPage || !children ? { component: BlankPageComponent } : {}),
+          ...(children ? { children: await blank(children) } : {}),
+        };
+      }),
     );
 
-  beforeEach(() => {
+  beforeEach(async () => {
     TestBed.configureTestingModule({
-      providers: [provideRouter(blank(workAppRoutes()))],
+      providers: [provideRouter(await blank(workAppRoutes()))],
     });
   });
+
+  /** The primary-outlet route config paths the router activated. */
+  const activatedPaths = (): string[] => {
+    const paths: string[] = [];
+    let node = TestBed.inject(Router).routerState.snapshot.root.firstChild;
+    while (node) {
+      if (node.routeConfig?.path) paths.push(node.routeConfig.path);
+      node = node.firstChild;
+    }
+    return paths;
+  };
 
   const navigate = async (url: string): Promise<string> => {
     const router = TestBed.inject(Router);
@@ -139,6 +169,8 @@ describe('unrouted app paths', () => {
       '/spaces',
       '/space',
       '/space/company',
+      '/space/company/acme/nope',
+      '/space/company/acme/lists/nope',
       '/main/nope',
       '/my/nope',
       '/nope',
@@ -151,13 +183,40 @@ describe('unrouted app paths', () => {
     for (const url of [
       '/main',
       '/my',
-      '/space/company/acme',
+      '/space/company/acme/lists',
+      '/space/team/devs/list/buy/l1',
       '/spaces/acme/settings/sso',
       '/sso/setup',
       '/sign-in-from-email-link',
     ]) {
       expect(await navigate(url), url).toBe(url);
     }
+    // A space opens on its lists (the space routes' own '' redirect).
+    expect(await navigate('/space/company/acme')).toBe(
+      '/space/company/acme/lists',
+    );
+  });
+
+  it("routes auth-ui's pages to auth-ui, not to the space routes or **", async () => {
+    for (const [url, path] of [
+      [
+        '/space/company/acme/settings/sso',
+        'space/:spaceType/:spaceID/settings/sso',
+      ],
+      ['/spaces/acme/settings/sso', 'spaces/:spaceID/settings/sso'],
+      ['/sso', 'sso'],
+      ['/sso/callback', 'sso/callback'],
+      ['/sso/setup', 'sso/setup'],
+      ['/login', 'login'],
+    ]) {
+      expect(await navigate(url), url).toBe(url);
+      expect(activatedPaths(), url).toEqual([path]);
+    }
+  });
+
+  it('routes space pages through the lazy space routes', async () => {
+    await navigate('/space/company/acme/lists');
+    expect(activatedPaths()).toEqual(['space/:spaceType/:spaceID', 'lists']);
   });
 });
 
@@ -171,6 +230,10 @@ describe('isWorkReturnPath', () => {
       '/space/team/devs/lists',
       '/spaces/acme/settings/sso',
       '/sso/setup',
+      '/sso/setup?domain=acme.com',
+      // Matrix parameters are ignored, not rejected.
+      '/main;x=1',
+      '/space;a=1/company/acme',
     ]) {
       expect(isWorkReturnPath(path), path).toBe(true);
     }
@@ -195,6 +258,11 @@ describe('isWorkReturnPath', () => {
       // Normalised and decoded before the check, as the login page navigates.
       '/main/../login',
       '/%6Cogin',
+      // Matrix parameters are stripped per segment before the check.
+      '/sso/callback;x=1',
+      '/sso;x=1',
+      '/login;x=1',
+      '/signed-out;a=b/',
       '/%2F%2Fevil.com',
       // Unsafe for the login page itself.
       '//evil.com',
@@ -219,6 +287,8 @@ describe('login returns to the Work home', () => {
           ...appRoutes.filter((r) => r.path === 'signed-out'),
           ...withWorkLoginDefaults([
             { path: 'login', component: BlankPageComponent },
+            { path: 'sso', component: BlankPageComponent },
+            { path: 'sign-in-from-email-link', component: BlankPageComponent },
           ]),
         ]),
       ],
@@ -387,16 +457,97 @@ describe('login returns to the Work home', () => {
     });
   });
 
-  it("guards @sneat/auth-ui's real login route", () => {
-    const login = withWorkLoginDefaults(authRoutes).find(
-      (r) => r.path === 'login',
+  describe('Company SSO (/sso) keeps only an explicit Work target', () => {
+    it('drops the default /main, so an unconfigured domain goes on to SSO setup', async () => {
+      // auth-ui's SsoLoginPageComponent prefers returnTo over
+      // /sso/setup?domain=<domain>; the login page's SSO button forwards the
+      // login page's returnTo, which the login guard defaults to /main.
+      expect(await navigate('/login')).toBe('/login?returnTo=%2Fmain');
+      expect(await navigate('/sso?returnTo=%2Fmain')).toBe('/sso');
+      expect(await navigate('/sso?domain=acme.com&returnTo=%2Fmain#x')).toBe(
+        '/sso?domain=acme.com#x',
+      );
+    });
+
+    it('keeps an explicit deep link', async () => {
+      for (const url of [
+        '/sso',
+        '/sso?returnTo=%2Fspace%2Fcompany%2Facme',
+        '/sso?returnTo=%2Fmy%3Ftab%3D1',
+        '/sso?returnTo=%2Fsso%2Fsetup%3Fdomain%3Dacme.com',
+      ]) {
+        expect(await navigate(url), url).toBe(url);
+      }
+    });
+
+    it('drops a returnTo that is not a Work destination', async () => {
+      for (const returnTo of [
+        '/login',
+        '/signed-out',
+        '/sso',
+        '/en/team/',
+        '/',
+        '//evil.com',
+        '/sso/callback;x=1',
+      ]) {
+        expect(
+          await navigate(`/sso?returnTo=${encodeURIComponent(returnTo)}`),
+          returnTo,
+        ).toBe('/sso');
+      }
+      expect(await navigate('/sso?returnTo=%2Fmy&returnTo=%2Fmain')).toBe(
+        '/sso',
+      );
+    });
+  });
+
+  describe('email-link sign-in keeps only a Work target', () => {
+    it('keeps a Work destination, /main included, and the link parameters', async () => {
+      for (const url of [
+        '/sign-in-from-email-link?oobCode=c1&returnTo=%2Fmain',
+        '/sign-in-from-email-link?oobCode=c1&returnTo=%2Fspace%2Fteam%2Fdevs',
+        '/sign-in-from-email-link?oobCode=c1',
+      ]) {
+        expect(await navigate(url), url).toBe(url);
+      }
+    });
+
+    it('drops a sign-in step or landing page as returnTo', async () => {
+      for (const returnTo of [
+        '/login',
+        '/en/team/',
+        '/sign-in-from-email-link',
+      ]) {
+        expect(
+          await navigate(
+            `/sign-in-from-email-link?oobCode=c1&returnTo=${encodeURIComponent(returnTo)}`,
+          ),
+          returnTo,
+        ).toBe('/sign-in-from-email-link?oobCode=c1');
+      }
+    });
+  });
+
+  it("guards @sneat/auth-ui's real login, SSO and email-link routes", () => {
+    const guarded = withWorkLoginDefaults(authRoutes);
+    const guardOf = (path: string) =>
+      guarded.find((r) => r.path === path)?.canActivate;
+    expect(guardOf('login')).toContain(loginReturnsToWorkHome);
+    expect(guardOf('sso')).toContain(ssoKeepsExplicitReturnTo);
+    expect(guardOf('sign-in-from-email-link')).toContain(
+      emailLinkKeepsWorkReturnTo,
     );
-    expect(login?.canActivate).toContain(loginReturnsToWorkHome);
-    expect(typeof login?.loadComponent).toBe('function');
+    for (const path of ['login', 'sso', 'sign-in-from-email-link']) {
+      expect(
+        typeof guarded.find((r) => r.path === path)?.loadComponent,
+        path,
+      ).toBe('function');
+    }
     // Other auth routes are untouched.
-    const others = withWorkLoginDefaults(authRoutes).filter(
-      (r) => r.path !== 'login',
+    const isGuarded = (r: Route) =>
+      ['login', 'sso', 'sign-in-from-email-link'].includes(r.path ?? '');
+    expect(guarded.filter((r) => !isGuarded(r))).toEqual(
+      authRoutes.filter((r) => !isGuarded(r)),
     );
-    expect(others).toEqual(authRoutes.filter((r) => r.path !== 'login'));
   });
 });

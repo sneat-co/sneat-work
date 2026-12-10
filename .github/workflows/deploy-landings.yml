@@ -57,10 +57,19 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    # Everything the deployed bundle is built from: the landing, the app and
+    # its libs, the repo-root workspace that pins the app's dependencies and
+    # build config, and this workflow itself.
     paths:
       - landings/**
       - apps/**
       - libs/**
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - nx.json
+      - tsconfig.base.json
+      - .github/workflows/deploy-landings.yml
 
 permissions:
   contents: read
