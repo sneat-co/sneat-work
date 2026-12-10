@@ -20,9 +20,9 @@ name: Deploy landing (Cloudflare)
 #      custom domains with override_scope, so a domain missing from the
 #      deploy is DETACHED from the Worker. Until the cutover, app.sneat.work
 #      is attached to `sneat-work`; dropping it here would leave
-#      app.sneat.work with no Worker. So, unless app.sneat.work already
-#      belongs to the redirect Worker, this deploy adds
-#      `--domain app.sneat.work` and keeps it (serving the new bundle too).
+#      app.sneat.work with no Worker. So, only while `sneat-work` still owns
+#      app.sneat.work, this deploy adds `--domain app.sneat.work` and keeps
+#      it (serving the new bundle too).
 #   3. Deploy the redirect Worker, which takes app.sneat.work over
 #      (non-interactive wrangler sets override_existing_origin). It starts
 #      301ing only now, when sneat.work already serves the new bundle.
@@ -33,10 +33,11 @@ name: Deploy landing (Cloudflare)
 #   - build/tests fail: nothing deploys.
 #   - the domain lookup: step 2 keeps app.sneat.work only when Cloudflare
 #     says `sneat-work` owns it. If the API lookup fails (its token permission
-#     is expected, not verified), app.sneat.work itself is probed: a 301 to
-#     https://sneat.work/ means the redirect already has it, so it is not
-#     taken back; anything else keeps it on `sneat-work` for this deploy and
-#     step 3 moves it as usual.
+#     is expected, not verified), app.sneat.work itself is probed: a 301/308
+#     to https://sneat.work means the redirect already has it, so it is not
+#     taken back; a 200 means `sneat-work` still serves it, so it is kept and
+#     step 3 moves it as usual; any other answer stops the job before
+#     anything deploys.
 #   - step 2 fails: the redirect Worker is not deployed. Before the upload,
 #     both hosts keep serving what they served before; at the custom-domain
 #     step (wrangler uploads the version first), sneat.work may already serve
@@ -121,8 +122,13 @@ jobs:
             probe="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 15 https://app.sneat.work/ || true)"
             echo "::warning::Cloudflare lookup failed; app.sneat.work answers: ${probe:-<no answer>}"
             case "$probe" in
-              "301 https://sneat.work/"*) keep=false ;;
-              *) keep=true ;;
+              "301 https://sneat.work"|"301 https://sneat.work/"*|"308 https://sneat.work"|"308 https://sneat.work/"*)
+                keep=false ;;
+              "200 "|"200")
+                keep=true ;;
+              *)
+                echo "::error::Cloudflare lookup failed and app.sneat.work answered '${probe:-<no answer>}'; stopping before any deploy rather than risk re-attaching app.sneat.work to sneat-work."
+                exit 1 ;;
             esac
           fi
           echo "keep=${keep}" >> "$GITHUB_OUTPUT"
@@ -134,7 +140,7 @@ jobs:
           KEEP_APP_DOMAIN: ${{ steps.app_domain.outputs.keep }}
         run: |
           args=(--config wrangler.jsonc)
-          if [ "$KEEP_APP_DOMAIN" != "false" ]; then
+          if [ "$KEEP_APP_DOMAIN" = "true" ]; then
             # Not detached by override_scope; the redirect Worker takes it
             # over in the next step.
             args+=(--domain app.sneat.work)

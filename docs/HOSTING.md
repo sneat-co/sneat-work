@@ -214,8 +214,9 @@ pinned wrangler):
 2. **Look up `app.sneat.work`** (`GET /accounts/<id>/workers/domains?hostname=app.sneat.work`).
    It is kept on `sneat-work` in the next step only while Cloudflare says
    `sneat-work` owns it. If the API lookup fails, `app.sneat.work` itself is
-   probed: a 301 to `https://sneat.work/` means it is already redirected and
-   is never taken back; any other answer keeps it on `sneat-work`.
+   probed: a 301/308 to `https://sneat.work` means it is already redirected
+   and is never taken back; a 200 means `sneat-work` still serves it, so it is
+   kept; any other answer stops the job before anything deploys.
 3. **Deploy `sneat-work`** (the new bundle on `sneat.work`). wrangler publishes
    custom domains with `override_scope`, so a domain missing from the deploy is
    detached. While `app.sneat.work` is still on `sneat-work` (the cutover run),
@@ -236,7 +237,7 @@ Failure modes — none leaves `app.sneat.work` sending users to an old
 | Fails at | Result |
 |----------|--------|
 | 1 build/tests | Nothing deploys. |
-| 2 lookup | `app.sneat.work` is kept on `sneat-work` only while Cloudflare says `sneat-work` owns it. If the API lookup fails, `app.sneat.work` is probed: a 301 to `https://sneat.work/` means it is already redirected and is never taken back; otherwise step 3 keeps it and step 4 moves it as usual. |
+| 2 lookup | `app.sneat.work` is kept on `sneat-work` only while Cloudflare says `sneat-work` owns it. If the API lookup fails, `app.sneat.work` is probed: a 301/308 to `https://sneat.work` means it is already redirected and is never taken back; a 200 means step 3 keeps it and step 4 moves it as usual; any other answer fails the job before anything deploys (re-run once Cloudflare answers). |
 | 3 `sneat-work` deploy | The redirect is not deployed. Failing before the upload: both hosts keep serving what they served before. Failing at the custom-domain step (wrangler uploads the version first): `sneat.work` may already serve the new bundle, and `app.sneat.work` keeps its previous owner, so it serves the new bundle too or 301s to it. |
 | 4 redirect deploy | `sneat.work` has the new bundle. Cutover run: `app.sneat.work` is still on `sneat-work` and serves the same new bundle (no 301 yet). Later runs: the previous redirect Worker keeps 301ing to the new `sneat.work`. Re-run the workflow. |
 | 5 smoke | Both are live and the job is red; investigate, `wrangler rollback` per Worker if needed. |
