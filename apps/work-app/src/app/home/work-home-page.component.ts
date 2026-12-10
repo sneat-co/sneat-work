@@ -194,8 +194,10 @@ const newRequestID = (): string =>
         @if (workSpaces.otherSpacesCount) {
           <p class="ion-padding-horizontal">
             <ion-text color="medium">
-              Your {{ workSpaces.otherSpacesCount }} personal, family and club
-              space{{ workSpaces.otherSpacesCount === 1 ? ' is' : 's are' }} in
+              {{ workSpaces.otherSpacesCount }} other space{{
+                workSpaces.otherSpacesCount === 1 ? '' : 's'
+              }}
+              (personal, family, clubs) not shown here — open them in
               <a href="https://sneat.app" target="_blank" rel="noopener"
                 >Sneat.app</a
               >.

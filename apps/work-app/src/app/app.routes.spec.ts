@@ -18,9 +18,7 @@ describe('appRoutes', () => {
   });
 
   it('mounts the space-scoped routes lazily', () => {
-    const space = appRoutes.find(
-      (r) => r.path === 'space/:spaceType/:spaceID',
-    );
+    const space = appRoutes.find((r) => r.path === 'space/:spaceType/:spaceID');
     expect(space).toBeDefined();
     expect(typeof space?.loadChildren).toBe('function');
   });
