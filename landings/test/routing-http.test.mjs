@@ -119,7 +119,7 @@ test(
       try {
         await waitForServer(`${base}/`, child);
       } catch (error) {
-        throw new Error(`${error.message}\n${logs}`);
+        throw new Error(`${error.message}\n${logs}`, { cause: error });
       }
 
       const get = async (path) => {
