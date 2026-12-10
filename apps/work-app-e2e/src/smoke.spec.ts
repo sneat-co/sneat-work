@@ -15,7 +15,8 @@ test('app boots and redirects unauthenticated user to login', async ({
   // Angular bootstrapped and rendered the app shell.
   await expect(page.locator('work-root')).toBeAttached();
 
-  // Bootstrap + router + auth all work: root redirects to the login route.
+  // Bootstrap + router + auth all work: the dev server serves the app at `/`
+  // (no landing), which redirects to /main, whose guard sends to login.
   await page.waitForURL(/login/, { timeout: 20_000 });
 
   expect(pageErrors, `uncaught page errors:\n${pageErrors.join('\n')}`).toEqual(

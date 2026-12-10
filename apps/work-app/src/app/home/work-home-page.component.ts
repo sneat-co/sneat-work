@@ -37,7 +37,7 @@ const newRequestID = (): string =>
 
 // Authenticated landing page for Sneat Work: only the user's WORK spaces,
 // grouped as "My companies" and "My teams". Family/personal spaces and club
-// squads live in sneat.app / Sneat.club and are only counted here.
+// squads live in Sneat App / Sneat.club and are only counted here.
 //
 // One Firestore read: everything comes from the user record. Product badges
 // (e.g. a company registered by GameTable) render from the space brief's
@@ -85,7 +85,7 @@ const newRequestID = (): string =>
         <ion-buttons slot="start">
           <ion-menu-button />
         </ion-buttons>
-        <ion-title>Sneat.work</ion-title>
+        <ion-title>Sneat Work</ion-title>
       </ion-toolbar>
     </ion-header>
     <ion-content>
@@ -199,7 +199,7 @@ const newRequestID = (): string =>
               }}
               (personal, family, clubs) not shown here — open them in
               <a href="https://sneat.app" target="_blank" rel="noopener"
-                >Sneat.app</a
+                >Sneat App</a
               >.
             </ion-text>
           </p>

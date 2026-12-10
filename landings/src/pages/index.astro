@@ -3,9 +3,10 @@ import BaseLayout from "../layouts/BaseLayout.astro";
 import ServiceCard from "../components/ServiceCard.astro";
 
 // Sneat.work — the professional side of the Sneat platform. A modular workspace
-// for teams, customers, operations and the work itself. Team (at /team/, the
-// merged former Sneat.team) is the people/organisation foundation; Flow (/flow/)
-// is one module (powered by SpecsCore). The authenticated app: app.sneat.work.
+// for teams, customers, operations and the work itself. Team (at /en/team/, the
+// merged former Sneat.team) is the people/organisation foundation; Flow (/en/flow/)
+// is one module (powered by SpecsCore). The authenticated app is root-mounted on
+// the same origin (signed-in home: /main).
 // Positioning source of truth:
 // sneat-co/backstage → spec/ideas/sneat-work.md and
 // marketing/brand-strategy/sneat-work-capabilities-and-flow.md
@@ -61,8 +62,8 @@ const groups = [
 
 // Honest module map. Status ∈ available | emerging(=in development) | planned | research.
 const modules = [
-  { name: "Team", status: "emerging", text: "Organisations, members, roles, access.", href: "/team/" },
-  { name: "Flow", status: "emerging", text: "Work from idea to delivery.", href: "/flow/" },
+  { name: "Team", status: "emerging", text: "Organisations, members, roles, access.", href: "/en/team/" },
+  { name: "Flow", status: "emerging", text: "Work from idea to delivery.", href: "/en/flow/" },
   { name: "Priorities", status: "emerging", text: "What to work on next — powered by Prioritarius.", href: "https://prioritarius.com" },
   { name: "AI assistance", status: "research", text: "Permission-aware, in context." },
   { name: "Contacts", status: "planned", text: "Colleagues, customers, suppliers." },
@@ -99,9 +100,9 @@ const statusLabel = {
       </p>
 
       <div class="cta-row">
-        <a class="btn btn-primary" href="/team/">Explore Team →</a>
-        <a class="btn btn-secondary" href="/flow/">Explore Flow</a>
-        <a class="btn btn-ghost" href="https://app.sneat.work">Open the app</a>
+        <a class="btn btn-primary" href="/en/team/">Explore Team →</a>
+        <a class="btn btn-secondary" href="/en/flow/">Explore Flow</a>
+        <a class="btn btn-ghost" href="/main">Open the app</a>
       </div>
 
       <p class="microcopy">
@@ -160,8 +161,8 @@ const statusLabel = {
           here, at <strong>sneat.work/team</strong>.)
         </p>
         <div class="cta-row-left">
-          <a class="btn btn-primary" href="/team/">Explore Team →</a>
-          <a class="btn btn-secondary" href="https://app.sneat.work">Open the app</a>
+          <a class="btn btn-primary" href="/en/team/">Explore Team →</a>
+          <a class="btn btn-secondary" href="/main">Open the app</a>
         </div>
       </div>
       <ul class="team-list">
@@ -292,8 +293,8 @@ const statusLabel = {
         begin.
       </p>
       <div class="cta-row center">
-        <a class="btn btn-primary" href="/team/">Explore Team →</a>
-        <a class="btn btn-secondary" href="https://app.sneat.work">Open the app</a>
+        <a class="btn btn-primary" href="/en/team/">Explore Team →</a>
+        <a class="btn btn-secondary" href="/main">Open the app</a>
       </div>
     </div>
   </section>

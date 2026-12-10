@@ -1,18 +1,18 @@
 ---
-import BaseLayout from "../layouts/BaseLayout.astro";
-import ServiceCard from "../components/ServiceCard.astro";
+import BaseLayout from "../../layouts/BaseLayout.astro";
+import ServiceCard from "../../components/ServiceCard.astro";
 // LOCAL COPY of @sneat/astro's PricingTiers, pending that package's
 // npm publish — see the banner comment in ../data/pricing.ts for the
 // full rationale and the swap-over TODO.
-import PricingTiers from "../components/PricingTiers.astro";
-import { sneatWorkPricing, sneatWorkPricingContactLine } from "../data/pricing";
+import PricingTiers from "../../components/PricingTiers.astro";
+import { sneatWorkPricing, sneatWorkPricingContactLine } from "../../data/pricing";
 
 // Team — a foundational module of Sneat.work. Migrated and reframed from the
 // former standalone Sneat.team site: team rituals are the current wedge; Team
 // grows into the people-and-organisation layer of Sneat.work.
-// App: https://app.sneat.work · sport teams live in Sneat.club.
+// App: https://sneat.work/main · sport teams live in Sneat.club.
 
-const APP_URL = "https://app.sneat.work";
+const APP_URL = "/main";
 
 // The rituals wedge — the strongest content preserved from Sneat.team.
 const rituals = [

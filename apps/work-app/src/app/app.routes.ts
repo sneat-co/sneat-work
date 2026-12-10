@@ -3,11 +3,18 @@ import { sneatAuthGuard } from '@sneat/auth-core';
 
 export const appRoutes: Route[] = [
   {
-    // Authenticated landing: lists the user's spaces. Unauthenticated visitors
-    // are redirected to /login by the auth guard. Replaces the previous
-    // redirectTo:'login', which bounced signed-in users back to the login page.
+    // sneat.work/ is the public landing (a full page load never reaches the
+    // app at `/`), so the signed-in home lives at /main, as in sneat-app.
+    // In-app navigation to '/' (e.g. @sneat/auth-ui's post-login fallback)
+    // lands on /main.
     path: '',
     pathMatch: 'full',
+    redirectTo: 'main',
+  },
+  {
+    // Signed-in home: lists the user's work spaces. Unauthenticated visitors
+    // are redirected to /login by the auth guard.
+    path: 'main',
     loadComponent: () =>
       import('./home/work-home-page.component').then(
         (m) => m.WorkHomePageComponent,

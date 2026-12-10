@@ -37,7 +37,7 @@ export const PRODUCT_BADGES: Readonly<Record<string, string>> = {
 
 /**
  * A team carrying this marker is a sports squad of a club — it belongs to
- * Sneat.club, not Sneat.work. Child teams inherit their parent's modules
+ * Sneat.club, not Sneat Work. Child teams inherit their parent's modules
  * (create_child_space), so the club marker reaches them.
  */
 export const SPORT_CLUB_MODULE = 'sneatclub';

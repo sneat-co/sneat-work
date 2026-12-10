@@ -1,9 +1,17 @@
 name: Deploy landing (Cloudflare)
 
-# Deploys the sneat.work landing (landings/) to
-# Cloudflare (Workers static assets) via the shared reusable cf-deploy
+# Deploys sneat.work (landings/: Astro landing + root-mounted work-app,
+# assets-only) and the app.sneat.work -> sneat.work redirect Worker
+# (landings/redirect-worker/) to Cloudflare via the shared reusable cf-deploy
 # workflow (sneat-co/cicd), so every Sneat site deploys the same way and every
 # deploy is visible/auditable in GitHub Actions.
+#
+# Order matters: wrangler deploys custom domains with override_scope, so the
+# sneat-work deploy detaches any custom domain missing from its config. The
+# redirect Worker deploys FIRST and takes app.sneat.work over (non-interactive
+# wrangler sets override_existing_origin); only then does sneat-work deploy
+# with sneat.work alone. If the redirect deploy fails, sneat-work is not
+# deployed, so app.sneat.work is never left without a Worker. docs/HOSTING.md.
 #
 # Auth is org-level: CLOUDFLARE_API_TOKEN org secret + CLOUDFLARE_ACCOUNT_ID
 # org variable (an identifier, not a secret). No per-repo secrets needed.
@@ -21,13 +29,28 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  deploy-app-redirect:
+    uses: sneat-co/cicd/.github/workflows/cf-deploy.yml@main
+    with:
+      # Reuses the landings install (wrangler); nothing to build.
+      working-directory: landings
+      build-command: node --test redirect-worker/*.test.mjs
+      wrangler-config: redirect-worker/wrangler.jsonc
+      node-version: '22.23.4'
+      cloudflare-account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+
   deploy:
+    needs: deploy-app-redirect
     uses: sneat-co/cicd/.github/workflows/cf-deploy.yml@main
     with:
       working-directory: landings
       build-command: pnpm build
-      node-version: "22.23.4"
+      node-version: '22.23.4'
       cloudflare-account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-      extra-install-directory: "."
+      extra-install-directory: '.'
+      # Live routing checks, including app.sneat.work -> sneat.work.
+      smoke-command: node scripts/post-deploy-smoke.mjs https://sneat.work https://app.sneat.work
     secrets:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

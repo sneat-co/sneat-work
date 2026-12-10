@@ -1,0 +1,68 @@
+# sneat.work routing, served by Cloudflare Workers static assets with NO Worker
+# script (wrangler.jsonc has no `main`). Requests matched here or by a static
+# asset are free and never count against the Workers request quota.
+#
+# Model (backstage ADR 0001, root-mounted app; same as sneat.app):
+#   /                         -> landing home (dist/landing.html, rule below)
+#   any path with a file      -> that file (/en/*, robots.txt, chunks, ...)
+#   known app prefixes        -> Angular shell (dist/app-shell.html) via the
+#                                200 proxies at the bottom. URL kept.
+#   any other path            -> dist/404.html, HTTP 404
+#                                (assets.not_found_handling = "404-page").
+#
+# The shell is /app-shell, not /index.html. html_handling folds /index and
+# /index.html into `/` (the landing), and Wrangler rejects a proxy to them
+# as a loop. Keep the prefix list in sync with app-shell-routes.mjs (the
+# routing test enforces it).
+#
+# Rules are first-match and are evaluated BEFORE assets, so never add a splat
+# that could shadow a landing file.
+#
+# Query strings: a 301 here keeps the request query string (the target has
+# none of its own); test/routing-http.test.mjs asserts it locally and the
+# post-deploy smoke asserts it live.
+#
+# app.sneat.work never reaches this deployment: it is a custom domain of the
+# sneat-work-app-redirect Worker (redirect-worker/), which 301s every path to
+# https://sneat.work/<path>?<query>.
+# sneat.work/bench* is a zone route to the sneat-dev workbench-web Worker.
+
+# --- Landing home -------------------------------------------------------------
+# The landing owns /. The rewrite target is not re-matched, so /landing can 301
+# home without a loop: the landing has one public URL, `/` (its canonical).
+/                   /landing                              200
+/landing            /                                     301
+
+# --- Permanent redirects ------------------------------------------------------
+# English is the default locale and owns the bare root.
+/en                 /                                     301
+/en/                /                                     301
+# Landing pages moved under the locale (2026-12-10). Targets end in "/" so
+# html_handling does not add a second hop.
+/team               /en/team/                             301
+/team/              /en/team/                             301
+/flow               /en/flow/                             301
+/flow/              /en/flow/                             301
+/privacy            /en/privacy/                          301
+/privacy/           /en/privacy/                          301
+/about/tech-stack   /en/about/tech-stack/                 301
+/about/tech-stack/  /en/about/tech-stack/                 301
+
+# --- Application shell --------------------------------------------------------
+# Exact paths first, then splats. `/login/*` also matches `/login/`.
+/main                      /app-shell   200
+/space                     /app-shell   200
+/my                        /app-shell   200
+/signed-out                /app-shell   200
+/login                     /app-shell   200
+/sign-in-from-email-link   /app-shell   200
+/sso                       /app-shell   200
+/spaces                    /app-shell   200
+/main/*                    /app-shell   200
+/space/*                   /app-shell   200
+/my/*                      /app-shell   200
+/signed-out/*              /app-shell   200
+/login/*                   /app-shell   200
+/sign-in-from-email-link/* /app-shell   200
+/sso/*                     /app-shell   200
+/spaces/*                  /app-shell   200

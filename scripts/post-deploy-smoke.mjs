@@ -3,10 +3,11 @@
 // connect" class of bug (a dev/emulator bundle shipped to prod) before users do.
 //
 // Usage: node scripts/post-deploy-smoke.mjs [url]
-//   url defaults to https://work-app.web.app
+//   url defaults to https://sneat.work (the app is root-mounted there; /login is
+//   an app route). Routing checks: landings/scripts/post-deploy-smoke.mjs.
 import { chromium } from '@playwright/test';
 
-const url = process.argv[2] || 'https://work-app.web.app';
+const url = process.argv[2] || 'https://sneat.work';
 const loginUrl = url.replace(/\/$/, '') + '/login';
 
 const browser = await chromium.launch();
@@ -29,7 +30,10 @@ await page.waitForTimeout(4000);
 
 // Trigger the auth flow (where the emulator iframe would load if misconfigured).
 try {
-  await page.getByText(/google/i).first().click({ timeout: 5000 });
+  await page
+    .getByText(/google/i)
+    .first()
+    .click({ timeout: 5000 });
   await page.waitForTimeout(6000);
 } catch {
   // No Google control found is itself suspicious, but the request check below
@@ -43,7 +47,9 @@ const emulatorMisconfig = consoleErrors.some((e) =>
 );
 
 if (emulatorHits.length || emulatorMisconfig) {
-  console.error('❌ SMOKE FAILED: production site is using the Firebase emulator.');
+  console.error(
+    '❌ SMOKE FAILED: production site is using the Firebase emulator.',
+  );
   if (emulatorHits.length) {
     console.error('   emulator/localhost requests:');
     emulatorHits.forEach((u) => console.error('     - ' + u));
@@ -54,4 +60,6 @@ if (emulatorHits.length || emulatorMisconfig) {
   process.exit(1);
 }
 
-console.log('✅ SMOKE PASSED: no emulator/localhost traffic; production config active.');
+console.log(
+  '✅ SMOKE PASSED: no emulator/localhost traffic; production config active.',
+);

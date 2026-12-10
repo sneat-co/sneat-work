@@ -89,10 +89,18 @@ describe('WorkHomePageComponent', () => {
     expect(cards[1].textContent).toContain('Team of Acme');
   });
 
-  it('hides non-work spaces and points to Sneat.app for them', () => {
+  it('hides non-work spaces and points to Sneat App for them', () => {
     const host = render();
     expect(host.textContent).not.toContain('Family');
-    expect(host.textContent).toContain('Sneat.app');
+    expect(host.textContent).toContain('Sneat App');
+    expect(host.textContent).not.toContain('Sneat.app');
+  });
+
+  it('is titled "Sneat Work"', () => {
+    const host = render();
+    expect(host.querySelector('ion-title')?.textContent?.trim()).toBe(
+      'Sneat Work',
+    );
   });
 
   it('shows the product badge of a company registered by a niche product', () => {

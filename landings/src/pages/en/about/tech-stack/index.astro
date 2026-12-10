@@ -1,5 +1,5 @@
 ---
-import BaseLayout from "../../../layouts/BaseLayout.astro";
+import BaseLayout from "../../../../layouts/BaseLayout.astro";
 
 const url = "https://sneat.work/about/tech-stack/";
 const jsonLd = [
@@ -38,7 +38,7 @@ const jsonLd = [
   <section class="section soft" aria-labelledby="experience-heading">
     <div class="container narrow">
       <h2 id="experience-heading">From the public site to the workspace</h2>
-      <p>This page and the public <a href="/team/">Team</a> and <a href="/flow/">Flow</a> introductions are built with <a href="https://astro.build/">Astro</a>. Static pages make the purpose of each module easy to discover before someone opens the app.</p>
+      <p>This page and the public <a href="/en/team/">Team</a> and <a href="/en/flow/">Flow</a> introductions are built with <a href="https://astro.build/">Astro</a>. Static pages make the purpose of each module easy to discover before someone opens the app.</p>
       <p>The signed-in workspace uses <a href="https://angular.dev/">Angular</a> and <a href="https://ionicframework.com/">Ionic</a>. They provide the shared interface for teams, roles and work across screen sizes, while the modular Sneat libraries let those areas use the same patterns.</p>
     </div>
   </section>
@@ -47,14 +47,14 @@ const jsonLd = [
     <div class="container narrow">
       <h2 id="services-heading">A shared foundation for work data</h2>
       <p>Go services handle the backend. They use <a href="https://github.com/dal-go/dalgo">DALgo</a> and its Firestore adapter to keep storage access behind a common data layer. That matters as work moves from a team member to a role, a decision or an operational record.</p>
-      <p>The landing and app are assembled into one deployment on <a href="https://developers.cloudflare.com/workers/static-assets/">Cloudflare Workers static assets</a>. Sneat.work presents the public pages, while <a href="https://app.sneat.work">app.sneat.work</a> opens the workspace.</p>
+      <p>The landing and app are assembled into one deployment on <a href="https://developers.cloudflare.com/workers/static-assets/">Cloudflare Workers static assets</a>. The public pages live under <a href="/en/team/">/en/</a>, and the workspace itself is root-mounted on the same origin (for example <a href="/main">sneat.work/main</a>), so both share one domain.</p>
     </div>
   </section>
 
   <section class="section soft" aria-labelledby="flow-heading">
     <div class="container narrow">
       <h2 id="flow-heading">Tools shaped by the product</h2>
-      <p><a href="/flow/">Flow</a> connects ideas and decisions to delivery. For software teams it integrates the independent <a href="https://specscore.md/">SpecsCore</a> methodology; Flow itself is still in development. The stack is there to make that context usable alongside people and operations, rather than turn the product into a collection of disconnected tools.</p>
+      <p><a href="/en/flow/">Flow</a> connects ideas and decisions to delivery. For software teams it integrates the independent <a href="https://specscore.md/">SpecsCore</a> methodology; Flow itself is still in development. The stack is there to make that context usable alongside people and operations, rather than turn the product into a collection of disconnected tools.</p>
       <p><a href="https://github.com/sneat-co/sneat-work">Explore the Sneat.work source on GitHub</a> or <a href="/">return to the product overview</a>.</p>
     </div>
   </section>

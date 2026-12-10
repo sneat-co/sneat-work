@@ -6,13 +6,13 @@
   "scripts": {
     "dev": "astro dev",
     "start": "astro dev",
-    "build": "pnpm run test:worker && astro build && pnpm run build:app && node scripts/assemble-app.mjs",
+    "build": "pnpm test && astro build && pnpm run build:app && node scripts/assemble-app.mjs",
     "build:landing": "astro build",
     "build:app": "cd .. && npx nx build work-app --base-href=/",
+    "test": "node --test test/*.test.mjs redirect-worker/*.test.mjs",
     "preview": "astro preview",
     "astro": "astro",
-    "test:worker": "node --test worker.test.js",
-    "smoke": "node ../scripts/post-deploy-smoke.mjs"
+    "smoke": "node scripts/post-deploy-smoke.mjs"
   },
   "dependencies": {
     "@astrojs/sitemap": "^3.2.0",
