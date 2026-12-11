@@ -1,0 +1,196 @@
+---
+import BaseLayout from "../../../layouts/BaseLayout.astro";
+import "../../../styles/agile.css";
+
+// Agile hub: daily standups and retrospectives as one set of team rituals.
+// Feature pages: /en/agile/daily-standup/ and /en/agile/retrospective/.
+// Short aliases (public/_redirects): /agile, /standups, /retros.
+// Every call to action opens the app's signed-in home (/main); the auth guard
+// sends signed-out visitors to /login, which returns them to /main, where
+// their company and team spaces are listed. Never link a ritual screen URL.
+const APP_URL = "/main";
+
+const loop = [
+  {
+    title: "Standups surface blockers",
+    text: "Every day, each person says what they did, what's next and what's in the way. Blockers stop hiding in private chats.",
+  },
+  {
+    title: "Retros find the pattern",
+    text: "At the end of the sprint, the team collects what went well and what to improve, then votes on what matters most.",
+  },
+  {
+    title: "Action items close the loop",
+    text: "The top items become action items. Bring them back to the next standup and see whether the same blockers return.",
+  },
+];
+---
+
+<BaseLayout
+  title="Agile rituals for teams: daily standups and retrospectives | Sneat Work"
+  description="Run daily standups and sprint retrospectives in one team space. Async or live standups with yesterday, today and blockers; retros that collect, vote and turn ideas into action items. Start free with Sneat Work."
+>
+  <section class="ag-hero">
+    <div class="container ag-center">
+      <p class="eyebrow">Agile rituals for teams</p>
+      <h1>Standups and retros, <span class="ag-accent">in one team space.</span></h1>
+      <p class="ag-lede">
+        Sneat Work gives your team a daily standup and a sprint retrospective that share the
+        same members, the same team and the same history — so what comes up in one is
+        right there in the other.
+      </p>
+      <div class="ag-cta-row">
+        <a class="btn btn-primary" href={APP_URL}>Start free →</a>
+        <a class="btn btn-secondary" href="#rituals">See both rituals</a>
+      </div>
+      <p class="ag-microcopy">
+        🌅 Daily standups, async or live · 🔄 Retros with voting and action items · 👥 One
+        team, every ritual
+      </p>
+    </div>
+  </section>
+
+  <section id="rituals" class="section ag-tight">
+    <div class="container">
+      <div class="text-center section-head">
+        <p class="eyebrow">Two rituals, one rhythm</p>
+        <h2>Everything a sprint needs to stay honest</h2>
+        <p>
+          Short daily check-ins keep work moving. A retro at the end of each sprint makes
+          the next one better. Sneat Work runs both for every team in your company.
+        </p>
+      </div>
+
+      <div class="grid grid-2">
+        <article class="ag-feature">
+          <div class="ag-mock" role="img" aria-label="Example standup: three updates with yesterday, today and blockers">
+            <div class="ag-mock-bar" aria-hidden="true">
+              <span class="ag-mock-title">Platform team · standup</span>
+              <span class="ag-chip">⏱ 1:30 each</span>
+            </div>
+            <div class="ag-person" aria-hidden="true">
+              <span class="ag-avatar">A</span>
+              <div>
+                <span class="ag-person-name">Ana</span>
+                <dl>
+                  <dt>Today</dt><dd>Ship the export fix</dd>
+                  <dt>Blocker</dt><dd class="ag-blocker">Waiting on API access</dd>
+                </dl>
+              </div>
+            </div>
+            <div class="ag-person" aria-hidden="true">
+              <span class="ag-avatar">B</span>
+              <div>
+                <span class="ag-person-name">Ben <span class="ag-chip ag-chip-ok">No blockers</span></span>
+                <dl>
+                  <dt>Today</dt><dd>Review onboarding copy</dd>
+                </dl>
+              </div>
+            </div>
+          </div>
+          <h3>Daily standups</h3>
+          <p>
+            Each person posts yesterday, today and blockers. Read the team view on your own
+            time, or run it live with a timer that keeps every update short.
+          </p>
+          <ul class="ag-checks">
+            <li>Async or live — your team chooses</li>
+            <li>One team view with every update and blocker</li>
+            <li>Per-person timer for live standups</li>
+          </ul>
+          <a class="ag-link" href="/en/agile/daily-standup/">Explore daily standups →</a>
+        </article>
+
+        <article class="ag-feature">
+          <div class="ag-mock" role="img" aria-label="Example retro board: went well, to improve and action items with votes">
+            <div class="ag-mock-bar" aria-hidden="true">
+              <span class="ag-mock-title">Sprint 14 · retro</span>
+              <span class="ag-chip">🗳 Voting</span>
+            </div>
+            <div class="ag-board" aria-hidden="true">
+              <div class="ag-col">
+                <h4>Went well</h4>
+                <div class="ag-note ag-note-well">Pairing on the release<span class="ag-votes">●●● 3</span></div>
+              </div>
+              <div class="ag-col">
+                <h4>To improve</h4>
+                <div class="ag-note ag-note-improve">Reviews wait too long<span class="ag-votes">●●●●● 5</span></div>
+              </div>
+              <div class="ag-col">
+                <h4>Actions</h4>
+                <div class="ag-note ag-note-action">Review PRs before standup</div>
+              </div>
+            </div>
+          </div>
+          <h3>Retrospectives</h3>
+          <p>
+            Collect what went well and what to improve, vote on what matters most, and leave
+            with action items instead of a long discussion nobody remembers.
+          </p>
+          <ul class="ag-checks">
+            <li>Went-well and to-improve items from everyone</li>
+            <li>Voting puts the biggest issues on top</li>
+            <li>Top items become action items</li>
+          </ul>
+          <a class="ag-link" href="/en/agile/retrospective/">Explore retrospectives →</a>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section soft ag-tight">
+    <div class="container">
+      <div class="text-center section-head">
+        <p class="eyebrow">Why together</p>
+        <h2>The daily and the sprint feed each other</h2>
+        <p>
+          Standups and retros work best as one loop. Keeping them in the same team space
+          means nothing gets lost between them.
+        </p>
+      </div>
+      <ol class="ag-steps ag-steps-3">
+        {loop.map((step) => (
+          <li>
+            <h3>{step.title}</h3>
+            <p>{step.text}</p>
+          </li>
+        ))}
+      </ol>
+    </div>
+  </section>
+
+  <section class="section ag-tight">
+    <div class="container">
+      <div class="text-center section-head">
+        <p class="eyebrow">Built on your team</p>
+        <h2>Set up the team once, run every ritual</h2>
+        <p>
+          Your company is a space in Sneat Work, and each team inside it gets its own
+          standup and its own retros. Invite people once — they are in every ritual of
+          their team.
+        </p>
+      </div>
+      <div class="ag-tree" role="img" aria-label="A company contains teams; each team has a daily standup and retrospectives">
+        <div class="ag-tree-node" aria-hidden="true">🏢 Your company <small>space</small></div>
+        <div class="ag-tree-node ag-tree-l2" aria-hidden="true">👥 Platform team <small>members</small></div>
+        <div class="ag-tree-node ag-tree-l3" aria-hidden="true">🌅 Daily standup</div>
+        <div class="ag-tree-node ag-tree-l3" aria-hidden="true">🔄 Retrospectives</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section ag-cta-band">
+    <div class="container">
+      <h2>Give your team a better rhythm</h2>
+      <p>Create your company and team, then run your first standup today.</p>
+      <div class="ag-cta-row">
+        <a class="btn btn-primary" href={APP_URL}>Start free →</a>
+      </div>
+      <p class="ag-see-also">
+        Read more: <a href="/en/agile/daily-standup/">daily standups</a> ·
+        <a href="/en/agile/retrospective/">retrospectives</a> ·
+        <a href="/en/team/">the Team module</a>
+      </p>
+    </div>
+  </section>
+</BaseLayout>

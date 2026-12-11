@@ -1,0 +1,416 @@
+/*
+ * Shared styles for the Agile pages (/en/agile/, /en/agile/daily-standup/,
+ * /en/agile/retrospective/). Imported by those pages only; every class is
+ * prefixed `ag-` so nothing leaks into the rest of the site. Colours come from
+ * the --color-* / --brand-* tokens only, so a future dark theme in tokens.css
+ * re-themes these pages without edits here.
+ */
+
+/* --- Hero ------------------------------------------------------------------ */
+.ag-hero {
+  background: linear-gradient(135deg, var(--brand-hero-1) 0%, var(--brand-hero-2) 100%);
+  padding-block: var(--space-5);
+}
+.ag-hero-grid {
+  display: grid;
+  gap: var(--space-4);
+  align-items: center;
+}
+.ag-hero .eyebrow {
+  color: var(--color-accent-strong);
+}
+.ag-hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.2rem);
+}
+.ag-accent {
+  color: var(--color-accent);
+}
+.ag-lede {
+  font-size: 1.12rem;
+  max-width: 56ch;
+  color: var(--color-text);
+  opacity: 0.82;
+}
+.ag-center {
+  text-align: center;
+}
+.ag-center .ag-lede {
+  margin-inline: auto;
+}
+.ag-cta-row {
+  display: flex;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  margin-top: var(--space-3);
+}
+.ag-center .ag-cta-row {
+  justify-content: center;
+}
+.ag-microcopy {
+  margin: var(--space-2) 0 0;
+  font-size: 0.85rem;
+  color: var(--color-text-muted);
+}
+
+/* --- Breadcrumb ------------------------------------------------------------ */
+.ag-crumbs {
+  font-size: 0.85rem;
+  margin-bottom: var(--space-2);
+  color: var(--color-text-muted);
+}
+.ag-crumbs ol {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0;
+}
+.ag-crumbs li + li::before {
+  content: "›";
+  margin-right: 0.4rem;
+}
+
+/* --- Product mock (the CSS "screenshot") ----------------------------------- */
+.ag-mock {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--brand-radius);
+  box-shadow: var(--shadow);
+  padding: var(--space-2);
+  font-size: 0.85rem;
+  max-width: 460px;
+  width: 100%;
+  margin-inline: auto;
+}
+.ag-mock-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1);
+  padding-bottom: 0.6rem;
+  margin-bottom: 0.6rem;
+  border-bottom: 1px solid var(--color-border);
+}
+.ag-mock-title {
+  font-weight: 800;
+  color: var(--color-text);
+}
+.ag-mock-sub {
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+}
+.ag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 0.2rem 0.6rem;
+  border-radius: var(--brand-radius-pill);
+  background: var(--brand-live-bg);
+  color: var(--brand-live-ink);
+  white-space: nowrap;
+}
+.ag-chip-warn {
+  background: var(--brand-early-bg);
+  color: var(--brand-early-ink);
+}
+.ag-chip-ok {
+  background: var(--brand-available-bg);
+  color: var(--brand-available-ink);
+}
+
+/* Standup rows */
+.ag-person {
+  display: grid;
+  grid-template-columns: 2rem 1fr;
+  gap: 0.6rem;
+  padding: 0.55rem 0;
+}
+.ag-person + .ag-person {
+  border-top: 1px dashed var(--color-border);
+}
+.ag-avatar {
+  width: 2rem;
+  height: 2rem;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-weight: 800;
+  font-size: 0.8rem;
+  background: var(--color-soft);
+  color: var(--color-accent-strong);
+  border: 1px solid var(--color-border);
+}
+.ag-person-name {
+  font-weight: 700;
+  color: var(--color-text);
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+.ag-person dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.1rem 0.5rem;
+  margin: 0.2rem 0 0;
+  color: var(--color-text-muted);
+}
+.ag-person dt {
+  font-weight: 700;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding-top: 0.1rem;
+}
+.ag-person dd {
+  margin: 0;
+}
+.ag-blocker {
+  color: var(--brand-early-ink);
+  font-weight: 600;
+}
+
+/* Retro board */
+.ag-board {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.5rem;
+}
+.ag-col h4 {
+  margin: 0 0 0.4rem;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--color-text-muted);
+}
+.ag-note {
+  background: var(--color-soft);
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  padding: 0.45rem 0.5rem;
+  margin-bottom: 0.4rem;
+  color: var(--color-text);
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+.ag-note-well {
+  border-left: 3px solid var(--brand-available-ink);
+}
+.ag-note-improve {
+  border-left: 3px solid var(--brand-early-ink);
+}
+.ag-note-action {
+  border-left: 3px solid var(--color-accent);
+}
+.ag-votes {
+  display: block;
+  margin-top: 0.25rem;
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--color-accent-strong);
+}
+
+/* --- Sections -------------------------------------------------------------- */
+.ag-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-2);
+  counter-reset: ag-step;
+}
+.ag-steps li {
+  counter-increment: ag-step;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--brand-radius);
+  padding: var(--space-2) var(--space-3);
+  position: relative;
+}
+.ag-steps li::before {
+  content: counter(ag-step);
+  display: inline-grid;
+  place-items: center;
+  width: 1.9rem;
+  height: 1.9rem;
+  border-radius: 50%;
+  background: var(--color-accent);
+  color: var(--color-surface);
+  font-weight: 800;
+  font-size: 0.9rem;
+  margin-bottom: 0.5rem;
+}
+.ag-steps h3,
+.ag-tile h3 {
+  font-size: 1.08rem;
+  margin: 0 0 0.3rem;
+}
+.ag-steps p,
+.ag-tile p {
+  margin: 0;
+  font-size: 0.93rem;
+}
+
+.ag-tile {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--brand-radius);
+  padding: var(--space-3);
+}
+.ag-tile-icon {
+  font-size: 1.6rem;
+  display: block;
+  margin-bottom: 0.4rem;
+}
+
+/* Feature cards on the hub (each links to its page) */
+.ag-feature {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--brand-radius);
+  box-shadow: var(--shadow);
+  padding: var(--space-3);
+}
+.ag-feature h3 {
+  font-size: 1.35rem;
+  margin: 0;
+}
+.ag-feature p {
+  margin: 0;
+}
+.ag-feature .ag-mock {
+  box-shadow: none;
+  max-width: none;
+}
+.ag-checks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.35rem;
+  color: var(--color-text);
+  font-size: 0.93rem;
+}
+.ag-checks li {
+  padding-left: 1.5rem;
+  position: relative;
+}
+.ag-checks li::before {
+  content: "✓";
+  position: absolute;
+  left: 0;
+  font-weight: 800;
+  color: var(--color-accent);
+}
+.ag-link {
+  margin-top: auto;
+  font-weight: 700;
+}
+
+/* Org structure: Company › Team › rituals */
+.ag-tree {
+  display: grid;
+  gap: 0.5rem;
+  max-width: 520px;
+  margin-inline: auto;
+}
+.ag-tree-node {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--brand-radius);
+  padding: 0.7rem var(--space-2);
+  font-weight: 700;
+  color: var(--color-text);
+  display: flex;
+  gap: 0.6rem;
+  align-items: baseline;
+}
+.ag-tree-node small {
+  font-weight: 500;
+  color: var(--color-text-muted);
+}
+.ag-tree-l2 {
+  margin-left: var(--space-3);
+}
+.ag-tree-l3 {
+  margin-left: calc(var(--space-3) * 2);
+  border-color: var(--color-accent);
+}
+
+/* FAQ */
+.ag-faq {
+  max-width: 760px;
+  margin-inline: auto;
+  display: grid;
+  gap: 0.5rem;
+}
+.ag-faq details {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--brand-radius);
+  padding: 0.8rem var(--space-2);
+}
+.ag-faq summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: var(--color-text);
+}
+.ag-faq details p {
+  margin: 0.5rem 0 0;
+  font-size: 0.93rem;
+}
+
+/* Closing call to action */
+.ag-cta-band {
+  background: var(--brand-soft);
+  text-align: center;
+}
+.ag-cta-band .ag-cta-row {
+  justify-content: center;
+  margin-top: var(--space-2);
+}
+.ag-see-also {
+  margin: var(--space-3) 0 0;
+  font-size: 0.9rem;
+}
+
+@media (min-width: 900px) {
+  .ag-hero-grid {
+    grid-template-columns: 1.05fr 0.95fr;
+  }
+  .ag-steps.ag-steps-3 {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+
+/* Dense but clear on phones */
+@media (max-width: 560px) {
+  .ag-hero {
+    padding-block: var(--space-4);
+  }
+  .section.ag-tight {
+    padding-block: var(--space-4);
+  }
+  .ag-cta-row .btn {
+    flex: 1 1 100%;
+  }
+  .ag-board {
+    grid-template-columns: 1fr;
+  }
+  .ag-tree-l2 {
+    margin-left: var(--space-2);
+  }
+  .ag-tree-l3 {
+    margin-left: var(--space-3);
+  }
+}
+
+.ag-tile .ag-checks {
+  margin-top: 0.8rem;
+}

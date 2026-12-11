@@ -1,0 +1,280 @@
+---
+import BaseLayout from "../../../layouts/BaseLayout.astro";
+import "../../../styles/agile.css";
+
+// Daily standup feature page. Search intent: "daily standup tool",
+// "async standup". Alias: /standups (public/_redirects).
+// The call to action opens the app's signed-in home (/main): signed-out
+// visitors sign up or sign in at /login and land on their company and team
+// spaces. See ./index.astro for the hub.
+const APP_URL = "/main";
+const PAGE = "https://sneat.work/en/agile/daily-standup/";
+
+const steps = [
+  {
+    title: "Pick the team",
+    text: "Standups belong to a team inside your company. Each team runs its own, with its own members.",
+  },
+  {
+    title: "Everyone posts three lines",
+    text: "Yesterday, today and blockers. Post before the meeting, or instead of it.",
+  },
+  {
+    title: "Read it or run it",
+    text: "Scan the team view on your own time, or go through it live with a per-person timer.",
+  },
+];
+
+const modes = [
+  {
+    icon: "🌍",
+    title: "Async standup",
+    text: "Each person posts their update when their day starts. Teammates in other time zones read the team view when theirs does. No meeting to schedule, no one waiting on a call.",
+    points: ["Post when it suits you", "Read the whole team in a minute", "Blockers stand out at a glance"],
+  },
+  {
+    icon: "⏱",
+    title: "Live standup",
+    text: "Meeting together? Open the team view and go person by person. A timer gives everyone the same short slot, so the standup stays a standup.",
+    points: ["Everyone's update on one screen", "Per-person timer", "Follow-ups after the call, not during it"],
+  },
+];
+
+const faqs = [
+  {
+    q: "What is an async standup?",
+    a: "An async standup replaces the daily meeting with written updates. Each person posts what they did yesterday, what they plan today and anything blocking them; the team reads the updates when it suits them.",
+  },
+  {
+    q: "Can we still meet for a live standup?",
+    a: "Yes. Open the team view during the meeting and go through it person by person. The timer gives each person the same slot.",
+  },
+  {
+    q: "Does every team get its own standup?",
+    a: "Yes. Standups belong to a team inside your company space. Each team has its own members and its own standup.",
+  },
+  {
+    q: "How much does it cost?",
+    a: "You can start on the Free plan. Daily standups and retrospectives are part of Sneat Work.",
+  },
+];
+
+const jsonLd = [
+  {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    itemListElement: [
+      { "@type": "ListItem", position: 1, name: "Sneat Work", item: "https://sneat.work/" },
+      { "@type": "ListItem", position: 2, name: "Agile", item: "https://sneat.work/en/agile/" },
+      { "@type": "ListItem", position: 3, name: "Daily standups", item: PAGE },
+    ],
+  },
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    mainEntity: faqs.map((f) => ({
+      "@type": "Question",
+      name: f.q,
+      acceptedAnswer: { "@type": "Answer", text: f.a },
+    })),
+  },
+];
+---
+
+<BaseLayout
+  title="Daily standup tool for async and live standups | Sneat Work"
+  description="Run your team's daily standup async or live. Everyone posts yesterday, today and blockers; the team view shows them all at a glance, with a timer for live standups. Start free with Sneat Work."
+  jsonLd={jsonLd}
+>
+  <section class="ag-hero">
+    <div class="container ag-hero-grid">
+      <div>
+        <nav class="ag-crumbs" aria-label="Breadcrumb">
+          <ol>
+            <li><a href="/en/agile/">Agile</a></li>
+            <li aria-current="page">Daily standups</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">Daily standups</p>
+        <h1>A daily standup that <span class="ag-accent">fits everyone's day.</span></h1>
+        <p class="ag-lede">
+          Each person posts yesterday, today and blockers. Read the team view whenever it
+          suits you, or run it live with a timer. Async or live, your team stays in sync
+          in minutes, not meetings.
+        </p>
+        <div class="ag-cta-row">
+          <a class="btn btn-primary" href={APP_URL}>Start your team's standup →</a>
+          <a class="btn btn-secondary" href="#how">How it works</a>
+        </div>
+        <p class="ag-microcopy">Free to start · Async or live · One standup per team</p>
+      </div>
+
+      <div class="ag-mock" role="img" aria-label="Example team view: each member's yesterday, today and blockers, with a live timer">
+        <div class="ag-mock-bar" aria-hidden="true">
+          <div>
+            <div class="ag-mock-title">Platform team · daily standup</div>
+            <div class="ag-mock-sub">Acme Ltd · Tuesday</div>
+          </div>
+          <span class="ag-chip">⏱ 0:48 / 1:30</span>
+        </div>
+        <div class="ag-person" aria-hidden="true">
+          <span class="ag-avatar">A</span>
+          <div>
+            <span class="ag-person-name">Ana <span class="ag-chip">Speaking</span></span>
+            <dl>
+              <dt>Yesterday</dt><dd>Fixed CSV export for large lists</dd>
+              <dt>Today</dt><dd>Ship the fix, start on filters</dd>
+              <dt>Blocker</dt><dd class="ag-blocker">Waiting on API access</dd>
+            </dl>
+          </div>
+        </div>
+        <div class="ag-person" aria-hidden="true">
+          <span class="ag-avatar">B</span>
+          <div>
+            <span class="ag-person-name">Ben <span class="ag-chip ag-chip-ok">No blockers</span></span>
+            <dl>
+              <dt>Yesterday</dt><dd>Drafted onboarding emails</dd>
+              <dt>Today</dt><dd>Review copy with Chris</dd>
+            </dl>
+          </div>
+        </div>
+        <div class="ag-person" aria-hidden="true">
+          <span class="ag-avatar">C</span>
+          <div>
+            <span class="ag-person-name">Chris <span class="ag-chip ag-chip-warn">1 blocker</span></span>
+            <dl>
+              <dt>Today</dt><dd>Release notes for v2.3</dd>
+              <dt>Blocker</dt><dd class="ag-blocker">Need sign-off on pricing text</dd>
+            </dl>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="how" class="section ag-tight">
+    <div class="container">
+      <div class="text-center section-head">
+        <p class="eyebrow">How it works</p>
+        <h2>Three lines a day, one view for the team</h2>
+        <p>The classic standup format, without the classic standup meeting — unless you want one.</p>
+      </div>
+      <ol class="ag-steps ag-steps-3">
+        {steps.map((step) => (
+          <li>
+            <h3>{step.title}</h3>
+            <p>{step.text}</p>
+          </li>
+        ))}
+      </ol>
+    </div>
+  </section>
+
+  <section class="section soft ag-tight">
+    <div class="container">
+      <div class="text-center section-head">
+        <p class="eyebrow">Async or live</p>
+        <h2>Run it the way your team works</h2>
+        <p>
+          Distributed teams go async. Teams in one room meet for ten minutes. Most do a bit
+          of both — the updates are the same either way.
+        </p>
+      </div>
+      <div class="grid grid-2">
+        {modes.map((m) => (
+          <div class="ag-tile">
+            <span class="ag-tile-icon" aria-hidden="true">{m.icon}</span>
+            <h3>{m.title}</h3>
+            <p>{m.text}</p>
+            <ul class="ag-checks">
+              {m.points.map((p) => <li>{p}</li>)}
+            </ul>
+          </div>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <section class="section ag-tight">
+    <div class="container">
+      <div class="text-center section-head">
+        <p class="eyebrow">The team view</p>
+        <h2>The whole team on one screen</h2>
+        <p>
+          Every member's update side by side. Blockers are marked so the people who can
+          remove them see them first — and the standup ends with work unblocked, not just
+          reported.
+        </p>
+      </div>
+      <div class="grid grid-3">
+        <div class="ag-tile">
+          <span class="ag-tile-icon" aria-hidden="true">🧱</span>
+          <h3>Blockers first</h3>
+          <p>A blocker is its own line, not buried in a paragraph. Spot who needs help before the day gets away.</p>
+        </div>
+        <div class="ag-tile">
+          <span class="ag-tile-icon" aria-hidden="true">📅</span>
+          <h3>Yesterday to today</h3>
+          <p>Each update builds on the last one, so plans and progress are easy to compare day to day.</p>
+        </div>
+        <div class="ag-tile">
+          <span class="ag-tile-icon" aria-hidden="true">🔄</span>
+          <h3>Ready for the retro</h3>
+          <p>The same team runs its <a href="/en/agile/retrospective/">retrospectives</a> in Sneat Work, so recurring blockers become retro topics.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section soft ag-tight">
+    <div class="container">
+      <div class="text-center section-head">
+        <p class="eyebrow">Team inside a company</p>
+        <h2>Every team gets its own standup</h2>
+        <p>
+          Your company is a space in Sneat Work. Add teams inside it — each with its own
+          members and its own daily standup. People who work in more than one team post in
+          each team's standup.
+        </p>
+      </div>
+      <div class="ag-tree" role="img" aria-label="A company contains several teams, each with its own daily standup">
+        <div class="ag-tree-node" aria-hidden="true">🏢 Acme Ltd <small>company space</small></div>
+        <div class="ag-tree-node ag-tree-l2" aria-hidden="true">👥 Platform team <small>5 members</small></div>
+        <div class="ag-tree-node ag-tree-l3" aria-hidden="true">🌅 Daily standup</div>
+        <div class="ag-tree-node ag-tree-l2" aria-hidden="true">👥 Growth team <small>4 members</small></div>
+        <div class="ag-tree-node ag-tree-l3" aria-hidden="true">🌅 Daily standup</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section ag-tight">
+    <div class="container">
+      <div class="text-center section-head">
+        <p class="eyebrow">Questions</p>
+        <h2>Daily standup FAQ</h2>
+      </div>
+      <div class="ag-faq">
+        {faqs.map((f) => (
+          <details>
+            <summary>{f.q}</summary>
+            <p>{f.a}</p>
+          </details>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <section class="section ag-cta-band">
+    <div class="container">
+      <h2>Start your team's standup</h2>
+      <p>Sign up, create your company and team, and post the first update today.</p>
+      <div class="ag-cta-row">
+        <a class="btn btn-primary" href={APP_URL}>Start your team's standup →</a>
+      </div>
+      <p class="ag-see-also">
+        Also in Sneat Work: <a href="/en/agile/retrospective/">sprint retrospectives</a> ·
+        <a href="/en/agile/">all Agile rituals</a>
+      </p>
+    </div>
+  </section>
+</BaseLayout>
