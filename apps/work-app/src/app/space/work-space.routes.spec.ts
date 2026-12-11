@@ -151,8 +151,10 @@ describe('daily standup routes in the booted app', () => {
     );
     expect(scrumusWrapper?.path).toBe('');
     expect(scrumusWrapper?.providers).toEqual(
-      expect.arrayContaining([SpaceService, TimerFactory]),
+      expect.arrayContaining([SpaceService]),
     );
+    // dailyscrum 0.3.1's scrum page provides its own TimerFactory.
+    expect(scrumusWrapper?.providers).not.toContain(TimerFactory);
     // Not on the shell: Work's own pages (lists, …) are not given a
     // SpaceService that watches every space of the user.
     expect(shell.providers).not.toContain(SpaceService);

@@ -1,6 +1,5 @@
 import { Route } from '@angular/router';
 import { scrumusRoutes } from '@sneat/ext-scrumspace-dailyscrum';
-import { TimerFactory } from '@sneat/extension-meetingus-ui';
 import { workRoutes, WorkSpaceMenuComponent } from '@sneat/extension-work';
 import { SpaceComponentBaseParams } from '@sneat/space-components';
 import { SpaceService } from '@sneat/space-services';
@@ -15,9 +14,11 @@ import { ClassName } from '@sneat/ui';
  *   spaces/<id> for every space in the user record (Firestore reads), which
  *   is why it must never reach the home page (one read: the user record).
  *   Work's own pages get theirs from SpaceServiceModule.
- * - TimerFactory: the scrum page's meeting timer.
  * - ClassName: SneatBaseComponent injects it. dailyscrum 0.3.1 provides it on
- *   its pages (theirs wins); this keeps 0.3.0 from failing with NG0201.
+ *   its pages (theirs wins); this is a fallback for anything else under them.
+ *
+ * TimerFactory is not here: the 0.3.1 scrum page provides its own, and
+ * nothing else on these routes injects it.
  *
  * RandomIdService and RANDOM_ID_OPTIONS are in app.config.ts: ScrumService is
  * providedIn 'root'.
@@ -25,7 +26,6 @@ import { ClassName } from '@sneat/ui';
 export const scrumusHostProviders = [
   { provide: ClassName, useValue: 'WorkScrumusRoutes' },
   SpaceService,
-  TimerFactory,
 ];
 
 // Thin, work-only space shell. It provides SpaceComponentBaseParams (which
