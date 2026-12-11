@@ -7,14 +7,16 @@
 // - EUR only. Every advertised price includes VAT; nothing is added on top.
 // - Free: a member of 1 team; joining a second team needs Pro. The company
 //   and departments above your team come with it automatically and never
-//   count. Up to 9 Free members in any space where people work together.
+//   count. Up to 9 Free members in the one active space (R26: Free = one
+//   active space; company-level teamwork is a second one and needs Pro).
 // - Personal Pro: per person, paid by the person; any number of teams in any
 //   number of organisations; does not count toward a space's 9.
 // - Business: per active team, paid by the company. Not purchasable yet; it
 //   launches after Free and Pro.
 // - Business's "active team": any space, at any level, with a billable action
 //   (standup update, retro participation, list or task change) that month.
-//   Billable actions explain Business only, never the Free limit.
+//   Billable actions also decide what a Free member may do: teamwork in a
+//   second space (e.g. company level) needs Pro (R26).
 //
 // Keep prices as plain numbers; the page formats them. Plain strings only (no
 // HTML) so the same text can feed the page and its FAQPage JSON-LD.
@@ -34,7 +36,7 @@ export const VAT_LINE = "All prices include VAT. No VAT is added on top.";
 export const WHAT_COUNTS =
   "Only your team counts. The company and departments above it come with it and never count.";
 
-/** Billable actions: they make a space active on Business (not used for Free). */
+/** Billable actions: they make a space active on Business and, for Free members, need Pro in a second space (R26). */
 export const BILLABLE_ACTIONS =
   "a standup update, retro participation, or a list or task change";
 
