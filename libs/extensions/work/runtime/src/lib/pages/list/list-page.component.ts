@@ -58,9 +58,7 @@ import { NewListItemComponent } from './new-list-item/new-list-item.component';
 
 type ListPageSegment = 'list' | 'cards' | 'recipes' | 'settings' | 'discover';
 type ListPagePerforming =
-  | 'reactivating completed'
-  | 'deleting completed'
-  | 'clear list';
+  'reactivating completed' | 'deleting completed' | 'clear list';
 
 @Component({
   selector: 'work-list',
@@ -121,9 +119,9 @@ export class ListPageComponent extends BaseListPage implements AfterViewInit {
     'all' | 'active' | 'completed' | undefined
   >(undefined);
   protected readonly segment = signal<ListPageSegment>('list');
-  protected readonly allListItems = signal<
-    IListItemWithUiState[] | undefined
-  >(undefined);
+  protected readonly allListItems = signal<IListItemWithUiState[] | undefined>(
+    undefined,
+  );
   protected readonly listItems = signal<IListItemWithUiState[] | undefined>(
     undefined,
   );
