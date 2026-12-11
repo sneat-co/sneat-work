@@ -22,8 +22,25 @@ import { filter, map } from 'rxjs';
 /** The space page a URL opens: `/space/<type>/<id>/<page>/...` → `<page>`. */
 export function spacePageOfUrl(url: string): string {
   const segments = url.split(/[?#]/)[0].split('/');
-  return segments.length > 4 ? segments[4] : '';
+  const page = segments.length > 4 ? segments[4] : '';
+  return menuPageOf[page] ?? page;
 }
+
+/**
+ * Pages reached from a menu item that live outside its path (a list, a
+ * contact, a happening, the standups history…): the menu marks that item on
+ * them too. Paths as mounted by work-space.routes.ts.
+ */
+const menuPageOf: Readonly<Record<string, string>> = {
+  list: 'lists', // listus: list/:listType/:listID (+ /add, /discover)
+  contact: 'contacts', // contactus: contact/:contactID (+ /new-location)
+  'new-contact': 'contacts',
+  member: 'members', // contactus: member/:contactID
+  'new-member': 'members',
+  happening: 'calendar', // calendarius: happening/:happeningID
+  'new-happening': 'calendar',
+  scrums: 'scrum', // dailyscrum: the standups history
+};
 
 /**
  * Sneat Work's space side menu: the app's setup of the shared Sneat space

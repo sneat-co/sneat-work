@@ -55,7 +55,17 @@ describe('sortNavItemsByTitle', () => {
 describe('spacePageOfUrl', () => {
   it.each([
     ['/space/company/acme/lists', 'lists'],
-    ['/space/company/acme/list/do/x1', 'list'],
+    // A page reached from a menu item marks that item.
+    ['/space/company/acme/list/do/MT', 'lists'],
+    ['/space/company/acme/list/buy/x1/add', 'lists'],
+    ['/space/company/acme/contact/c1', 'contacts'],
+    ['/space/company/acme/new-contact', 'contacts'],
+    ['/space/company/acme/member/c1', 'members'],
+    ['/space/company/acme/new-member', 'members'],
+    ['/space/company/acme/happening/h1', 'calendar'],
+    ['/space/company/acme/new-happening?date=2026-12-11', 'calendar'],
+    ['/space/company/acme/trackers/t1', 'trackers'],
+    ['/space/company/acme/scrums', 'scrum'],
     ['/space/team/devs/members?x=1', 'members'],
     ['/space/team/devs/contacts#top', 'contacts'],
     ['/space/team/devs', ''],
