@@ -23,34 +23,34 @@ overrides:
   '@angular/compiler': 22.3.2
   '@angular/common': 22.3.2
   '@angular/animations': 22.3.2
-  '@sneat/api-firebase-auth': 0.27.54
-  '@sneat/api-public': 0.27.54
-  '@sneat/api': 0.27.54
-  '@sneat/app-auth': 0.27.54
-  '@sneat/app-ionic': 0.27.54
-  '@sneat/app-public': 0.27.54
-  '@sneat/app': 0.27.54
-  '@sneat/auth-core': 0.27.54
-  '@sneat/auth-models': 0.27.54
-  '@sneat/auth-ui': 0.27.54
-  '@sneat/components': 0.27.54
-  '@sneat/core-public': 0.27.54
-  '@sneat/core': 0.27.54
-  '@sneat/data': 0.27.54
-  '@sneat/datagrid': 0.27.54
-  '@sneat/dto': 0.27.54
+  '@sneat/api-firebase-auth': 0.27.55
+  '@sneat/api-public': 0.27.55
+  '@sneat/api': 0.27.55
+  '@sneat/app-auth': 0.27.55
+  '@sneat/app-ionic': 0.27.55
+  '@sneat/app-public': 0.27.55
+  '@sneat/app': 0.27.55
+  '@sneat/auth-core': 0.27.55
+  '@sneat/auth-models': 0.27.55
+  '@sneat/auth-ui': 0.27.55
+  '@sneat/components': 0.27.55
+  '@sneat/core-public': 0.27.55
+  '@sneat/core': 0.27.55
+  '@sneat/data': 0.27.55
+  '@sneat/datagrid': 0.27.55
+  '@sneat/dto': 0.27.55
   '@sneat/extension-calendarius-contract': 0.29.0
   '@sneat/extension-calendarius-internal': 0.27.2
   '@sneat/extension-calendarius-shared': 0.27.2
-  '@sneat/grid': 0.27.54
-  '@sneat/logging': 0.27.54
-  '@sneat/space-components': 0.27.54
-  '@sneat/space-models': 0.27.54
-  '@sneat/space-nav-ionic': 0.27.54
-  '@sneat/space-nav-router': 0.27.54
-  '@sneat/space-services': 0.27.54
-  '@sneat/ui': 0.27.54
-  '@sneat/wizard': 0.27.54
+  '@sneat/grid': 0.27.55
+  '@sneat/logging': 0.27.55
+  '@sneat/space-components': 0.27.55
+  '@sneat/space-models': 0.27.55
+  '@sneat/space-nav-ionic': 0.27.55
+  '@sneat/space-nav-router': 0.27.55
+  '@sneat/space-services': 0.27.55
+  '@sneat/ui': 0.27.55
+  '@sneat/wizard': 0.27.55
 packages:
   - '.'
 
