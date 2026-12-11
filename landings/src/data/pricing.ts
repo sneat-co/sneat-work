@@ -5,16 +5,16 @@
 //
 // Model: founder rulings of 2026-12-11, umbrella sneat-co/backstage#898.
 // - EUR only. Every advertised price includes VAT; nothing is added on top.
-// - Free: collaborate in 1 work space per calendar month; up to 9 Free
-//   members in any space where people collaborate, at any level.
-// - Personal Pro: per person, paid by the person; any number of work spaces in
-//   any number of organisations; does not count toward a space's 9.
+// - Free: a member of 1 team; joining a second team needs Pro. The company
+//   and departments above your team come with it automatically and never
+//   count. Up to 9 Free members in any space where people work together.
+// - Personal Pro: per person, paid by the person; any number of teams in any
+//   number of organisations; does not count toward a space's 9.
 // - Business: per active team, paid by the company. Not purchasable yet; it
 //   launches after Free and Pro.
-// - Collaboration is defined by actions, not membership: joining is free and
-//   unlimited; billable actions (standup updates, retro participation, list
-//   and task changes) are what counts, for the Free limit (1 work space per
-//   calendar month) and for Business's "active team" alike.
+// - Business's "active team": any space, at any level, with a billable action
+//   (standup update, retro participation, list or task change) that month.
+//   Billable actions explain Business only, never the Free limit.
 //
 // Keep prices as plain numbers; the page formats them. Plain strings only (no
 // HTML) so the same text can feed the page and its FAQPage JSON-LD.
@@ -30,22 +30,22 @@ export const VAT_LINE = "All prices include VAT. No VAT is added on top.";
 
 // --- What counts ------------------------------------------------------------
 
-/** The one-line rule for what counts toward the Free limit and Business. */
+/** The one-line rule for what counts toward the Free limit. */
 export const WHAT_COUNTS =
-  "Joining is always free. Teamwork is what counts: posting standups, taking part in retros and changing lists and tasks.";
+  "Only your team counts. The company and departments above it come with it and never count.";
 
-/** Billable actions: they make a space count (Free) or active (Business). */
+/** Billable actions: they make a space active on Business (not used for Free). */
 export const BILLABLE_ACTIONS =
   "a standup update, retro participation, or a list or task change";
 
-/** Never billable. */
+/** Never billable on Business. */
 export const NON_BILLABLE_ACTIONS =
   "Joining or leaving a space and admin actions (accepting invites, renaming, archiving, settings)";
 
 // --- Free ---------------------------------------------------------------------
 
-/** Work spaces a Free user can collaborate in. */
-export const FREE_WORK_SPACES = 1;
+/** Teams a Free user can be a member of; the spaces above it don't count. */
+export const FREE_TEAMS = 1;
 
 /**
  * Free members in any space where billable actions happen, at any level
@@ -55,17 +55,6 @@ export const FREE_WORK_SPACES = 1;
 export const FREE_TEAM_CAP = 9;
 /** What the cap counts (ruled 2026-12-11: all Free members). */
 export const FREE_CAP_UNIT = "members";
-
-/** The window over which Free counts work spaces (ruled 2026-12-11). */
-export const FREE_WINDOW: string | undefined = "per calendar month";
-
-/**
- * Where the 9 cap applies (ruled 2026-12-11): any space where people
- * collaborate, at any level, not only teams. Set to undefined to drop the
- * sentence from the FAQ.
- */
-export const FREE_CAP_SCOPE_NOTE: string | undefined =
-  `A company space can have hundreds of members while it is used only for reading. Once people collaborate there, it needs Business, or Pro for members beyond ${FREE_TEAM_CAP}.`;
 
 // --- Personal Pro -------------------------------------------------------------
 
@@ -95,7 +84,7 @@ export const CTA = {
   pro: {
     label: "Start free",
     href: APP_URL,
-    note: "Upgrade to Pro when you collaborate in a second work space.",
+    note: "Upgrade to Pro when you join a second team",
   },
   business: {
     status: "Coming soon",
@@ -127,7 +116,6 @@ export type Plan = {
 };
 
 const capPhrase = `up to ${FREE_TEAM_CAP} Free ${FREE_CAP_UNIT} in any space you collaborate in`;
-const windowSuffix = FREE_WINDOW ? ` ${FREE_WINDOW}` : "";
 
 export const PLANS: Plan[] = [
   {
@@ -137,8 +125,7 @@ export const PLANS: Plan[] = [
     monthly: { amount: eur(0), unit: "forever", note: "" },
     yearly: { amount: eur(0), unit: "forever", note: "" },
     points: [
-      `Collaborate in ${FREE_WORK_SPACES} work space${windowSuffix}: a company, department or team`,
-      "Join any number of spaces: joining is always free",
+      "Be a member of one team. The company and departments above it come with it and don't count.",
       `${capPhrase[0].toUpperCase()}${capPhrase.slice(1)}; Pro members don't count toward the ${FREE_TEAM_CAP}`,
       "Standups, retrospectives and lists all included",
       "Free users are full members",
@@ -160,7 +147,7 @@ export const PLANS: Plan[] = [
     },
     points: [
       "Per person, paid by the person",
-      "Collaborate in any number of work spaces, in any number of organisations",
+      "Be a member of any number of teams, in any number of organisations",
       `Doesn't count toward a space's ${FREE_TEAM_CAP} Free ${FREE_CAP_UNIT}`,
     ],
     highlight: true,
@@ -196,12 +183,12 @@ export const SUPPORTING_POINTS = [
   "No per-seat pricing",
   "No minimum number of paid users",
   "No organisation-wide upgrade required",
-  "Pay only when you collaborate in more than one team",
+  "Pay only when you join more than one team",
 ];
 
 // --- Examples -----------------------------------------------------------------
-// Acme Ltd › Engineering › Backend and Frontend. Phrased as actions, since
-// joining never counts.
+// Acme Ltd › Engineering › Backend and Frontend. Membership of a team brings
+// membership of the spaces above it, which never counts.
 
 export type Example = {
   who: string;
@@ -214,27 +201,27 @@ export const EXAMPLES: Example[] = [
   {
     who: "Ana",
     situation:
-      "Posts standups and takes part in retros in the Backend team only. She can also see Engineering and Acme Ltd.",
+      "A member of the Backend team only. She automatically belongs to Engineering and Acme Ltd above it.",
     verdict: "Free",
-    detail: "One work space where she collaborates. Seeing the parent spaces costs nothing.",
+    detail: "One team. The spaces above it come with it and don't count.",
   },
   {
     who: "Ben",
-    situation: "Posts standups in Backend and takes part in Frontend's retros.",
+    situation: "A member of both the Backend and Frontend teams.",
     verdict: `Pro, ${eur(PRO_MONTHLY)} a month`,
-    detail: "Two work spaces, so Ben needs Pro, or nothing at all if Acme is on Business.",
+    detail: "Two teams, so Ben needs Pro, or nothing at all if Acme is on Business.",
   },
   {
     who: "A 15-person team",
-    situation: "Everyone posts standups and takes part in retros in one team.",
+    situation: "All 15 people are members of one team.",
     verdict: `${eur(6 * PRO_MONTHLY)} a month, or ${eur(BUSINESS_MONTHLY_PER_TEAM)} on Business`,
     detail: `${FREE_TEAM_CAP} people are Free. The other 6 need Pro: ${eur(6 * PRO_MONTHLY)} a month, paid by each of them. On Business, the company pays ${eur(BUSINESS_MONTHLY_PER_TEAM)} a month and all 15 are free.`,
   },
   {
     who: "Dana, a freelancer",
-    situation: "Takes part in standups and retros at two client companies.",
+    situation: "A member of a team at each of two client companies.",
     verdict: "Pro",
-    detail: "One Pro subscription covers work spaces in any number of organisations.",
+    detail: "One Pro subscription covers any number of teams in any number of organisations.",
   },
 ];
 
@@ -245,15 +232,19 @@ export type Faq = { q: string; a: string };
 export const FAQS: Faq[] = [
   {
     q: "Our company space has hundreds of members. Does everyone need Pro?",
-    a: `No. ${WHAT_COUNTS} Being a member of the company space is free, and people stay on Free as long as their teamwork happens in only one work space${windowSuffix}.${FREE_CAP_SCOPE_NOTE ? ` ${FREE_CAP_SCOPE_NOTE}` : ""}`,
+    a: `No. Everyone in a company's teams is automatically a member of the company space, so it can have hundreds of members, and that never counts toward anyone's free team. If people run standups, retros or lists at company level, the company space becomes an active space on Business, and the cap of ${FREE_TEAM_CAP} Free members applies there too.`,
   },
   {
     q: "How do companies, departments and teams count?",
-    a: "Every work space counts the same, at any level: a company, a department or a team. What counts is where you do teamwork: standups, retros, lists and tasks. Access flows upwards only: a member of the Backend team can see its parents, Engineering and Acme Ltd, at no cost, but being a member of a parent never opens its teams.",
+    a: "Only the team you are a member of counts. When you join a team, you automatically become a member of the company and departments above it, and those never count. Access flows upwards only: a member of the Backend team can see Engineering and Acme Ltd, but being a member of a parent never opens its teams.",
+  },
+  {
+    q: "Can I switch teams on Free?",
+    a: "Yes. Leave your team and join another one.",
   },
   {
     q: "I work with more than one organisation. What do I need?",
-    a: "Personal Pro. One subscription covers any number of work spaces in any number of organisations. It belongs to you, not to the organisations, and you pay for it yourself.",
+    a: "Personal Pro. One subscription covers any number of teams in any number of organisations. It belongs to you, not to the organisations, and you pay for it yourself.",
   },
   {
     q: `What happens when a space has ${FREE_TEAM_CAP} Free members?`,

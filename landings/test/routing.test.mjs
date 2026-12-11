@@ -453,6 +453,18 @@ test('pricing data: EUR only, VAT included, savings add up', async () => {
   }
   assert.ok(llms.includes(`up to ${pricing.FREE_TEAM_CAP} members`));
   assert.ok(llms.includes('https://sneat.work/en/pricing/'));
+  // Founder 2026-12-11: Free is one team, not one active space a month, and
+  // joining a second team is not free. No copy may say otherwise.
+  assert.equal(pricing.FREE_TEAMS, 1);
+  assert.equal('FREE_WINDOW' in pricing, false);
+  const copy = [
+    JSON.stringify(pricing),
+    llms,
+    read('src', 'pages', 'en', 'team.astro'),
+    read('src', 'pages', 'en', 'pricing.astro'),
+  ].join('\n');
+  assert.doesNotMatch(copy, /joining (spaces )?is (always )?free/i);
+  assert.doesNotMatch(copy, /calendar month: a company|per calendar month/i);
 });
 
 test('no dollar prices in landing sources', () => {
