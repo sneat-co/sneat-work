@@ -1,11 +1,6 @@
 ---
 import BaseLayout from "../../layouts/BaseLayout.astro";
 import ServiceCard from "../../components/ServiceCard.astro";
-// LOCAL COPY of @sneat/astro's PricingTiers, pending that package's
-// npm publish — see the banner comment in ../data/pricing.ts for the
-// full rationale and the swap-over TODO.
-import PricingTiers from "../../components/PricingTiers.astro";
-import { sneatWorkPricing, sneatWorkPricingContactLine } from "../../data/pricing";
 
 // Team — a foundational module of Sneat Work. Migrated and reframed from the
 // former standalone Sneat Team site: team rituals are the current wedge; Team
@@ -63,25 +58,6 @@ const growsInto = [
   "Decisions & goals",
   "Shared ways of working",
 ];
-
-// Launch pricing — SETTLED ladder v2 (founder, 2026-07-24; backstage:
-// strategy/pricing.md § "SETTLED ladder v2"), same copy as the just-merged
-// sneat.team-website pricing section. Published tiers are Free, Pro, Team
-// and Company; Business/Enterprise are defined but not published yet —
-// shown as a single contact line via `sneatWorkPricingContactLine`, not a
-// card. Unlike sneat.team-website, this page has no waitlist form/API, so
-// every CTA is remapped to a pre-filled email instead of the canonical
-// dataset's "#waitlist" anchor. Drop this remap if/when the page grows its
-// own waitlist or checkout target.
-const pricingTiers = sneatWorkPricing.map((tier) => ({
-  ...tier,
-  cta: {
-    ...tier.cta,
-    href: `mailto:hello@sneat.co?subject=${encodeURIComponent(
-      `Sneat Work Team — ${tier.name} plan`,
-    )}`,
-  },
-}));
 
 // "One team space" — preserved from Sneat Team's platform section.
 const platform = [
@@ -208,18 +184,15 @@ const platform = [
   <section id="pricing" class="section">
     <div class="container">
       <div class="text-center section-head">
-        <p class="eyebrow">Launch pricing</p>
-        <h2>One subscription, the whole suite</h2>
+        <p class="eyebrow">Pricing</p>
+        <h2>One team free. More teams with Pro.</h2>
         <p>
-          Team, Sprints &amp; Retros, standups, Moodometer and IssueNumber.One
-          all live under one Sneat Work subscription — priced flat per
-          account, not per member, until a team outgrows a single silo.
-          Checkout isn't open yet; email us and we'll get you on early
-          access at today's launch pricing.
+          <strong>Free</strong> for one team of up to 9 members, with every feature.
+          <strong>Pro</strong> is €11 a month or €99 a year: be in as many teams as you
+          like, in any organisation. Business plans for companies, priced per active
+          team, are coming soon. All prices include VAT.
         </p>
       </div>
-
-      <PricingTiers tiers={pricingTiers} contactLine={sneatWorkPricingContactLine} />
     </div>
   </section>
 
