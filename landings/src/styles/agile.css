@@ -77,6 +77,7 @@
 
 /* --- Product mock (the CSS "screenshot") ----------------------------------- */
 .ag-mock {
+  container-type: inline-size;
   background: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--brand-radius);
@@ -180,11 +181,12 @@
 /* Retro board */
 .ag-board {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0.5rem;
 }
-.ag-col h4 {
+.ag-col .ag-col-head {
   margin: 0 0 0.4rem;
+  font-weight: 700;
   font-size: 0.72rem;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -242,7 +244,7 @@
   height: 1.9rem;
   border-radius: 50%;
   background: var(--color-accent);
-  color: var(--color-surface);
+  color: #fff;
   font-weight: 800;
   font-size: 0.9rem;
   margin-bottom: 0.5rem;
@@ -351,7 +353,7 @@
   align-items: baseline;
 }
 .ag-tree-node small {
-  font-weight: 500;
+  font-weight: 400;
   color: var(--color-text-muted);
 }
 .ag-tree-l2 {
@@ -408,6 +410,13 @@
   }
 }
 
+/* A retro board in a narrow card (two-up grid on tablets) stacks its columns. */
+@container (max-width: 340px) {
+  .ag-board {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* Dense but clear on phones */
 @media (max-width: 560px) {
   .ag-hero {
@@ -426,9 +435,10 @@
   .ag-note + .ag-note {
     display: none;
   }
-  .ag-hero-grid,
-  .ag-tight .section-head {
+  .ag-hero-grid {
     gap: var(--space-3);
+  }
+  .ag-tight .section-head {
     margin-bottom: var(--space-3);
   }
   .ag-tight .grid,

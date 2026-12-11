@@ -75,7 +75,7 @@ async function runChecks() {
     '/en/agile/daily-standup/',
     '/en/agile/retrospective/',
   ]) {
-    const r = await get(base + path);
+    const r = await get(base + path, 'manual');
     check(r.status === 200, `GET ${path} → ${r.status}, want 200`);
     check(!isAppShell(r.body), `${path} must NOT serve the Angular app shell`);
   }
