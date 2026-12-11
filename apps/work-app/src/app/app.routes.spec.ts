@@ -263,6 +263,9 @@ describe('isWorkReturnPath', () => {
       '/sso;x=1',
       '/login;x=1',
       '/signed-out;a=b/',
+      // Named-outlet syntax the primary `**` fallback cannot catch.
+      '/main/(aux:x)',
+      '/my(menu:x)',
       '/%2F%2Fevil.com',
       // Unsafe for the login page itself.
       '//evil.com',

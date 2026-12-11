@@ -94,6 +94,11 @@ export function isWorkReturnPath(value: unknown): value is string {
   } catch {
     return false;
   }
+  // `(...)` is Angular's named-outlet syntax; no Sneat Work URL has one, and
+  // the primary-outlet `**` fallback cannot catch it (NG04002 after sign-in).
+  if (/[()]/.test(path)) {
+    return false;
+  }
   const firstSegment = path.split('/')[1] ?? '';
   return (
     WORK_APP_ROUTE_PREFIXES.includes(firstSegment) && !AUTH_FLOW_PATH.test(path)
