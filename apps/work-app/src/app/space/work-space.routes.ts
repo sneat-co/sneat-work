@@ -30,9 +30,11 @@ import { workSpaceNavItems } from './work-space-nav-items';
 //   :spaceType/:spaceID route params.
 // - SpaceService: SpaceBaseComponent injects it. Its constructor watches
 //   spaces/<id> for every space in the user record (Firestore reads), so it is
-//   provided here, on this lazy route, and nowhere else: one instance (one set
-//   of watches) for all space pages, and none on the home page (/main reads
-//   only the user record). The pages and the menu must not re-provide it.
+//   provided here, on this lazy route, not at the root: none on the home page
+//   (/main reads only the user record). The daily standup pages share this
+//   one. The menu's sneat-space-selector and the published extension pages
+//   import SpaceServiceModule and so get their own, as in sneat-app; the
+//   shell adds no further SpaceService provider.
 // - The services of the Sneat extensions whose pages Work mounts, exactly as
 //   sneat-app's space route provides them (sneat-apps
 //   apps/sneat-app/src/app/sneat-app-space.routes.ts). They share one scope

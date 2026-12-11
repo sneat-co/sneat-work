@@ -1,13 +1,24 @@
-import { NgZone, ɵNoopNgZone as NoopNgZone } from '@angular/core';
+import {
+  createEnvironmentInjector,
+  EnvironmentInjector,
+  NgZone,
+  ɵNoopNgZone as NoopNgZone,
+} from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { workAppProviders } from './app.config';
 
 describe('workAppProviders', () => {
   it('boots Sneat Work zoneless', () => {
-    TestBed.configureTestingModule({ providers: workAppProviders() });
-    // Zoneless change detection replaces NgZone with a no-op zone; with
-    // zone.js the app would get a real NgZone.
-    expect(TestBed.inject(NgZone)).toBeInstanceOf(NoopNgZone);
+    // TestBed's own environment is already zoneless (test-providers.ts), so
+    // ask an injector built from workAppProviders() alone, without falling
+    // back to its parent: it must provide the no-op zone itself.
+    const parent = TestBed.inject(EnvironmentInjector);
+    const app = createEnvironmentInjector(workAppProviders(), parent);
+    const zone = app.get(NgZone, null, { self: true });
+    expect(zone).toBeInstanceOf(NoopNgZone);
+    expect(zone).not.toBe(parent.get(NgZone));
+    app.destroy();
+    // No zone.js anywhere in the test run (or the app's bundle).
     expect((globalThis as { Zone?: unknown }).Zone).toBeUndefined();
   });
 });

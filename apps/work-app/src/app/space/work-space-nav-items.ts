@@ -1,4 +1,4 @@
-import { SCRUMUS_SPACE_TYPES } from '@sneat/ext-scrumspace-dailyscrum';
+import type { SpaceType } from '@sneat/core';
 import { SpaceExtensionNavItem } from '@sneat/space-components';
 import {
   barChartOutline,
@@ -16,6 +16,14 @@ import {
  * Each `path` is a page mounted by work-space.routes.ts. The menu sorts the
  * items by title, so their order here does not matter.
  */
+/**
+ * The space types the daily standups support. A copy of the package's
+ * SCRUMUS_SPACE_TYPES (pinned equal by work-space.routes.spec.ts): importing
+ * it would add a static edge to @sneat/ext-scrumspace-dailyscrum, which
+ * work-space.routes.ts loads only on demand.
+ */
+export const STANDUP_SPACE_TYPES: readonly SpaceType[] = ['team', 'company'];
+
 export const workSpaceNavItems: readonly SpaceExtensionNavItem[] = [
   {
     // calendarius
@@ -38,7 +46,7 @@ export const workSpaceNavItems: readonly SpaceExtensionNavItem[] = [
     title: 'Daily standups',
     path: 'scrum',
     icon: todayOutline,
-    spaceTypes: SCRUMUS_SPACE_TYPES,
+    spaceTypes: STANDUP_SPACE_TYPES,
   },
   {
     // listus

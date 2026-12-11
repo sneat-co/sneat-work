@@ -1,3 +1,4 @@
+import { reflectComponentType } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { Router } from '@angular/router';
@@ -5,7 +6,10 @@ import { AlertController } from '@ionic/angular/alert-controller';
 import { ToastController } from '@ionic/angular/toast-controller';
 import { SneatApiService, SneatFirestoreService } from '@sneat/api';
 import { SneatAuthStateService, SneatUserService } from '@sneat/auth-core';
-import { ScrumService } from '@sneat/ext-scrumspace-dailyscrum';
+import {
+  SCRUMUS_SPACE_TYPES,
+  ScrumService,
+} from '@sneat/ext-scrumspace-dailyscrum';
 import { RitualPulseService } from '@sneat/extension-meetingus-ui';
 import { SpaceService } from '@sneat/space-services';
 import { BehaviorSubject, NEVER, of } from 'rxjs';
@@ -13,7 +17,7 @@ import { vi } from 'vitest';
 import type { ComponentFixture } from '@angular/core/testing';
 import { App } from '../app';
 import { workAppProviders } from '../app.config';
-import { workSpaceNavItems } from './work-space-nav-items';
+import { STANDUP_SPACE_TYPES, workSpaceNavItems } from './work-space-nav-items';
 import { workSpaceRoutes } from './work-space.routes';
 
 // The daily standup pages come from @sneat/ext-scrumspace-dailyscrum. They
@@ -113,6 +117,15 @@ function spaceServiceOf(fixture: ComponentFixture<App>, selector: string) {
   const el = fixture.debugElement.query(By.css(selector));
   expect(el).not.toBeNull();
   return el.injector.get(SpaceService);
+}
+
+// The selector of the component the primary outlet's deepest route renders.
+function routedPageSelector(router: Router) {
+  let route = router.routerState.snapshot.root;
+  while (route.firstChild) route = route.firstChild;
+  return route.component
+    ? reflectComponentType(route.component)?.selector
+    : undefined;
 }
 
 function standupsMenuItem(fixture: ComponentFixture<App>) {
@@ -239,29 +252,37 @@ describe('daily standup routes in the booted app', () => {
     });
 
     it.each(workSpaceNavItems.map((i) => [i.title, i.path] as const))(
-      '%s opens a mounted page at /space/company/acme/%s',
-      async (_title, path) => {
-        const { fixture, router } = await bootAt('/space/company/acme/lists');
-        const item = menuItems(fixture).find((i) =>
-          (i.getAttribute('href') ?? i.href)?.endsWith(`/${path}`),
+      '%s: a cold deep link to /space/company/acme/%s renders its page, and the menu item labelled so links there',
+      async (title, path) => {
+        const url = `/space/company/acme/${path}`;
+        const { fixture, router, navigated } = await bootAt(url);
+        expect(navigated).toBe(true);
+        // Kept on its own URL (no redirect, no ** fallback to /main); a page
+        // may add query params (the calendar adds ?tab=day).
+        expect(router.url.split('?')[0]).toBe(url);
+        // The page the route resolved to is actually rendered: its DI chain
+        // resolved and its template ran under zoneless change detection.
+        const selector = routedPageSelector(router);
+        expect(selector).toBeTruthy();
+        const host = fixture.nativeElement as HTMLElement;
+        expect(host.querySelector(selector as string)).not.toBeNull();
+        // Matched by label, so a label pointing at another page fails.
+        const item = menuItems(fixture).find(
+          (i) => i.textContent?.trim() === title,
         );
-        expect(item?.getAttribute('href') ?? item?.href).toBe(
-          `/space/company/acme/${path}`,
-        );
-        // Opening the page keeps its URL (no ** fallback to /main).
-        await router.navigateByUrl(`/space/company/acme/${path}`);
-        expect(router.url).toBe(`/space/company/acme/${path}`);
+        expect(item?.getAttribute('href') ?? item?.href).toBe(url);
+        expect(console.error).not.toHaveBeenCalled();
       },
     );
   });
 
-  it("opens the listus lists page (the space's real lists) at lists", async () => {
-    const { fixture } = await bootAt('/space/company/acme/lists');
-    const host = fixture.nativeElement as HTMLElement;
-    expect(host.querySelector('listus-lists-page')).not.toBeNull();
-  });
-
   describe('Daily standups menu entry', () => {
+    it("offers the standups for exactly the package's space types", () => {
+      expect([...STANDUP_SPACE_TYPES].sort()).toEqual(
+        [...SCRUMUS_SPACE_TYPES].sort(),
+      );
+    });
+
     it.each([
       ['company', 'acme'],
       ['team', 'rocket'],
