@@ -8,7 +8,11 @@
 
 /* --- Hero ------------------------------------------------------------------ */
 .ag-hero {
-  background: linear-gradient(135deg, var(--brand-hero-1) 0%, var(--brand-hero-2) 100%);
+  background: linear-gradient(
+    135deg,
+    var(--brand-hero-1) 0%,
+    var(--brand-hero-2) 100%
+  );
   padding-block: var(--space-5);
 }
 .ag-hero-grid {
@@ -67,7 +71,7 @@
   padding: 0;
 }
 .ag-crumbs li + li::before {
-  content: "›";
+  content: '›';
   margin-right: 0.4rem;
 }
 
@@ -315,7 +319,7 @@
   position: relative;
 }
 .ag-checks li::before {
-  content: "✓";
+  content: '✓';
   position: absolute;
   left: 0;
   font-weight: 800;

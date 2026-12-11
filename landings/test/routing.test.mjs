@@ -179,10 +179,11 @@ test('short aliases 301 once to a real landing page and never hit the app', () =
   const rows = rules();
   const pages = landingPagePaths();
   const aliases = Object.entries(LANDING_ALIASES);
-  assert.deepEqual(
-    aliases.map(([alias]) => alias).sort(),
-    ['agile', 'retros', 'standups'],
-  );
+  assert.deepEqual(aliases.map(([alias]) => alias).sort(), [
+    'agile',
+    'retros',
+    'standups',
+  ]);
   const declared = [
     ...read('..', 'apps', 'work-app', 'src', 'app', 'app.routes.ts').matchAll(
       /path:\s*'([^']*)'/g,
@@ -200,7 +201,10 @@ test('short aliases 301 once to a real landing page and never hit the app', () =
       );
     }
     // An alias must never be (or later become) an app route or a legacy path.
-    assert.ok(!APP_SHELL_PREFIXES.includes(alias), `/${alias} is an app prefix`);
+    assert.ok(
+      !APP_SHELL_PREFIXES.includes(alias),
+      `/${alias} is an app prefix`,
+    );
     assert.ok(!declared.includes(alias), `/${alias} is a work-app route`);
     assert.ok(!LEGACY_LANDING_PATHS.includes(alias), `/${alias} is legacy`);
     assert.ok(
