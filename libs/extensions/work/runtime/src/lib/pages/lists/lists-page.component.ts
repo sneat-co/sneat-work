@@ -32,7 +32,6 @@ import {
   IonToolbar,
 } from '@ionic/angular';
 import { APP_INFO, eq, IAppInfo } from '@sneat/core';
-import { SpaceServiceModule } from '@sneat/space-services';
 import {
   IListGroup,
   IListInfo,
@@ -48,10 +47,7 @@ import { createShortSpaceInfoFromDbo } from '@sneat/space-models';
 import { Subscription } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
 import { WorkComponentBaseParams } from '../../work-component-base-params';
-import {
-  IWorkAppStateService,
-  WorkCoreServicesModule,
-} from '../../services';
+import { IWorkAppStateService, WorkCoreServicesModule } from '../../services';
 import { NewListDialogComponent } from './new-list-dialog.component';
 import { ClassName } from '@sneat/ui';
 
@@ -61,7 +57,6 @@ import { ClassName } from '@sneat/ui';
   imports: [
     FormsModule,
     WorkCoreServicesModule,
-    SpaceServiceModule,
     IonHeader,
     IonTitle,
     IonButtons,
@@ -353,8 +348,7 @@ export class ListsPageComponent extends SpaceBaseComponent {
           this.listGroups = [];
           this.updateListsFromSpace(undefined); // built-in defaults (family)
           const workDbo = this.space.dbo as unknown as
-            | IWorkSpaceDbo
-            | undefined;
+            IWorkSpaceDbo | undefined;
           this.updateListsFromSpace(workDbo?.listGroups); // persisted lists
         }
       } else {
