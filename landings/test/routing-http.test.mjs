@@ -54,7 +54,15 @@ test(
     const base = `http://127.0.0.1:${port}`;
     let child;
     try {
-      for (const p of ['team', 'flow', 'privacy', 'about/tech-stack']) {
+      for (const p of [
+        'team',
+        'flow',
+        'privacy',
+        'about/tech-stack',
+        'agile',
+        'agile/daily-standup',
+        'agile/retrospective',
+      ]) {
         await mkdir(join(dist, 'en', p), { recursive: true });
         await writeFile(
           join(dist, 'en', p, 'index.html'),
@@ -141,14 +149,23 @@ test(
         assert.equal(landing.headers.get('location'), '/', path);
       }
 
-      for (const p of ['team', 'flow', 'privacy', 'about/tech-stack']) {
+      for (const p of [
+        'team',
+        'flow',
+        'privacy',
+        'about/tech-stack',
+        'agile',
+        'agile/daily-standup',
+        'agile/retrospective',
+      ]) {
         const res = await get(`/en/${p}/`);
         assert.equal(res.status, 200, p);
         assert.match(res.body, new RegExp(`${p} page`));
         assert.equal(res.headers.get('x-robots-tag'), null, p);
       }
 
-      // Legacy landing paths: one 301 hop to /en/, query string preserved.
+      // Legacy landing paths and short aliases: one 301 hop to /en/, query
+      // string preserved.
       for (const [from, to] of [
         ['/team', '/en/team/'],
         ['/team/', '/en/team/'],
@@ -158,6 +175,13 @@ test(
         ['/about/tech-stack', '/en/about/tech-stack/'],
         ['/en/', '/'],
         ['/en', '/'],
+        // Short aliases: one hop, query kept.
+        ['/agile', '/en/agile/'],
+        ['/agile/', '/en/agile/'],
+        ['/standups', '/en/agile/daily-standup/'],
+        ['/standups/?utm_source=x', '/en/agile/daily-standup/?utm_source=x'],
+        ['/retros', '/en/agile/retrospective/'],
+        ['/retros/', '/en/agile/retrospective/'],
       ]) {
         const res = await get(from);
         assert.equal(res.status, 301, from);

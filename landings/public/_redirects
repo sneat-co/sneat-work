@@ -50,6 +50,17 @@
 /about/tech-stack   /en/about/tech-stack/                 301
 /about/tech-stack/  /en/about/tech-stack/                 301
 
+# --- Short aliases ------------------------------------------------------------
+# Memorable paths for links and campaigns; one 301 hop to the /en/ page.
+# Keep in sync with LANDING_ALIASES in app-shell-routes.mjs (the routing test
+# enforces it).
+/agile              /en/agile/                            301
+/agile/             /en/agile/                            301
+/standups           /en/agile/daily-standup/              301
+/standups/          /en/agile/daily-standup/              301
+/retros             /en/agile/retrospective/              301
+/retros/            /en/agile/retrospective/              301
+
 # --- Application shell --------------------------------------------------------
 # Exact paths first, then splats. `/login/*` also matches `/login/`.
 /main                      /app-shell   200

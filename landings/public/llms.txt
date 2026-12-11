@@ -4,6 +4,9 @@ Sneat Work is the professional side of the Sneat platform: a modular space for t
 
 - Product overview: https://sneat.work/
 - Team: https://sneat.work/en/team/
+- Agile rituals (daily standups and retrospectives): https://sneat.work/en/agile/
+- Daily standups: https://sneat.work/en/agile/daily-standup/
+- Sprint retrospectives: https://sneat.work/en/agile/retrospective/
 - Flow: https://sneat.work/en/flow/
 - Tech stack: https://sneat.work/en/about/tech-stack/
 - Source: https://github.com/sneat-co/sneat-work

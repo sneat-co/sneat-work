@@ -40,3 +40,16 @@ export const LEGACY_LANDING_PATHS = [
   'privacy',
   'about/tech-stack',
 ];
+
+/**
+ * Short, memorable aliases for landing pages (campaigns, slides, chat links).
+ * public/_redirects 301s each alias (with and without the trailing slash) to
+ * its /en/ page in one hop; the routing test enforces it, checks that every
+ * target is a real landing page, and that no alias collides with an app route.
+ * Landing pages link the /en/ target, never the alias.
+ */
+export const LANDING_ALIASES = {
+  agile: '/en/agile/',
+  standups: '/en/agile/daily-standup/',
+  retros: '/en/agile/retrospective/',
+};

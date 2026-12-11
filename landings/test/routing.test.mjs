@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import {
   APP_SHELL_PATH,
   APP_SHELL_PREFIXES,
+  LANDING_ALIASES,
   LEGACY_LANDING_PATHS,
 } from '../app-shell-routes.mjs';
 
@@ -171,6 +172,53 @@ test('no redirect or app prefix shadows a landing page', () => {
   for (const page of pages) {
     if (page === '/' || page === '/404/') continue;
     assert.match(page, /^\/en\//, `${page} must live under /en/`);
+  }
+});
+
+test('short aliases 301 once to a real landing page and never hit the app', () => {
+  const rows = rules();
+  const pages = landingPagePaths();
+  const aliases = Object.entries(LANDING_ALIASES);
+  assert.deepEqual(aliases.map(([alias]) => alias).sort(), [
+    'agile',
+    'retros',
+    'standups',
+  ]);
+  const declared = [
+    ...read('..', 'apps', 'work-app', 'src', 'app', 'app.routes.ts').matchAll(
+      /path:\s*'([^']*)'/g,
+    ),
+  ].map((m) => m[1].split('/')[0]);
+  for (const [alias, target] of aliases) {
+    assert.match(alias, /^[a-z][a-z0-9-]*$/, `alias ${alias} is one segment`);
+    assert.match(target, /^\/en\/.+\/$/, `${alias} targets an /en/ page`);
+    assert.ok(pages.includes(target), `${alias} -> ${target} is not a page`);
+    for (const from of [`/${alias}`, `/${alias}/`]) {
+      assert.deepEqual(
+        rows.find(([f]) => f === from),
+        [from, target, '301'],
+        `${from} must 301 to ${target}`,
+      );
+    }
+    // An alias must never be (or later become) an app route or a legacy path.
+    assert.ok(
+      !APP_SHELL_PREFIXES.includes(alias),
+      `/${alias} is an app prefix`,
+    );
+    assert.ok(!declared.includes(alias), `/${alias} is a work-app route`);
+    assert.ok(!LEGACY_LANDING_PATHS.includes(alias), `/${alias} is legacy`);
+    assert.ok(
+      !pages.some((page) => page.split('/')[1] === alias),
+      `/${alias} shadows a landing page`,
+    );
+  }
+  // The agile pages exist where the aliases and the nav point.
+  for (const page of [
+    '/en/agile/',
+    '/en/agile/daily-standup/',
+    '/en/agile/retrospective/',
+  ]) {
+    assert.ok(pages.includes(page), `${page} missing`);
   }
 });
 
@@ -348,12 +396,17 @@ test('landing links point at /en/ pages and the same-origin app', () => {
       /app\.sneat\.work/,
       `${name} links app.sneat.work`,
     );
-    for (const page of LEGACY_LANDING_PATHS) {
+    // Link the /en/ page itself: legacy paths and short aliases both cost a
+    // 301 hop.
+    for (const page of [
+      ...LEGACY_LANDING_PATHS,
+      ...Object.keys(LANDING_ALIASES),
+    ]) {
       for (const pattern of legacyLinkPatterns(page)) {
         assert.doesNotMatch(
           text,
           pattern,
-          `${name} links the legacy /${page} (use /en/${page}/)`,
+          `${name} links /${page}, a redirect (link its /en/ page)`,
         );
       }
     }
