@@ -6,6 +6,10 @@ import {
 } from '@sneat/extension-calendarius';
 import { SOURCE_LINKED_DATE_TASK_NAVIGATOR } from '@sneat/extension-calendarius-contract';
 import { contactusRoutes, provideContactus } from '@sneat/extension-contactus';
+import {
+  provideContactsRoleTabs,
+  workContactsRoleTabs,
+} from '@sneat/extension-contactus-ui';
 import { provideListus } from '@sneat/extension-listus';
 import {
   ListusSourceLinkedDateTaskNavigator,
@@ -54,6 +58,9 @@ export const workSpaceRoutes: Route[] = [
       { provide: SPACE_NAV_SERVICE, useExisting: SpaceNavService },
       ...provideCalendarius(),
       ...provideContactus(),
+      // Contacts tabs for a business (Employees, Clients, Suppliers), not
+      // contactus's default logistics roles (Agents, Buyers, Truckers…).
+      provideContactsRoleTabs(workContactsRoleTabs),
       ...provideListus(),
       ...provideTrackus(),
       // A calendar task created from a list item opens that list item.
