@@ -77,7 +77,7 @@ const jsonLd = [
           <article class:list={["pr-plan", { "pr-plan-highlight": plan.highlight }]} aria-labelledby={`plan-${plan.id}`}>
             <h3 id={`plan-${plan.id}`}>
               {plan.name}
-              {plan.id === "business" && <span class="pill pill-soon">{CTA.business.status}</span>}
+              {plan.id === "business" && <>{" "}<span class="pill pill-soon">{CTA.business.status}</span></>}
             </h3>
             <p class="pr-tagline">{plan.tagline}</p>
             {(["monthly", "yearly"] as const).map((period) => (
@@ -123,7 +123,7 @@ const jsonLd = [
         {EXAMPLES.map((e) => (
           <li class="pr-example">
             <p class="pr-example-head">
-              <strong>{e.who}</strong>
+              <strong>{e.who}</strong>{" "}
               <span class="ag-chip">{e.verdict}</span>
             </p>
             <p>{e.situation}</p>
