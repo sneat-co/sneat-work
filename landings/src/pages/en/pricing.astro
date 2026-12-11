@@ -11,7 +11,6 @@ import {
   PLANS,
   PRO_MONTHLY,
   PRO_YEARLY,
-  PRO_YEARLY_SAVING_PERCENT,
   SUBHEADLINE,
   SUPPORTING_POINTS,
   VAT_LINE,
@@ -69,9 +68,7 @@ const jsonLd = [
         <p class="pr-vat">{VAT_LINE}</p>
         <div class="pr-toggle" role="group" aria-label="Billing period" hidden>
           <button type="button" data-period="monthly" aria-pressed="true">Monthly</button>
-          <button type="button" data-period="yearly" aria-pressed="false">
-            Yearly <span class="pr-save">save {PRO_YEARLY_SAVING_PERCENT}%</span>
-          </button>
+          <button type="button" data-period="yearly" aria-pressed="false">Yearly</button>
         </div>
       </div>
 

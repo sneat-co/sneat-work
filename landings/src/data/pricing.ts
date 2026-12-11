@@ -265,7 +265,7 @@ export const FAQS: Faq[] = [
   },
   {
     q: "Do prices include VAT? Can we get a business invoice?",
-    a: `Yes, every price includes VAT; no VAT is added on top. Business is billed to the company on one company invoice with its VAT number.`,
+    a: `Yes, every price includes VAT; no VAT is added on top. When Business launches, it will be billed to the company on one company invoice with its VAT number.`,
   },
   {
     q: "What is an active team on Business?",

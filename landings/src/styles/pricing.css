@@ -69,12 +69,6 @@
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
 }
-.pr-save {
-  font-size: 0.75rem;
-  font-weight: 700;
-  color: var(--brand-available-ink);
-  margin-left: 0.25rem;
-}
 
 [data-billing='monthly'] .pr-yearly,
 [data-billing='yearly'] .pr-monthly {
