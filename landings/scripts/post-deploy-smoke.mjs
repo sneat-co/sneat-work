@@ -71,13 +71,16 @@ async function runChecks() {
     '/en/flow/',
     '/en/privacy/',
     '/en/about/tech-stack/',
+    '/en/agile/',
+    '/en/agile/daily-standup/',
+    '/en/agile/retrospective/',
   ]) {
-    const r = await get(base + path);
+    const r = await get(base + path, 'manual');
     check(r.status === 200, `GET ${path} → ${r.status}, want 200`);
     check(!isAppShell(r.body), `${path} must NOT serve the Angular app shell`);
   }
 
-  // --- Legacy landing paths 301 to /en/, query preserved ---
+  // --- Legacy landing paths and short aliases 301 to /en/, query preserved ---
   for (const [from, to] of [
     ['/team/', '/en/team/'],
     ['/team', '/en/team/'],
@@ -88,6 +91,9 @@ async function runChecks() {
     ['/en/', '/'],
     ['/landing', '/'],
     ['/landing/', '/'],
+    ['/agile', '/en/agile/'],
+    ['/standups/', '/en/agile/daily-standup/'],
+    ['/retros?ref=smoke', '/en/agile/retrospective/?ref=smoke'],
   ]) {
     const r = await get(base + from, 'manual');
     const loc = r.res.headers.get('location') || '';

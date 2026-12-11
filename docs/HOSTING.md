@@ -180,6 +180,7 @@ billed:
 | `/` | `public/_redirects` rewrite to `dist/landing.html` (Astro home) |
 | `/en/*`, `/robots.txt`, `/sitemap-index.xml`, `/llms.txt`, assets | the file itself |
 | `/team`, `/flow`, `/privacy`, `/about/tech-stack` (± trailing `/`), `/en`, `/landing` | 301 in `_redirects` to `/en/<page>/` (or `/`); the request query string is kept |
+| `/agile`, `/standups`, `/retros` (± trailing `/`) | short aliases (`LANDING_ALIASES`): 301 in `_redirects` to `/en/agile/`, `/en/agile/daily-standup/`, `/en/agile/retrospective/`; query kept |
 | `/main`, `/space`, `/my`, `/signed-out`, `/login`, `/sign-in-from-email-link`, `/sso`, `/spaces` (+ `/*`) | 200 proxy to `dist/app-shell.html` (URL kept) + `X-Robots-Tag: noindex` |
 | anything else | `dist/404.html`, HTTP 404 |
 | `/bench*` | zone route to the independent `sneat-dev/workbench-web` Worker |
@@ -235,7 +236,7 @@ pinned wrangler):
    the existing DNS record and certificate are reused). It starts 301ing only
    now, when `sneat.work` already serves the new bundle with `/main`.
 5. **Smoke** (`landings/scripts/post-deploy-smoke.mjs`): the landing, the
-   `/en/` pages, the legacy 301s, the app shell and
+   `/en/` pages, the legacy and short-alias 301s, the app shell and
    `app.sneat.work/space/team/x?q=1` → `301 https://sneat.work/space/team/x?q=1`.
 
 Failure modes — none leaves `app.sneat.work` sending users to an old

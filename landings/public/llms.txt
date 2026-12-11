@@ -1,9 +1,12 @@
 # Sneat Work
 
-Sneat Work is the professional side of the Sneat platform: a modular space for teams, work and operations. Team and Flow are in development.
+Sneat Work is the professional side of the Sneat platform: a modular space for teams, work and operations. Daily standups and retrospectives are available (/en/agile/); the rest of Team, and Flow, are in development.
 
 - Product overview: https://sneat.work/
 - Team: https://sneat.work/en/team/
+- Agile rituals (daily standups and retrospectives): https://sneat.work/en/agile/
+- Daily standups: https://sneat.work/en/agile/daily-standup/
+- Sprint retrospectives: https://sneat.work/en/agile/retrospective/
 - Flow: https://sneat.work/en/flow/
 - Tech stack: https://sneat.work/en/about/tech-stack/
 - Source: https://github.com/sneat-co/sneat-work

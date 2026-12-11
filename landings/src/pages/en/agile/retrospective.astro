@@ -1,0 +1,224 @@
+---
+import BaseLayout from "../../../layouts/BaseLayout.astro";
+import "../../../styles/agile.css";
+
+// Sprint retrospective feature page. Search intent: "sprint retrospective
+// tool". Alias: /retros (public/_redirects).
+// The call to action opens the app's signed-in home (/main): signed-out
+// visitors sign up or sign in at /login and land on their company and team
+// spaces. Never link a retro screen URL from here. See ./index.astro for the hub.
+const APP_URL = "/main";
+const PAGE = "https://sneat.work/en/agile/retrospective/";
+
+const steps = [
+  {
+    title: "Collect",
+    text: "Everyone adds what went well and what to improve. Add items during the sprint while they're fresh, or all at once when the retro starts.",
+  },
+  {
+    title: "Vote",
+    text: "Each person votes for the items that matter most to them. The board sorts itself, so the discussion starts with the biggest issue, not the loudest one.",
+  },
+  {
+    title: "Act",
+    text: "Turn the top items into action items for the next sprint. The retro ends with a short list of things the team has agreed to change.",
+  },
+];
+
+const faqs = [
+  {
+    q: "What is a sprint retrospective?",
+    a: "A retrospective is a short meeting at the end of a sprint or project where the team looks back at what went well and what to improve, then agrees on a few changes to try next time.",
+  },
+  {
+    q: "Do we need to use Scrum?",
+    a: "No. Any team that works in cycles — sprints, releases, projects or simply every other Friday — can run a retro.",
+  },
+  {
+    q: "How does voting work?",
+    a: "Each person votes for the items they think matter most. Items with the most votes rise to the top, and the team discusses them first.",
+  },
+  {
+    q: "What happens to the action items?",
+    a: "They stay with the team that ran the retro. Open them at the start of the next retro to check what changed — and mention them in your daily standups along the way.",
+  },
+  {
+    q: "How much does it cost?",
+    a: "You can start on the Free plan. Retrospectives and daily standups are part of Sneat Work.",
+  },
+];
+
+const jsonLd = [
+  {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    itemListElement: [
+      { "@type": "ListItem", position: 1, name: "Sneat Work", item: "https://sneat.work/" },
+      { "@type": "ListItem", position: 2, name: "Agile", item: "https://sneat.work/en/agile/" },
+      { "@type": "ListItem", position: 3, name: "Retrospectives", item: PAGE },
+    ],
+  },
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    mainEntity: faqs.map((f) => ({
+      "@type": "Question",
+      name: f.q,
+      acceptedAnswer: { "@type": "Answer", text: f.a },
+    })),
+  },
+];
+---
+
+<BaseLayout
+  title="Sprint retrospective tool: collect, vote, act | Sneat Work"
+  description="Run sprint retrospectives that end in action. Collect what went well and what to improve, vote on what matters most, and turn the top items into action items. Start free with Sneat Work."
+  jsonLd={jsonLd}
+>
+  <section class="ag-hero">
+    <div class="container ag-hero-grid">
+      <div>
+        <nav class="ag-crumbs" aria-label="Breadcrumb">
+          <ol>
+            <li><a href="/en/agile/">Agile</a></li>
+            <li aria-current="page">Retrospectives</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">Sprint retrospectives</p>
+        <h1>Retros that end in <span class="ag-accent">action, not just talk.</span></h1>
+        <p class="ag-lede">
+          Collect what went well and what to improve, vote on what matters most, and turn
+          the top items into action items for the next sprint. Every voice counts, and the
+          meeting stays focused.
+        </p>
+        <div class="ag-cta-row">
+          <a class="btn btn-primary" href={APP_URL}>Start your team's retro →</a>
+          <a class="btn btn-secondary" href="#how">How it works</a>
+        </div>
+        <p class="ag-microcopy">Free to start · Collect, vote, act · Same team as your standups</p>
+      </div>
+
+      <div class="ag-mock" role="img" aria-label="Example retro board with went-well and to-improve items, vote counts and action items">
+        <div class="ag-mock-bar" aria-hidden="true">
+          <div>
+            <div class="ag-mock-title">Sprint 14 · retrospective</div>
+            <div class="ag-mock-sub">Platform team · 5 members</div>
+          </div>
+          <span class="ag-chip">🗳 Voting</span>
+        </div>
+        <div class="ag-board" aria-hidden="true">
+          <div class="ag-col">
+            <p class="ag-col-head">Went well</p>
+            <div class="ag-note ag-note-well">Pairing on the release<span class="ag-votes">●●● 3</span></div>
+            <div class="ag-note ag-note-well">Demo landed with the client<span class="ag-votes">●● 2</span></div>
+          </div>
+          <div class="ag-col">
+            <p class="ag-col-head">To improve</p>
+            <div class="ag-note ag-note-improve">Reviews wait too long<span class="ag-votes">●●●●● 5</span></div>
+            <div class="ag-note ag-note-improve">Unclear sprint goal<span class="ag-votes">●●● 3</span></div>
+          </div>
+          <div class="ag-col">
+            <p class="ag-col-head">Action items</p>
+            <div class="ag-note ag-note-action">Review open PRs before standup</div>
+            <div class="ag-note ag-note-action">Write the sprint goal in one line</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="how" class="section ag-tight">
+    <div class="container">
+      <div class="text-center section-head">
+        <p class="eyebrow">How it works</p>
+        <h2>Collect, vote, act</h2>
+        <p>The retro format teams already know, kept short and fair — and finished with a plan.</p>
+      </div>
+      <ol class="ag-steps ag-steps-3">
+        {steps.map((step) => (
+          <li>
+            <h3>{step.title}</h3>
+            <p>{step.text}</p>
+          </li>
+        ))}
+      </ol>
+    </div>
+  </section>
+
+  <section class="section soft ag-tight">
+    <div class="container">
+      <div class="text-center section-head">
+        <p class="eyebrow">Why it works</p>
+        <h2>Fewer topics, better decisions</h2>
+        <p>Most retros run out of time before they reach a decision. These three habits fix that.</p>
+      </div>
+      <div class="grid grid-3">
+        <div class="ag-tile">
+          <span class="ag-tile-icon" aria-hidden="true">🗣</span>
+          <h3>Every voice, not the loudest</h3>
+          <p>Everyone writes their own items before the discussion, so quieter teammates are heard too.</p>
+        </div>
+        <div class="ag-tile">
+          <span class="ag-tile-icon" aria-hidden="true">🗳</span>
+          <h3>Votes set the agenda</h3>
+          <p>The team talks about what most people care about, in order, and stops when time is up.</p>
+        </div>
+        <div class="ag-tile">
+          <span class="ag-tile-icon" aria-hidden="true">✅</span>
+          <h3>A short list of changes</h3>
+          <p>Each retro ends with a few action items the team agreed on — small enough to actually do next sprint.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section ag-tight">
+    <div class="container">
+      <div class="text-center section-head">
+        <p class="eyebrow">Works with your standups</p>
+        <h2>From daily blockers to sprint decisions</h2>
+        <p>
+          Retros run for a team inside your company — the same team, with the same members,
+          as its <a href="/en/agile/daily-standup/">daily standup</a>. Blockers that keep
+          coming up in standups are exactly what the retro should vote on.
+        </p>
+      </div>
+      <div class="ag-tree" role="img" aria-label="A company contains a team; the team has a daily standup and retrospectives">
+        <div class="ag-tree-node" aria-hidden="true">🏢 Acme Ltd <small>company space</small></div>
+        <div class="ag-tree-node ag-tree-l2" aria-hidden="true">👥 Platform team <small>5 members</small></div>
+        <div class="ag-tree-node ag-tree-l3" aria-hidden="true">🌅 Daily standup <small>blockers, every day</small></div>
+        <div class="ag-tree-node ag-tree-l3" aria-hidden="true">🔄 Retrospectives <small>decisions, every sprint</small></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section soft ag-tight">
+    <div class="container">
+      <div class="text-center section-head">
+        <p class="eyebrow">Questions</p>
+        <h2>Sprint retrospective FAQ</h2>
+      </div>
+      <div class="ag-faq">
+        {faqs.map((f) => (
+          <details>
+            <summary>{f.q}</summary>
+            <p>{f.a}</p>
+          </details>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <section class="section ag-cta-band">
+    <div class="container">
+      <h2>Make your next retro count</h2>
+      <p>Sign up, set up your company and team, and bring the whole team to the next retro.</p>
+      <div class="ag-cta-row">
+        <a class="btn btn-primary" href={APP_URL}>Start your team's retro →</a>
+      </div>
+      <p class="ag-see-also">
+        Also in Sneat Work: <a href="/en/agile/daily-standup/">daily standups</a>{" · "}<a href="/en/agile/">all Agile rituals</a>
+      </p>
+    </div>
+  </section>
+</BaseLayout>
