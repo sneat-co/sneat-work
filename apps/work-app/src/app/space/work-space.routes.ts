@@ -6,10 +6,7 @@ import {
 } from '@sneat/extension-calendarius';
 import { SOURCE_LINKED_DATE_TASK_NAVIGATOR } from '@sneat/extension-calendarius-contract';
 import { contactusRoutes, provideContactus } from '@sneat/extension-contactus';
-import {
-  provideContactsRoleTabs,
-  workContactsRoleTabs,
-} from '@sneat/extension-contactus-ui';
+import { provideContactsRoleTabs } from '@sneat/extension-contactus-ui';
 import { provideListus } from '@sneat/extension-listus';
 import {
   ListusSourceLinkedDateTaskNavigator,
@@ -26,6 +23,7 @@ import {
   SpaceService,
 } from '@sneat/space-services';
 import { workSpaceNavItems } from './work-space-nav-items';
+import { workSpaceContactsRoleTabs } from './work-contacts-role-tabs';
 
 // Thin, work-only space shell. It provides, once, for every space page (the
 // side menu, the Sneat extension pages and the daily standup pages):
@@ -58,9 +56,9 @@ export const workSpaceRoutes: Route[] = [
       { provide: SPACE_NAV_SERVICE, useExisting: SpaceNavService },
       ...provideCalendarius(),
       ...provideContactus(),
-      // Contacts tabs for a business (Employees, Clients, Suppliers), not
+      // Contacts tabs for a business (All, Clients, Suppliers), not
       // contactus's default logistics roles (Agents, Buyers, Truckers…).
-      provideContactsRoleTabs(workContactsRoleTabs),
+      provideContactsRoleTabs(workSpaceContactsRoleTabs),
       ...provideListus(),
       ...provideTrackus(),
       // A calendar task created from a list item opens that list item.
