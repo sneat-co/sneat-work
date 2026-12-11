@@ -284,9 +284,22 @@
 .ag-feature p {
   margin: 0;
 }
+/* The mock is the card's media area, flush with its edges — not a card
+   inside the card. */
 .ag-feature .ag-mock {
   box-shadow: none;
   max-width: none;
+  width: auto;
+  margin: calc(-1 * var(--space-3)) calc(-1 * var(--space-3)) 0;
+  border: 0;
+  border-bottom: 1px solid var(--color-border);
+  border-radius: var(--brand-radius) var(--brand-radius) 0 0;
+  background: var(--color-soft);
+  padding: var(--space-2) var(--space-3);
+}
+.ag-feature .ag-note,
+.ag-feature .ag-avatar {
+  background: var(--color-surface);
 }
 .ag-checks {
   list-style: none;
@@ -321,6 +334,8 @@
   margin-inline: auto;
 }
 .ag-tree-node {
+  flex-wrap: wrap;
+  row-gap: 0;
   background: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--brand-radius);
@@ -397,11 +412,47 @@
   .section.ag-tight {
     padding-block: var(--space-4);
   }
-  .ag-cta-row .btn {
+  .ag-cta-row .btn-primary {
     flex: 1 1 100%;
   }
   .ag-board {
     grid-template-columns: 1fr;
+  }
+  /* One example note per column is enough on a phone. */
+  .ag-note + .ag-note {
+    display: none;
+  }
+  .ag-hero-grid,
+  .ag-tight .section-head {
+    gap: var(--space-3);
+    margin-bottom: var(--space-3);
+  }
+  .ag-tight .grid,
+  .ag-steps {
+    gap: var(--space-1);
+  }
+  /* Number or icon beside the text, not above it. */
+  .ag-steps li,
+  .ag-tile {
+    display: grid;
+    grid-template-columns: 1.9rem 1fr;
+    column-gap: 0.75rem;
+    padding: var(--space-2);
+  }
+  .ag-steps li > *,
+  .ag-tile > * {
+    grid-column: 2;
+  }
+  .ag-steps li::before {
+    grid-column: 1;
+    grid-row: 1 / span 2;
+    margin: 0;
+  }
+  .ag-tile .ag-tile-icon {
+    grid-column: 1;
+    grid-row: 1 / span 3;
+    margin: 0;
+    font-size: 1.4rem;
   }
   .ag-tree-l2 {
     margin-left: var(--space-2);
