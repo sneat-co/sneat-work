@@ -1,6 +1,13 @@
 ---
 import BaseLayout from "../../layouts/BaseLayout.astro";
 import ServiceCard from "../../components/ServiceCard.astro";
+import {
+  FREE_TEAM_CAP,
+  PRO_MONTHLY,
+  PRO_YEARLY,
+  VAT_LINE,
+  eur,
+} from "../../data/pricing";
 
 // Team — a foundational module of Sneat Work. Migrated and reframed from the
 // former standalone Sneat Team site: team rituals are the current wedge; Team
@@ -187,12 +194,14 @@ const platform = [
         <p class="eyebrow">Pricing</p>
         <h2>One team free. More teams with Pro.</h2>
         <p>
-          <strong>Free</strong> for one team of up to 9 members, with standups, retros and
-          lists. <strong>Pro</strong> is €11 a month or €99 a year per person: be in as many
-          teams as you like, in any organisation, and Pro members don't count toward a
-          team's 9. Business plans for companies, priced per active team, are coming soon.
-          All prices include VAT.
+          <strong>Free</strong> for one team of up to {FREE_TEAM_CAP} members, with standups,
+          retros, lists and tasks. <strong>Pro</strong> is {eur(PRO_MONTHLY)} a month or{" "}
+          {eur(PRO_YEARLY)} a year per person: be a member of as many teams as you like, in
+          any organisation, and Pro members don't count toward
+          the {FREE_TEAM_CAP}. Business plans for companies, priced per active team, are
+          coming soon. {VAT_LINE}
         </p>
+        <p><a href="/en/pricing/">See pricing →</a></p>
       </div>
     </div>
   </section>

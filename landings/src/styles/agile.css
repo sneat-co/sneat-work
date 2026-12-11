@@ -1,6 +1,7 @@
 /*
  * Shared styles for the Agile pages (/en/agile/, /en/agile/daily-standup/,
- * /en/agile/retrospective/). Imported by those pages only; every class is
+ * /en/agile/retrospective/) and the pricing page (/en/pricing/, which adds
+ * pricing.css). Imported by those pages only; every class is
  * prefixed `ag-` so nothing leaks into the rest of the site. Colours come from
  * the --color-* / --brand-* tokens only, so a future dark theme in tokens.css
  * re-themes these pages without edits here.

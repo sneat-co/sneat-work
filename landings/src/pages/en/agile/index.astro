@@ -1,6 +1,7 @@
 ---
 import BaseLayout from "../../../layouts/BaseLayout.astro";
 import "../../../styles/agile.css";
+import { FREE_TEAM_CAP } from "../../../data/pricing";
 
 // Agile hub: daily standups and retrospectives as one set of team rituals.
 // Feature pages: /en/agile/daily-standup/ and /en/agile/retrospective/.
@@ -28,7 +29,7 @@ const loop = [
 
 <BaseLayout
   title="Agile rituals for teams: daily standups and retrospectives | Sneat Work"
-  description="Run daily standups and sprint retrospectives in one team space. Async or live standups with yesterday, today and blockers; retros that collect, vote and turn ideas into action items. Free for one team of up to 9 members."
+  description={`Run daily standups and sprint retrospectives in one team space. Async or live standups with yesterday, today and blockers; retros that collect, vote and turn ideas into action items. Free for one team of up to ${FREE_TEAM_CAP} members.`}
 >
   <section class="ag-hero">
     <div class="container ag-center">
@@ -44,7 +45,7 @@ const loop = [
         <a class="btn btn-secondary" href="#rituals">See both rituals</a>
       </div>
       <p class="ag-microcopy">
-        Free for one team of up to 9 members · 🌅 Daily standups, async or live · 🔄 Retros with voting and action
+        Free for one team of up to {FREE_TEAM_CAP} members · 🌅 Daily standups, async or live · 🔄 Retros with voting and action
         items
       </p>
     </div>
@@ -182,7 +183,7 @@ const loop = [
   <section class="section ag-cta-band">
     <div class="container">
       <h2>Give your team a better rhythm</h2>
-      <p>Free for one team of up to 9 members. Sign up and run your first standup today.</p>
+      <p>Free for one team of up to {FREE_TEAM_CAP} members. Sign up and run your first standup today.</p>
       <div class="ag-cta-row">
         <a class="btn btn-primary" href={APP_URL}>Start free →</a>
       </div>

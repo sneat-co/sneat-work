@@ -1,0 +1,183 @@
+---
+import BaseLayout from "../../layouts/BaseLayout.astro";
+import "../../styles/agile.css";
+import "../../styles/pricing.css";
+import {
+  CTA,
+  EXAMPLES,
+  FAQS,
+  FREE_TEAM_CAP,
+  HEADLINE,
+  PLANS,
+  PRO_MONTHLY,
+  PRO_YEARLY,
+  SUBHEADLINE,
+  SUPPORTING_POINTS,
+  VAT_LINE,
+  WHAT_COUNTS,
+  eur,
+} from "../../data/pricing";
+
+// Pricing page. Every number and rule comes from src/data/pricing.ts; edit
+// prices, plan text, examples, FAQ and calls to action there, not here.
+// Short alias: /pricing (public/_redirects). Nothing can be bought yet: Free
+// and Pro both start free in the app; Business is coming soon.
+const PAGE = "https://sneat.work/en/pricing/";
+
+const jsonLd = [
+  {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    itemListElement: [
+      { "@type": "ListItem", position: 1, name: "Sneat Work", item: "https://sneat.work/" },
+      { "@type": "ListItem", position: 2, name: "Pricing", item: PAGE },
+    ],
+  },
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    mainEntity: FAQS.map((f) => ({
+      "@type": "Question",
+      name: f.q,
+      acceptedAnswer: { "@type": "Answer", text: f.a },
+    })),
+  },
+];
+---
+
+<BaseLayout
+  title="Pricing: one team free, unlimited teams with Pro | Sneat Work"
+  description={`Sneat Work is free for one team of up to ${FREE_TEAM_CAP} members. Personal Pro, ${eur(PRO_MONTHLY)} a month or ${eur(PRO_YEARLY)} a year, covers any number of teams in any organisation. No per-seat pricing. All prices include VAT.`}
+  jsonLd={jsonLd}
+>
+  <section class="ag-hero pr-hero">
+    <div class="container ag-center">
+      <p class="eyebrow">Pricing</p>
+      <h1>{HEADLINE}<br /><span class="ag-accent">{SUBHEADLINE}</span></h1>
+      <ul class="pr-points">
+        {SUPPORTING_POINTS.map((p) => <li>{p}</li>)}
+      </ul>
+      <p class="ag-microcopy">{WHAT_COUNTS}</p>
+    </div>
+  </section>
+
+  <section class="section ag-tight" aria-labelledby="plans-title">
+    <div class="container" data-billing="monthly" id="plans">
+      <div class="text-center section-head pr-head">
+        <h2 id="plans-title">Plans</h2>
+        <p class="pr-vat">{VAT_LINE}</p>
+        <div class="pr-toggle" role="group" aria-label="Billing period" hidden>
+          <button type="button" data-period="monthly" aria-pressed="true">Monthly</button>
+          <button type="button" data-period="yearly" aria-pressed="false">Yearly</button>
+        </div>
+      </div>
+
+      <div class="grid grid-3 pr-plans">
+        {PLANS.map((plan) => (
+          <article class:list={["pr-plan", { "pr-plan-highlight": plan.highlight }]} aria-labelledby={`plan-${plan.id}`}>
+            <h3 id={`plan-${plan.id}`}>
+              {plan.name}
+              {plan.id === "business" && <>{" "}<span class="pill pill-soon">{CTA.business.status}</span></>}
+            </h3>
+            <p class="pr-tagline">{plan.tagline}</p>
+            {(["monthly", "yearly"] as const).map((period) => (
+              <div class={`pr-price pr-${period}`}>
+                <p class="pr-amount">
+                  <strong>{plan[period].amount}</strong> <span>{plan[period].unit}</span>
+                </p>
+                {plan[period].note && <p class="pr-note">{plan[period].note}</p>}
+              </div>
+            ))}
+            <ul class="ag-checks">
+              {plan.points.map((p) => <li>{p}</li>)}
+            </ul>
+            <div class="pr-cta">
+              {plan.id === "free" && <a class="btn btn-secondary" href={CTA.free.href}>{CTA.free.label} →</a>}
+              {plan.id === "pro" && (
+                <>
+                  <a class="btn btn-primary" href={CTA.pro.href}>{CTA.pro.label} →</a>
+                  <p class="pr-note">{CTA.pro.note}</p>
+                </>
+              )}
+              {plan.id === "business" && (
+                <a class="btn btn-secondary" href={CTA.business.href}>{CTA.business.label}</a>
+              )}
+            </div>
+          </article>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <section class="section soft ag-tight" aria-labelledby="examples-title">
+    <div class="container">
+      <div class="text-center section-head">
+        <p class="eyebrow">Examples</p>
+        <h2 id="examples-title">Who pays what</h2>
+        <p>
+          Acme Ltd has an Engineering department with two teams, Backend and Frontend.
+          Here is how the plans work out for the people in it.
+        </p>
+      </div>
+      <ul class="grid grid-2 pr-examples">
+        {EXAMPLES.map((e) => (
+          <li class="pr-example">
+            <p class="pr-example-head">
+              <strong>{e.who}</strong>{" "}
+              <span class="ag-chip">{e.verdict}</span>
+            </p>
+            <p>{e.situation}</p>
+            <p class="pr-note">{e.detail}</p>
+          </li>
+        ))}
+      </ul>
+    </div>
+  </section>
+
+  <section class="section ag-tight" aria-labelledby="faq-title">
+    <div class="container">
+      <div class="text-center section-head">
+        <p class="eyebrow">Questions</p>
+        <h2 id="faq-title">Pricing FAQ</h2>
+      </div>
+      <div class="ag-faq">
+        {FAQS.map((f) => (
+          <details>
+            <summary>{f.q}</summary>
+            <p>{f.a}</p>
+          </details>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <section class="section ag-cta-band">
+    <div class="container">
+      <h2>{HEADLINE}</h2>
+      <p>Start with your team today. {VAT_LINE}</p>
+      <div class="ag-cta-row">
+        <a class="btn btn-primary" href={CTA.free.href}>{CTA.free.label} →</a>
+      </div>
+      <p class="ag-see-also">
+        Read more: <a href="/en/team/">Team</a>{" · "}<a href="/en/agile/">standups and retros</a>
+      </p>
+    </div>
+  </section>
+</BaseLayout>
+
+<script>
+  // Monthly/yearly toggle. Without JavaScript the toggle stays hidden and the
+  // monthly prices show, each with its yearly price in the note below it.
+  const plans = document.getElementById("plans");
+  const toggle = plans?.querySelector<HTMLElement>(".pr-toggle");
+  if (plans && toggle) {
+    const buttons = [...toggle.querySelectorAll<HTMLButtonElement>("button[data-period]")];
+    const select = (period: string) => {
+      plans.dataset.billing = period;
+      for (const b of buttons) b.setAttribute("aria-pressed", String(b.dataset.period === period));
+    };
+    for (const b of buttons) b.addEventListener("click", () => select(b.dataset.period || "monthly"));
+    if (location.hash === "#yearly") select("yearly");
+    toggle.hidden = false;
+  }
+</script>
