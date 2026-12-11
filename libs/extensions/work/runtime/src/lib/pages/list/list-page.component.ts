@@ -37,7 +37,6 @@ import {
   IonToolbar,
 } from '@ionic/angular';
 import { RandomIdService } from '@sneat/random';
-import { SpaceServiceModule } from '@sneat/space-services';
 import { ClassName } from '@sneat/ui';
 import { WorkCoreServicesModule } from '../../services';
 import { SpaceComponentBaseParams } from '@sneat/space-components';
@@ -71,7 +70,6 @@ type ListPagePerforming =
     NgOptimizedImage,
     ListItemComponent,
     NewListItemComponent,
-    SpaceServiceModule,
     IonHeader,
     IonToolbar,
     IonButtons,

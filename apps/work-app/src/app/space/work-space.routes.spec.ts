@@ -1,27 +1,34 @@
 import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { Router } from '@angular/router';
 import { AlertController } from '@ionic/angular/alert-controller';
 import { ToastController } from '@ionic/angular/toast-controller';
 import { SneatApiService, SneatFirestoreService } from '@sneat/api';
 import { SneatAuthStateService, SneatUserService } from '@sneat/auth-core';
 import { ScrumService } from '@sneat/ext-scrumspace-dailyscrum';
-import {
-  RitualPulseService,
-  TimerFactory,
-} from '@sneat/extension-meetingus-ui';
+import { RitualPulseService } from '@sneat/extension-meetingus-ui';
 import { SpaceService } from '@sneat/space-services';
 import { BehaviorSubject, NEVER, of } from 'rxjs';
 import { vi } from 'vitest';
+import type { ComponentFixture } from '@angular/core/testing';
 import { App } from '../app';
 import { workAppProviders } from '../app.config';
 import { workSpaceRoutes } from './work-space.routes';
 
-// The daily standup pages come from @sneat/ext-scrumspace-dailyscrum and
-// inject what sneat-app's space shell provides (SpaceService, TimerFactory,
-// ClassName, RandomIdService). Boot the real app with the real provider
-// composition (main.ts' workAppProviders, the real routes and guards) and open
-// both pages: a provider missing anywhere in that chain fails here with NG0201.
-// Only auth/user state, the HTTP API, Firestore reads and overlays are stubbed.
+// The daily standup pages come from @sneat/ext-scrumspace-dailyscrum. They
+// provide their own ClassName and TimerFactory, and inject SpaceService (from
+// the space shell route) and RandomIdService (root). Boot the real app with the
+// real provider composition (main.ts' workAppProviders, the real routes and
+// guards) and open the pages: a provider missing anywhere in that chain fails
+// here. Only auth/user state, the HTTP API, Firestore reads and overlays are
+// stubbed.
+
+const space = (title: string, type: string, userContactID: string) => ({
+  title,
+  type,
+  roles: ['creator'],
+  userContactID,
+});
 
 const authState = {
   status: 'authenticated',
@@ -34,18 +41,24 @@ const authState = {
   record: {
     title: 'Test User',
     spaces: {
-      acme: {
-        title: 'Acme',
-        type: 'company',
-        roles: ['creator'],
-        userContactID: 'm1',
-      },
+      acme: space('Acme', 'company', 'm1'),
+      rocket: space('Rocket', 'team', 'm2'),
+      fam: space('Fam', 'family', 'm3'),
+      me: space('Me', 'personal', 'm4'),
+      chess: space('Chess', 'club', 'm5'),
     },
   },
   userRecordStatus: 'ready',
 };
 
 const flush = () => new Promise((resolve) => setTimeout(resolve));
+
+async function settle(fixture: ComponentFixture<App>) {
+  for (let i = 0; i < 3; i++) {
+    fixture.detectChanges();
+    await flush();
+  }
+}
 
 async function bootAt(url: string) {
   TestBed.configureTestingModule({
@@ -91,11 +104,21 @@ async function bootAt(url: string) {
   fixture.detectChanges();
   const router = TestBed.inject(Router);
   const navigated = await router.navigateByUrl(url);
-  for (let i = 0; i < 3; i++) {
-    fixture.detectChanges();
-    await flush();
-  }
+  await settle(fixture);
   return { fixture, router, navigated };
+}
+
+function spaceServiceOf(fixture: ComponentFixture<App>, selector: string) {
+  const el = fixture.debugElement.query(By.css(selector));
+  expect(el).not.toBeNull();
+  return el.injector.get(SpaceService);
+}
+
+function standupsMenuItem(fixture: ComponentFixture<App>) {
+  const host = fixture.nativeElement as HTMLElement;
+  return Array.from(host.querySelectorAll('work-space-menu ion-item')).find(
+    (item) => item.textContent?.includes('Daily standups'),
+  ) as (HTMLElement & { href?: string }) | undefined;
 }
 
 describe('daily standup routes in the booted app', () => {
@@ -128,10 +151,13 @@ describe('daily standup routes in the booted app', () => {
     expect(router.url).toBe('/space/company/acme/scrum');
     const host = fixture.nativeElement as HTMLElement;
     expect(host.querySelector('sneat-scrum-page')).not.toBeNull();
-    expect(console.error).not.toHaveBeenCalledWith(
-      expect.stringContaining('NG0201'),
-      expect.anything(),
+    // :spaceType/:spaceID reach the page through the lazy standup routes.
+    expect(ScrumService.prototype.watchScrum).toHaveBeenCalledWith(
+      'acme',
+      expect.any(String),
     );
+    expect(RitualPulseService.prototype.getConfig).toHaveBeenCalledWith('acme');
+    expect(console.error).not.toHaveBeenCalled();
   });
 
   it('opens the standups history at /space/company/<id>/scrums', async () => {
@@ -142,21 +168,67 @@ describe('daily standup routes in the booted app', () => {
     expect(router.url).toBe('/space/company/acme/scrums');
     const host = fixture.nativeElement as HTMLElement;
     expect(host.querySelector('sneat-scrums-history')).not.toBeNull();
+    expect(ScrumService.prototype.getScrums).toHaveBeenCalledWith('acme');
+    expect(console.error).not.toHaveBeenCalled();
   });
 
-  it('provides the standup host services on the standup routes only', () => {
+  it('redirects a non-work space away from the standup page', async () => {
+    const { fixture, router } = await bootAt('/space/family/fam/scrum');
+    expect(router.url).toBe('/space/family/fam/lists');
+    const host = fixture.nativeElement as HTMLElement;
+    expect(host.querySelector('sneat-scrum-page')).toBeNull();
+    expect(ScrumService.prototype.watchScrum).not.toHaveBeenCalled();
+  });
+
+  it('gives the menu, the standup page and the lists page one SpaceService', async () => {
+    const { fixture, router } = await bootAt('/space/company/acme/scrum');
+    const fromScrum = spaceServiceOf(fixture, 'sneat-scrum-page');
+    const fromMenu = spaceServiceOf(fixture, 'work-space-menu');
+    await router.navigateByUrl('/space/company/acme/lists');
+    await settle(fixture);
+    const fromLists = spaceServiceOf(fixture, 'work-lists-page');
+    expect(fromMenu).toBe(fromScrum);
+    expect(fromLists).toBe(fromScrum);
+  });
+
+  describe('Daily standups menu entry', () => {
+    it.each([
+      ['company', 'acme'],
+      ['team', 'rocket'],
+    ])('is shown in a %s space and opens its standup', async (type, id) => {
+      const { fixture } = await bootAt(`/space/${type}/${id}/lists`);
+      const item = standupsMenuItem(fixture);
+      expect(item).toBeDefined();
+      const href = item?.getAttribute('href') ?? item?.href;
+      expect(href).toBe(`/space/${type}/${id}/scrum`);
+    });
+
+    it.each([
+      ['family', 'fam'],
+      ['personal', 'me'],
+      ['club', 'chess'],
+    ])('is hidden in a %s space', async (type, id) => {
+      const { fixture } = await bootAt(`/space/${type}/${id}/lists`);
+      const host = fixture.nativeElement as HTMLElement;
+      // The menu rendered (its Lists entry is there), without the standups.
+      expect(host.querySelector('work-space-menu')).not.toBeNull();
+      expect(host.querySelector('work-space-menu')?.textContent).toContain(
+        'Lists',
+      );
+      expect(standupsMenuItem(fixture)).toBeUndefined();
+    });
+  });
+
+  it('provides SpaceService once, on the space shell, and loads the standups on demand', () => {
     const shell = workSpaceRoutes[0];
-    const scrumusWrapper = shell.children?.find((r) =>
-      r.children?.some((c) => c.path === 'scrum'),
-    );
-    expect(scrumusWrapper?.path).toBe('');
-    expect(scrumusWrapper?.providers).toEqual(
-      expect.arrayContaining([SpaceService]),
-    );
-    // dailyscrum 0.3.1's scrum page provides its own TimerFactory.
-    expect(scrumusWrapper?.providers).not.toContain(TimerFactory);
-    // Not on the shell: Work's own pages (lists, …) are not given a
-    // SpaceService that watches every space of the user.
-    expect(shell.providers).not.toContain(SpaceService);
+    expect(shell.providers).toContain(SpaceService);
+    // No child route re-provides it (a second instance would double the
+    // per-space Firestore watches).
+    for (const child of shell.children ?? []) {
+      expect(child.providers ?? []).not.toContain(SpaceService);
+    }
+    const scrumus = shell.children?.find((r) => r.loadChildren);
+    expect(scrumus?.path).toBe('');
+    expect(scrumus?.providers).toBeUndefined();
   });
 });

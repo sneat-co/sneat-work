@@ -32,7 +32,6 @@ import {
   IonToolbar,
 } from '@ionic/angular';
 import { APP_INFO, eq, IAppInfo } from '@sneat/core';
-import { SpaceServiceModule } from '@sneat/space-services';
 import {
   IListGroup,
   IListInfo,
@@ -61,7 +60,6 @@ import { ClassName } from '@sneat/ui';
   imports: [
     FormsModule,
     WorkCoreServicesModule,
-    SpaceServiceModule,
     IonHeader,
     IonTitle,
     IonButtons,

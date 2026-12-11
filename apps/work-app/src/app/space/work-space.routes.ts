@@ -1,42 +1,26 @@
 import { Route } from '@angular/router';
-import { scrumusRoutes } from '@sneat/ext-scrumspace-dailyscrum';
 import { workRoutes, WorkSpaceMenuComponent } from '@sneat/extension-work';
 import { SpaceComponentBaseParams } from '@sneat/space-components';
 import { SpaceService } from '@sneat/space-services';
-import { ClassName } from '@sneat/ui';
 
-/**
- * What the daily standup pages (@sneat/ext-scrumspace-dailyscrum) need from
- * their host that sneat-app supplies through its space shell. Scoped to the
- * standup routes only, so nothing here is created for /main or the lists:
- *
- * - SpaceService: SpaceBaseComponent injects it. Its constructor watches
- *   spaces/<id> for every space in the user record (Firestore reads), which
- *   is why it must never reach the home page (one read: the user record).
- *   Work's own pages get theirs from SpaceServiceModule.
- * - ClassName: SneatBaseComponent injects it. dailyscrum 0.3.1 provides it on
- *   its pages (theirs wins); this is a fallback for anything else under them.
- *
- * TimerFactory is not here: the 0.3.1 scrum page provides its own, and
- * nothing else on these routes injects it.
- *
- * RandomIdService and RANDOM_ID_OPTIONS are in app.config.ts: ScrumService is
- * providedIn 'root'.
- */
-export const scrumusHostProviders = [
-  { provide: ClassName, useValue: 'WorkScrumusRoutes' },
-  SpaceService,
-];
-
-// Thin, work-only space shell. It provides SpaceComponentBaseParams (which
-// resolves the active space from the :spaceType/:spaceID route params) to all
-// children, then mounts only Work routes — unlike sneat-app's
-// @sneat/space-pages, which bundles every extension. This keeps Sneat Work
-// decoupled while reusing the published @sneat/space-components context wiring.
+// Thin, work-only space shell. It provides, once, for every space page (the
+// side menu, Work's lists pages and the daily standup pages):
+//
+// - SpaceComponentBaseParams: resolves the active space from the
+//   :spaceType/:spaceID route params.
+// - SpaceService: SpaceBaseComponent injects it. Its constructor watches
+//   spaces/<id> for every space in the user record (Firestore reads), so it is
+//   provided here, on this lazy route, and nowhere else: one instance (one set
+//   of watches) for all space pages, and none on the home page (/main reads
+//   only the user record). The pages and the menu must not re-provide it.
+//
+// It then mounts only Work routes — unlike sneat-app's @sneat/space-pages,
+// which bundles every extension. This keeps Sneat Work decoupled while reusing
+// the published @sneat/space-components context wiring.
 export const workSpaceRoutes: Route[] = [
   {
     path: '',
-    providers: [SpaceComponentBaseParams],
+    providers: [SpaceComponentBaseParams, SpaceService],
     children: [
       {
         // work-specific side menu (space selector + the space's lists) instead
@@ -55,10 +39,14 @@ export const workSpaceRoutes: Route[] = [
       {
         // Daily standups (scrumus): scrum + scrums history, company/team
         // spaces only (the routes' own guard redirects other space types).
-        // Componentless and path '', so :spaceType/:spaceID still reach them.
+        // Path '', so :spaceType/:spaceID still reach them. Loaded on demand:
+        // a visit to the lists never loads the standups package. The pages
+        // provide their own ClassName and TimerFactory.
         path: '',
-        providers: scrumusHostProviders,
-        children: scrumusRoutes,
+        loadChildren: () =>
+          import('@sneat/ext-scrumspace-dailyscrum').then(
+            (m) => m.scrumusRoutes,
+          ),
       },
     ],
   },

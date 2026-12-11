@@ -193,9 +193,6 @@ importers:
       rxjs:
         specifier: ~7.8.2
         version: 7.8.2
-      ts-md5:
-        specifier: 2.0.1
-        version: 2.0.1
     devDependencies:
       '@analogjs/vite-plugin-angular':
         specifier: 3.0.1

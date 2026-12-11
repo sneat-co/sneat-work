@@ -2,6 +2,10 @@ import { Route } from '@angular/router';
 // import {AuthGuard} from '../../services/auth-guard.service';
 // import {guardRoute} from '../../utils/guard-route';
 
+// Mounted under the host's space shell route, which provides
+// SpaceComponentBaseParams and (once, for every space page) SpaceService. The
+// pages and WorkSpaceMenuComponent do not provide SpaceService themselves: a
+// second instance would open a second set of per-space Firestore watches.
 export const workRoutes: Route[] = [
   {
     path: 'lists',

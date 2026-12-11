@@ -25,7 +25,6 @@ import {
   SpaceBaseComponent,
   SpaceComponentBaseParams,
 } from '@sneat/space-components';
-import { SpaceServiceModule } from '@sneat/space-services';
 import { zipMapBriefsWithIDs } from '@sneat/space-models';
 import { ClassName } from '@sneat/ui';
 import { takeUntil } from 'rxjs/operators';
@@ -43,7 +42,6 @@ import { builtInListGroups } from '../pages/lists/built-in-lists';
   imports: [
     TitleCasePipe,
     RouterLink,
-    SpaceServiceModule,
     IonList,
     IonItem,
     IonSelect,
