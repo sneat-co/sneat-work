@@ -74,6 +74,7 @@ async function runChecks() {
     '/en/agile/',
     '/en/agile/daily-standup/',
     '/en/agile/retrospective/',
+    '/en/pricing/',
   ]) {
     const r = await get(base + path, 'manual');
     check(r.status === 200, `GET ${path} → ${r.status}, want 200`);
@@ -94,6 +95,8 @@ async function runChecks() {
     ['/agile', '/en/agile/'],
     ['/standups/', '/en/agile/daily-standup/'],
     ['/retros?ref=smoke', '/en/agile/retrospective/?ref=smoke'],
+    ['/pricing', '/en/pricing/'],
+    ['/pricing/?ref=smoke', '/en/pricing/?ref=smoke'],
   ]) {
     const r = await get(base + from, 'manual');
     const loc = r.res.headers.get('location') || '';

@@ -1,6 +1,7 @@
 ---
 import BaseLayout from "../../../layouts/BaseLayout.astro";
 import "../../../styles/agile.css";
+import { FREE_TEAM_CAP } from "../../../data/pricing";
 
 // Daily standup feature page. Search intent: "daily standup tool",
 // "async standup". Alias: /standups (public/_redirects).
@@ -55,7 +56,7 @@ const faqs = [
   },
   {
     q: "How much does it cost?",
-    a: "You can start on the Free plan. Daily standups and retrospectives are part of Sneat Work.",
+    a: `One team of up to ${FREE_TEAM_CAP} members is free, with daily standups and retrospectives included.`,
   },
 ];
 
@@ -83,7 +84,7 @@ const jsonLd = [
 
 <BaseLayout
   title="Daily standup tool for async and live standups | Sneat Work"
-  description="Run your team's daily standup async or live. Everyone posts yesterday, today and blockers; the team view shows them all at a glance, with a timer for live standups. Start free with Sneat Work."
+  description={`Run your team's daily standup async or live. Everyone posts yesterday, today and blockers; the team view shows them all at a glance, with a timer for live standups. Free for one team of up to ${FREE_TEAM_CAP} members.`}
   jsonLd={jsonLd}
 >
   <section class="ag-hero">
@@ -106,7 +107,7 @@ const jsonLd = [
           <a class="btn btn-primary" href={APP_URL}>Start your team's standup →</a>
           <a class="btn btn-secondary" href="#how">How it works</a>
         </div>
-        <p class="ag-microcopy">Free to start · Async or live · One standup per team</p>
+        <p class="ag-microcopy">Free for one team of up to {FREE_TEAM_CAP} members · Async or live</p>
       </div>
 
       <div class="ag-mock" role="img" aria-label="Example team view: each member's yesterday, today and blockers, with a live timer">
@@ -267,7 +268,7 @@ const jsonLd = [
   <section class="section ag-cta-band">
     <div class="container">
       <h2>Start your team's standup</h2>
-      <p>Sign up, create your company and team, and post the first update today.</p>
+      <p>Free for one team of up to {FREE_TEAM_CAP} members. Sign up and post the first update today.</p>
       <div class="ag-cta-row">
         <a class="btn btn-primary" href={APP_URL}>Start your team's standup →</a>
       </div>

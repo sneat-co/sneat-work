@@ -2,8 +2,11 @@
 
 Sneat Work is the professional side of the Sneat platform: a modular space for teams, work and operations. Daily standups and retrospectives are available (/en/agile/); the rest of Team, and Flow, are in development.
 
+Pricing (all prices include VAT; no VAT is added on top): Free for one team of up to 9 members; the company and departments above your team come with it and don't count. Pro, €11 a month or €99 a year, lets one person be a member of any number of teams in any organisation; Pro members do not count toward the 9. Business, for companies, will be €33 per active team per month or €330 a year and is coming soon. Full pricing: https://sneat.work/en/pricing/
+
 - Product overview: https://sneat.work/
 - Team: https://sneat.work/en/team/
+- Pricing: https://sneat.work/en/pricing/
 - Agile rituals (daily standups and retrospectives): https://sneat.work/en/agile/
 - Daily standups: https://sneat.work/en/agile/daily-standup/
 - Sprint retrospectives: https://sneat.work/en/agile/retrospective/
