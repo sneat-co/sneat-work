@@ -509,3 +509,24 @@ test('no non-euro prices in landing sources', () => {
     );
   }
 });
+
+test('pricing copy never lets Free members do company-level teamwork for free', () => {
+  // Founder 2026-12-11, R26: Free = one active space. Company-level teamwork
+  // is a second active space: Free members who post there need Pro.
+  const sources = [
+    ...linkSourceFiles().map((f) => readFileSync(f, 'utf8')),
+    read('public', 'llms.txt'),
+  ];
+  const copy = sources.join('\n');
+  const sentences = copy.split(/(?<=[.!?])\s+/);
+  for (const s of sentences) {
+    if (/becomes an active space on Business/i.test(s)) {
+      assert.match(s, /\bPro\b/, `company-level copy omits Pro: ${s}`);
+    }
+  }
+  assert.doesNotMatch(
+    copy,
+    /becomes an active space on Business, and the cap/i,
+  );
+  assert.match(copy, /second active space, so Free members who post there need Pro/);
+});

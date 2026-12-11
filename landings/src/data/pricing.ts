@@ -115,7 +115,7 @@ export type Plan = {
   highlight?: boolean;
 };
 
-const capPhrase = `up to ${FREE_TEAM_CAP} Free ${FREE_CAP_UNIT} in any space you collaborate in`;
+const capPhrase = `up to ${FREE_TEAM_CAP} Free ${FREE_CAP_UNIT} in the one space you collaborate in`;
 
 export const PLANS: Plan[] = [
   {
@@ -127,7 +127,7 @@ export const PLANS: Plan[] = [
     points: [
       "Be a member of one team. The company and departments above it come with it and don't count.",
       `${capPhrase[0].toUpperCase()}${capPhrase.slice(1)}; Pro members don't count toward the ${FREE_TEAM_CAP}`,
-      "Standups, retrospectives, lists and tasks all included",
+      "Standups, retrospectives, lists and tasks in your one team",
       "Free users are full members",
     ],
   },
@@ -236,7 +236,7 @@ export type Faq = { q: string; a: string };
 export const FAQS: Faq[] = [
   {
     q: "Our company space has hundreds of members. Does everyone need Pro?",
-    a: `No. Everyone in a company's teams is automatically a member of the company space, so it can have hundreds of members, and that never counts toward anyone's free team. If people run standups, retros, lists or tasks at company level, the company space becomes an active space on Business, and the cap of ${FREE_TEAM_CAP} Free members applies there too.`,
+    a: `No. Everyone in a company's teams is automatically a member of the company space, so it can have hundreds of members, and that never counts toward anyone's free team. Teamwork at company level (standups, retros, lists, tasks) is a second active space, so Free members who post there need Pro. When Business launches, the company can cover that space instead.`,
   },
   {
     q: "How do companies, departments and teams count?",
