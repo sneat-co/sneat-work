@@ -306,17 +306,6 @@ export const appRoutes: Route[] = [
       import('./space/work-space.routes').then((m) => m.workSpaceRoutes),
   },
   {
-    // Mass-invite links from the Members > Add page
-    // (@sneat/extension-contactus-ui InviteLinksComponent) open
-    // join/:spaceType?id=<spaceID>#pin=<pin>; same page and path as sneat-app.
-    // Not guarded: the page asks a signed-out visitor to sign in.
-    path: 'join/:spaceType',
-    loadComponent: () =>
-      import('@sneat/extension-contactus-ui').then(
-        (m) => m.JoinSpacePageComponent,
-      ),
-  },
-  {
     // sneat-auth-menu-item navigates here on sign-out; mirror sneat-app and
     // redirect to the login page (where the sign-in form is shown), returning
     // to the Work home after the next sign-in (not auth-ui's family fallback).
