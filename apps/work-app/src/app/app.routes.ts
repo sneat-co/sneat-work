@@ -84,21 +84,23 @@ export function isWorkReturnPath(value: unknown): value is string {
   }
   let path: string;
   try {
-    path = decodeURIComponent(new URL(value, 'https://sneat.invalid').pathname)
-      // Angular matrix parameters (`/sso/callback;x=1`) belong to their
-      // segment; the router would still match `callback`.
-      .split('/')
-      .map((segment) => segment.split(';')[0])
-      .join('/')
-      .replace(/\/+$/, '');
+    path = decodeURIComponent(new URL(value, 'https://sneat.invalid').pathname);
   } catch {
     return false;
   }
   // `(...)` is Angular's named-outlet syntax; no Sneat Work URL has one, and
   // the primary-outlet `**` fallback cannot catch it (NG04002 after sign-in).
+  // Checked before matrix parameters are stripped: `/main;x=1(aux:y)` too.
   if (/[()]/.test(path)) {
     return false;
   }
+  path = path
+    // Angular matrix parameters (`/sso/callback;x=1`) belong to their
+    // segment; the router would still match `callback`.
+    .split('/')
+    .map((segment) => segment.split(';')[0])
+    .join('/')
+    .replace(/\/+$/, '');
   const firstSegment = path.split('/')[1] ?? '';
   return (
     WORK_APP_ROUTE_PREFIXES.includes(firstSegment) && !AUTH_FLOW_PATH.test(path)
