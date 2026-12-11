@@ -64,6 +64,7 @@ describe('spacePageOfUrl', () => {
     ['/space/company/acme/new-member', 'members'],
     ['/space/company/acme/happening/h1', 'calendar'],
     ['/space/company/acme/new-happening?date=2026-12-11', 'calendar'],
+    ['/space/company/acme/payment-offer', 'calendar'],
     ['/space/company/acme/trackers/t1', 'trackers'],
     ['/space/company/acme/scrums', 'scrum'],
     ['/space/team/devs/members?x=1', 'members'],

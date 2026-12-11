@@ -39,6 +39,7 @@ const menuPageOf: Readonly<Record<string, string>> = {
   'new-member': 'members',
   happening: 'calendar', // calendarius: happening/:happeningID
   'new-happening': 'calendar',
+  'payment-offer': 'calendar', // calendarius: reached from a happening
   scrums: 'scrum', // dailyscrum: the standups history
 };
 
