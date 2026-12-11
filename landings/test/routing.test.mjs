@@ -181,6 +181,7 @@ test('short aliases 301 once to a real landing page and never hit the app', () =
   const aliases = Object.entries(LANDING_ALIASES);
   assert.deepEqual(aliases.map(([alias]) => alias).sort(), [
     'agile',
+    'pricing',
     'retros',
     'standups',
   ]);
@@ -217,6 +218,7 @@ test('short aliases 301 once to a real landing page and never hit the app', () =
     '/en/agile/',
     '/en/agile/daily-standup/',
     '/en/agile/retrospective/',
+    '/en/pricing/',
   ]) {
     assert.ok(pages.includes(page), `${page} missing`);
   }
@@ -410,5 +412,56 @@ test('landing links point at /en/ pages and the same-origin app', () => {
         );
       }
     }
+  }
+});
+
+// src/data/pricing.ts is the only place prices live. Node strips its types on
+// import, so the test reads the same values the pages render.
+test('pricing data: EUR only, VAT included, savings add up', async () => {
+  const pricing = await import('../src/data/pricing.ts');
+  assert.equal(pricing.CURRENCY, 'EUR');
+  assert.equal(pricing.CURRENCY_SYMBOL, '€');
+  assert.match(pricing.VAT_LINE, /include VAT/);
+  assert.equal(pricing.PRO_MONTHLY, 11);
+  assert.equal(pricing.PRO_YEARLY, 99);
+  assert.equal(pricing.PRO_YEARLY_SAVING_PERCENT, 25);
+  assert.equal(pricing.BUSINESS_MONTHLY_PER_TEAM, 33);
+  assert.equal(pricing.BUSINESS_YEARLY_PER_TEAM, 330);
+  assert.equal(pricing.BUSINESS_YEARLY_MONTHS, 10);
+  assert.equal(pricing.FREE_TEAM_CAP, 9);
+  assert.equal(pricing.BUSINESS_AVAILABLE, false);
+  assert.deepEqual(
+    pricing.PLANS.map((plan) => plan.id),
+    ['free', 'pro', 'business'],
+  );
+  // Nothing can be bought yet: no checkout link anywhere.
+  assert.equal(pricing.CTA.free.href, '/main');
+  assert.equal(pricing.CTA.pro.href, '/main');
+  assert.match(pricing.CTA.business.href, /^mailto:support@sneat\.co\?/);
+  // Every FAQ answer is plain text, so it can feed FAQPage JSON-LD as is.
+  for (const faq of pricing.FAQS) {
+    assert.doesNotMatch(faq.a, /[<>]/, faq.q);
+  }
+  // llms.txt is static; its numbers must match the data file.
+  const llms = read('public', 'llms.txt');
+  for (const amount of [
+    pricing.PRO_MONTHLY,
+    pricing.PRO_YEARLY,
+    pricing.BUSINESS_MONTHLY_PER_TEAM,
+  ]) {
+    assert.ok(llms.includes(`€${amount} `), `llms.txt lacks €${amount}`);
+  }
+  assert.ok(llms.includes(`up to ${pricing.FREE_TEAM_CAP} members`));
+  assert.ok(llms.includes('https://sneat.work/en/pricing/'));
+});
+
+test('no dollar prices in landing sources', () => {
+  for (const file of linkSourceFiles()) {
+    const text = readFileSync(file, 'utf8');
+    assert.doesNotMatch(
+      text,
+      /(?:US)?\$\s?\d/,
+      `${file.slice(root.length)} shows a $ price (EUR only)`,
+    );
   }
 });

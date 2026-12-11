@@ -60,6 +60,8 @@
 /standups/          /en/agile/daily-standup/              301
 /retros             /en/agile/retrospective/              301
 /retros/            /en/agile/retrospective/              301
+/pricing            /en/pricing/                          301
+/pricing/           /en/pricing/                          301
 
 # --- Application shell --------------------------------------------------------
 # Exact paths first, then splats. `/login/*` also matches `/login/`.

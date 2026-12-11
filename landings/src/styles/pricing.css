@@ -1,0 +1,199 @@
+/*
+ * Styles for the pricing page (/en/pricing/), on top of agile.css (hero, FAQ,
+ * checks, closing band). Every class is prefixed `pr-`; colours come from the
+ * --color-* / --brand-* tokens only. One level of cards: plan cards and
+ * example cards sit directly in their section, never inside another card.
+ */
+
+.pr-hero h1 {
+  font-size: clamp(1.9rem, 5vw, 3rem);
+}
+.pr-points {
+  list-style: none;
+  margin: var(--space-3) auto 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem 1.4rem;
+  max-width: 760px;
+  font-weight: 600;
+  color: var(--color-text);
+}
+.pr-points li::before {
+  content: '✓ ';
+  font-weight: 800;
+  color: var(--color-accent);
+}
+
+/* --- Billing toggle (buttons with aria-pressed) ---------------------------- */
+.pr-head {
+  margin-bottom: var(--space-3);
+}
+.pr-head h2 {
+  margin-bottom: 0.4rem;
+}
+.pr-vat {
+  margin-bottom: var(--space-2);
+  font-weight: 600;
+}
+.pr-toggle {
+  display: inline-flex;
+  padding: 4px;
+  gap: 4px;
+  border-radius: var(--brand-radius-pill);
+  background: var(--color-soft);
+  border: 1px solid var(--color-border);
+}
+.pr-toggle[hidden] {
+  display: none;
+}
+.pr-toggle button {
+  font: inherit;
+  font-weight: 700;
+  font-size: 0.95rem;
+  border: 0;
+  border-radius: var(--brand-radius-pill);
+  padding: 0.5rem 1.2rem;
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  min-height: 44px;
+}
+.pr-toggle button[aria-pressed='true'] {
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: 0 1px 4px rgba(20, 24, 58, 0.12);
+}
+.pr-toggle button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+.pr-save {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--brand-available-ink);
+  margin-left: 0.25rem;
+}
+
+[data-billing='monthly'] .pr-yearly,
+[data-billing='yearly'] .pr-monthly {
+  display: none;
+}
+
+/* --- Plan cards ----------------------------------------------------------- */
+.pr-plans {
+  align-items: stretch;
+}
+.pr-plan {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--brand-radius);
+  padding: var(--space-3);
+}
+.pr-plan-highlight {
+  border: 2px solid var(--color-accent);
+  box-shadow: var(--shadow);
+}
+.pr-plan h3 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  font-size: 1.3rem;
+  margin: 0;
+}
+.pr-plan p {
+  margin: 0;
+}
+.pr-tagline {
+  font-size: 0.93rem;
+}
+.pr-amount {
+  color: var(--color-text-muted);
+  font-size: 0.93rem;
+}
+.pr-amount strong {
+  font-size: 2.4rem;
+  font-weight: 800;
+  line-height: 1;
+  color: var(--color-text);
+  letter-spacing: -0.02em;
+}
+.pr-note {
+  font-size: 0.85rem;
+  color: var(--color-text-muted);
+}
+.pr-cta {
+  margin-top: auto;
+  padding-top: 0.4rem;
+  display: grid;
+  gap: 0.5rem;
+}
+.pr-cta .btn {
+  width: 100%;
+}
+
+/* --- Examples --------------------------------------------------------------- */
+.pr-examples {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.pr-example {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--brand-radius);
+  padding: var(--space-2) var(--space-3);
+  display: grid;
+  gap: 0.35rem;
+}
+.pr-example p {
+  margin: 0;
+  font-size: 0.93rem;
+}
+.pr-example-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  color: var(--color-text);
+  font-size: 1.02rem !important;
+}
+.pr-example .ag-chip {
+  white-space: normal;
+}
+
+/* Dense but clear on phones */
+@media (max-width: 560px) {
+  .pr-points {
+    gap: 0.3rem 1rem;
+    font-size: 0.93rem;
+  }
+  .pr-plans,
+  .pr-examples {
+    gap: var(--space-2);
+  }
+  .pr-plan {
+    padding: var(--space-2);
+    gap: 0.6rem;
+  }
+  .pr-amount strong {
+    font-size: 2rem;
+  }
+  .pr-example {
+    padding: var(--space-2);
+  }
+  .pr-toggle {
+    width: 100%;
+  }
+  .pr-toggle button {
+    flex: 1;
+    padding-inline: 0.6rem;
+  }
+}

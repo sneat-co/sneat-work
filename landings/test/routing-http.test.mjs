@@ -62,6 +62,7 @@ test(
         'agile',
         'agile/daily-standup',
         'agile/retrospective',
+        'pricing',
       ]) {
         await mkdir(join(dist, 'en', p), { recursive: true });
         await writeFile(
@@ -157,6 +158,7 @@ test(
         'agile',
         'agile/daily-standup',
         'agile/retrospective',
+        'pricing',
       ]) {
         const res = await get(`/en/${p}/`);
         assert.equal(res.status, 200, p);
@@ -182,6 +184,9 @@ test(
         ['/standups/?utm_source=x', '/en/agile/daily-standup/?utm_source=x'],
         ['/retros', '/en/agile/retrospective/'],
         ['/retros/', '/en/agile/retrospective/'],
+        ['/pricing', '/en/pricing/'],
+        ['/pricing/', '/en/pricing/'],
+        ['/pricing?utm_source=x', '/en/pricing/?utm_source=x'],
       ]) {
         const res = await get(from);
         assert.equal(res.status, 301, from);
