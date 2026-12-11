@@ -184,8 +184,9 @@
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0.5rem;
 }
-.ag-col-head {
+.ag-col .ag-col-head {
   margin: 0 0 0.4rem;
+  font-weight: 700;
   font-size: 0.72rem;
   text-transform: uppercase;
   letter-spacing: 0.06em;
