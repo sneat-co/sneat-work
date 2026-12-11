@@ -30,7 +30,7 @@
     "@sneat/datagrid": "0.27.55",
     "@sneat/datetime": "0.1.1",
     "@sneat/dto": "0.27.55",
-    "@sneat/ext-scrumspace-dailyscrum": "0.3.1",
+    "@sneat/ext-scrumspace-dailyscrum": "0.3.3",
     "@sneat/ext-scrumspace-scrummodels": "0.2.3",
     "@sneat/extension-calendarius-contract": "^0.29.0",
     "@sneat/extension-contactus-contract": "0.12.13",
