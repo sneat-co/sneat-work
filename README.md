@@ -12,7 +12,7 @@ Documents, Assets, Forms, Renewals, Reminders and more — are activated per spa
 reuse shared Sneat capabilities. **Flow** (one module, not the whole product) connects
 work from idea to delivery and, for engineering teams, integrates with **SpecsCore.md**
 and **SpecsCore Studio** ([specscore.md](https://specscore.md) /
-[specscore.studio](https://specscore.studio)). The retired *AgiLedger* brand is
+[specscore.studio](https://specscore.studio)). The retired _AgiLedger_ brand is
 superseded by Flow.
 
 > Positioning source of truth:
@@ -31,13 +31,17 @@ apps/
   work-app/            # the standalone Ionic app (composition root)
   work-app-e2e/        # Playwright e2e
 libs/extensions/work/
-  runtime/             # @sneat/extension-work — implementation, UI, and provideWork()
+  runtime/             # @sneat/extension-work — the Work space side menu (WorkSpaceMenuComponent)
 landings/              # Astro landing + assembly/deploy config for sneat.work (app root-mounted)
 ```
 
-The public `@sneat/extension-work-contract` package owns Work tokens and DTOs;
-this private repository owns the runtime implementation. The app is the
-composition root and calls `provideWork()` at bootstrap.
+The app is the composition root. Its space route
+(`apps/work-app/src/app/space/work-space.routes.ts`) mounts the published Sneat
+extension pages Work offers (Lists from listus, Contacts and Members from
+contactus, Calendar from calendarius, Trackers from trackus, Daily standups
+from scrumspace-dailyscrum) and provides their services there. The side menu's
+items are the app's catalog (`work-space-nav-items.ts`), rendered alphabetically
+by the shared `sneat-space-extension-links` from `@sneat/space-components`.
 
 ## Flow backend
 
@@ -70,15 +74,15 @@ sneat.app, Sneat Work on sneat.work, each root-mounted with its own sign-in) is
 being recorded as backstage ADR 0039; it supersedes the `app.sneat.work` split of
 [`sneat-specs` 0005](https://github.com/sneat-co/sneat-specs/blob/main/spec/decisions/0005-sneat-work-hosting-and-team-merge.md).
 
-| URL | Serves |
-|-----|--------|
-| `sneat.work/` | Astro landing home |
-| `sneat.work/en/*` | Landing pages: `/en/team/`, `/en/flow/`, `/en/privacy/`, `/en/about/tech-stack/` |
-| `sneat.work/team/`, `/flow/`, `/privacy/`, `/about/tech-stack/` | 301 to the `/en/` page (query kept) |
-| `sneat.work/main`, `/space/*`, `/my`, `/login`, … | The Angular app (`work-app`) shell; `/main` is the signed-in home |
-| anything else | 404 |
-| `sneat.work/bench*` | Redirect to Sneat Workbench (`sneat.dev/workbench/`), owned by the `workbench-web` Worker |
-| `app.sneat.work/<path>?<query>` | 301 to `https://sneat.work/<path>?<query>` (redirect Worker; never serves the app) |
+| URL                                                             | Serves                                                                                    |
+| --------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `sneat.work/`                                                   | Astro landing home                                                                        |
+| `sneat.work/en/*`                                               | Landing pages: `/en/team/`, `/en/flow/`, `/en/privacy/`, `/en/about/tech-stack/`          |
+| `sneat.work/team/`, `/flow/`, `/privacy/`, `/about/tech-stack/` | 301 to the `/en/` page (query kept)                                                       |
+| `sneat.work/main`, `/space/*`, `/my`, `/login`, …               | The Angular app (`work-app`) shell; `/main` is the signed-in home                         |
+| anything else                                                   | 404                                                                                       |
+| `sneat.work/bench*`                                             | Redirect to Sneat Workbench (`sneat.dev/workbench/`), owned by the `workbench-web` Worker |
+| `app.sneat.work/<path>?<query>`                                 | 301 to `https://sneat.work/<path>?<query>` (redirect Worker; never serves the app)        |
 
 The app prefixes live in `landings/app-shell-routes.mjs` and are mirrored in
 `landings/public/_redirects` (200 proxies to `/app-shell`) and

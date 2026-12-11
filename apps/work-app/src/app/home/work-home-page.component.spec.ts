@@ -178,6 +178,14 @@ describe('WorkHomePageComponent', () => {
     );
   });
 
+  it('has a light header toolbar, like every Sneat content page', () => {
+    // sneat-specs frontend-ux hard rule 2: content-page headers are light.
+    const host = render();
+    expect(
+      host.querySelector('ion-header ion-toolbar')?.getAttribute('color'),
+    ).toBe('light');
+  });
+
   it('shows the product badge of a company registered by a niche product', () => {
     const host = render();
     const badges = [...host.querySelectorAll('ion-badge')].map((b) =>
@@ -484,7 +492,7 @@ describe('WorkHomePageComponent', () => {
 
 // The whole booted app, not just the page: the real App (<work-root>, which
 // extends BaseAppComponent and starts the authenticated lifecycle), the real
-// provider composition of main.ts (getStandardSneatProviders, provideWork(),
+// provider composition of main.ts (workAppProviders: getStandardSneatProviders,
 // the real routes with sneatAuthGuard), navigated to /main. Only the auth and
 // user state, the HTTP API and the overlay controllers are stubbed. A per-space
 // read added anywhere in that chain fails here.

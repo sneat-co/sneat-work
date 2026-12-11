@@ -78,7 +78,8 @@
       "executor": "@angular/build:unit-test",
       "options": {
         "watch": false,
-        "runnerConfig": "apps/work-app/vitest.config.ts"
+        "runnerConfig": "apps/work-app/vitest.config.ts",
+        "providersFile": "apps/work-app/src/test-providers.ts"
       }
     },
     "serve-static": {

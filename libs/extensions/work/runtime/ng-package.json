@@ -3,8 +3,5 @@
   "dest": "../../../../dist/libs/extensions/work/runtime",
   "lib": {
     "entryFile": "src/index.ts"
-  },
-  "assets": [
-    "src/assets"
-  ]
+  }
 }

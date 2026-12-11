@@ -90,7 +90,7 @@ const newRequestID = (): string =>
   `,
   template: `
     <ion-header>
-      <ion-toolbar>
+      <ion-toolbar color="light">
         <ion-buttons slot="start">
           <ion-menu-button />
         </ion-buttons>

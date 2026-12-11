@@ -5,26 +5,13 @@
     "access": "public"
   },
   "peerDependencies": {
-    "@angular/common": ">=22.0.0 <23.0.0",
     "@angular/core": ">=22.0.0 <23.0.0",
     "@angular/router": ">=22.0.0 <23.0.0",
-    "@angular/forms": ">=22.0.0 <23.0.0",
     "@ionic/angular": ">=9.0.0 <10.0.0",
-    "@ionic/core": ">=9.0.0 <10.0.0",
     "rxjs": "^7.0.0",
-    "@sneat/auth-core": "^0.27.53",
-    "@sneat/auth-models": "^0.27.53",
     "@sneat/auth-ui": "^0.27.53",
-    "@sneat/api": "^0.27.53",
-    "@sneat/core": "^0.27.53",
-    "@sneat/dto": "^0.27.53",
-    "@sneat/random": ">=0.0.4 <0.1.0",
     "@sneat/space-components": "^0.27.53",
-    "@sneat/space-models": "^0.27.53",
-    "@sneat/space-services": "^0.27.53",
     "@sneat/ui": "^0.27.53",
-    "firebase": "*",
-    "@sneat/extension-work-contract": "^0.1.3",
     "vitest": "^4.0.9 || ^5.0.0"
   },
   "sideEffects": false

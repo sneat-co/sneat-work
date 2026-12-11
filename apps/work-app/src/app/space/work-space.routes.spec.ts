@@ -1,11 +1,15 @@
+import { reflectComponentType } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
-import { Router } from '@angular/router';
+import { PRIMARY_OUTLET, Router } from '@angular/router';
 import { AlertController } from '@ionic/angular/alert-controller';
 import { ToastController } from '@ionic/angular/toast-controller';
 import { SneatApiService, SneatFirestoreService } from '@sneat/api';
 import { SneatAuthStateService, SneatUserService } from '@sneat/auth-core';
-import { ScrumService } from '@sneat/ext-scrumspace-dailyscrum';
+import {
+  SCRUMUS_SPACE_TYPES,
+  ScrumService,
+} from '@sneat/ext-scrumspace-dailyscrum';
 import { RitualPulseService } from '@sneat/extension-meetingus-ui';
 import { SpaceService } from '@sneat/space-services';
 import { BehaviorSubject, NEVER, of } from 'rxjs';
@@ -13,6 +17,7 @@ import { vi } from 'vitest';
 import type { ComponentFixture } from '@angular/core/testing';
 import { App } from '../app';
 import { workAppProviders } from '../app.config';
+import { STANDUP_SPACE_TYPES, workSpaceNavItems } from './work-space-nav-items';
 import { workSpaceRoutes } from './work-space.routes';
 
 // The daily standup pages come from @sneat/ext-scrumspace-dailyscrum. They
@@ -114,6 +119,19 @@ function spaceServiceOf(fixture: ComponentFixture<App>, selector: string) {
   return el.injector.get(SpaceService);
 }
 
+// The selector of the component the primary outlet's deepest route renders.
+function routedPageSelector(router: Router) {
+  let route = router.routerState.snapshot.root;
+  for (;;) {
+    const primary = route.children.find((c) => c.outlet === PRIMARY_OUTLET);
+    if (!primary) break;
+    route = primary;
+  }
+  return route.component
+    ? reflectComponentType(route.component)?.selector
+    : undefined;
+}
+
 function standupsMenuItem(fixture: ComponentFixture<App>) {
   const host = fixture.nativeElement as HTMLElement;
   return Array.from(host.querySelectorAll('work-space-menu ion-item')).find(
@@ -180,18 +198,96 @@ describe('daily standup routes in the booted app', () => {
     expect(ScrumService.prototype.watchScrum).not.toHaveBeenCalled();
   });
 
-  it('gives the menu, the standup page and the lists page one SpaceService', async () => {
+  it("gives both standup pages the space shell's one SpaceService", async () => {
     const { fixture, router } = await bootAt('/space/company/acme/scrum');
     const fromScrum = spaceServiceOf(fixture, 'sneat-scrum-page');
-    const fromMenu = spaceServiceOf(fixture, 'work-space-menu');
-    await router.navigateByUrl('/space/company/acme/lists');
+    await router.navigateByUrl('/space/company/acme/scrums');
     await settle(fixture);
-    const fromLists = spaceServiceOf(fixture, 'work-lists-page');
-    expect(fromMenu).toBe(fromScrum);
-    expect(fromLists).toBe(fromScrum);
+    expect(spaceServiceOf(fixture, 'sneat-scrums-history')).toBe(fromScrum);
+    // Not asserted: the menu and the published extension pages (listus,
+    // contactus, calendarius, trackus) each get their own SpaceService,
+    // because sneat-space-selector and the pages import SpaceServiceModule
+    // (@sneat/space-components / the extensions) -- as in sneat-app. The
+    // shell adds no further provider (see the providers test below).
+  });
+
+  describe('space menu', () => {
+    const menuItems = (fixture: ComponentFixture<App>) =>
+      Array.from(
+        (fixture.nativeElement as HTMLElement).querySelectorAll(
+          'work-space-menu sneat-space-extension-links ion-item',
+        ),
+      ) as (HTMLElement & { href?: string; lines?: string })[];
+
+    it('lists the modules alphabetically by label in a company space', async () => {
+      const { fixture } = await bootAt('/space/company/acme/lists');
+      expect(menuItems(fixture).map((i) => i.textContent?.trim())).toEqual([
+        'Calendar',
+        'Contacts',
+        'Daily standups',
+        'Lists',
+        'Members',
+        'Trackers',
+      ]);
+    });
+
+    it('draws no bottom line under the last item only', async () => {
+      const { fixture } = await bootAt('/space/team/rocket/lists');
+      const items = menuItems(fixture);
+      const lines = items.map((i) => i.getAttribute('lines') ?? i.lines);
+      expect(lines[lines.length - 1]).toBe('none');
+      expect(lines.slice(0, -1)).not.toContain('none');
+    });
+
+    it('keeps the space selector above the items', async () => {
+      const { fixture } = await bootAt('/space/company/acme/lists');
+      const menu = (fixture.nativeElement as HTMLElement).querySelector(
+        'work-space-menu',
+      );
+      const selector = menu?.querySelector('sneat-space-selector');
+      const links = menu?.querySelector('sneat-space-extension-links');
+      expect(selector).not.toBeNull();
+      expect(
+        selector &&
+          links &&
+          selector.compareDocumentPosition(links) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    });
+
+    it.each(workSpaceNavItems.map((i) => [i.title, i.path] as const))(
+      '%s: a cold deep link to /space/company/acme/%s renders its page, and the menu item labelled so links there',
+      async (title, path) => {
+        const url = `/space/company/acme/${path}`;
+        const { fixture, router, navigated } = await bootAt(url);
+        expect(navigated).toBe(true);
+        // Kept on its own URL (no redirect, no ** fallback to /main); a page
+        // may add query params (the calendar adds ?tab=day).
+        expect(router.url.split('?')[0]).toBe(url);
+        // The page the route resolved to is actually rendered: its DI chain
+        // resolved and its template ran under zoneless change detection.
+        const selector = routedPageSelector(router);
+        expect(selector).toBeTruthy();
+        expect(selector).not.toBe('work-space-menu');
+        const host = fixture.nativeElement as HTMLElement;
+        expect(host.querySelector(selector as string)).not.toBeNull();
+        // Matched by label, so a label pointing at another page fails.
+        const item = menuItems(fixture).find(
+          (i) => i.textContent?.trim() === title,
+        );
+        expect(item?.getAttribute('href') ?? item?.href).toBe(url);
+        expect(console.error).not.toHaveBeenCalled();
+      },
+    );
   });
 
   describe('Daily standups menu entry', () => {
+    it("offers the standups for exactly the package's space types", () => {
+      expect([...STANDUP_SPACE_TYPES].sort()).toEqual(
+        [...SCRUMUS_SPACE_TYPES].sort(),
+      );
+    });
+
     it.each([
       ['company', 'acme'],
       ['team', 'rocket'],
