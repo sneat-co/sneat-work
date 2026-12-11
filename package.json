@@ -28,9 +28,13 @@
     "@sneat/core": "0.27.55",
     "@sneat/data": "0.27.55",
     "@sneat/datagrid": "0.27.55",
+    "@sneat/datetime": "0.1.1",
     "@sneat/dto": "0.27.55",
+    "@sneat/ext-scrumspace-dailyscrum": "0.3.0",
+    "@sneat/ext-scrumspace-scrummodels": "0.2.3",
     "@sneat/extension-calendarius-contract": "^0.29.0",
     "@sneat/extension-contactus-contract": "0.12.13",
+    "@sneat/extension-meetingus-ui": "0.4.1",
     "@sneat/extension-work-contract": "0.1.3",
     "@sneat/grid": "0.27.55",
     "@sneat/logging": "0.27.55",
@@ -38,6 +42,7 @@
     "@sneat/space-components": "0.27.55",
     "@sneat/space-models": "0.27.55",
     "@sneat/space-services": "0.27.55",
+    "@sneat/timer": "0.1.3",
     "@sneat/ui": "0.27.55",
     "@sneat/wizard": "0.27.55",
     "@sneat/wormhole": "^0.0.6",
@@ -46,7 +51,8 @@
     "express": "^5.0.0",
     "firebase": "13.2.0",
     "ionicons": "^8.0.13",
-    "rxjs": "~7.8.2"
+    "rxjs": "~7.8.2",
+    "ts-md5": "2.0.1"
   },
   "devDependencies": {
     "@analogjs/vite-plugin-angular": "3.0.1",

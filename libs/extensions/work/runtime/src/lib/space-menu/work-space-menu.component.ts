@@ -64,6 +64,12 @@ export class WorkSpaceMenuComponent extends SpaceBaseComponent {
     readonly IIdAndBrief<IUserSpaceBrief>[] | undefined
   >(undefined);
   protected readonly $disabled = computed(() => !this.$spaceID());
+  // Daily standups are a work-team ritual: companies and teams only, the
+  // same space types the standups routes' guard accepts.
+  protected readonly $showStandups = computed(() => {
+    const spaceType = this.$spaceType();
+    return spaceType === 'company' || spaceType === 'team';
+  });
   protected readonly $listGroups = signal<IListGroup[]>([]);
 
   private readonly menuCtrl = inject(MenuController);

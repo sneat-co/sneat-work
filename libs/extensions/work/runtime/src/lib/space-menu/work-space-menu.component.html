@@ -29,6 +29,19 @@
     </ion-select>
   </ion-item>
 
+  @if ($showStandups()) {
+    <ion-item
+      tappable
+      [routerLink]="spacePageUrl('scrum')"
+      routerDirection="root"
+      [disabled]="$disabled()"
+      (click)="closeMenu()"
+    >
+      <ion-icon name="today-outline" slot="start" />
+      <ion-label>Daily standups</ion-label>
+    </ion-item>
+  }
+
   <!-- Lists of the selected space. -->
   <ion-item
     tappable

@@ -218,6 +218,19 @@ describe('unrouted app paths', () => {
     await navigate('/space/company/acme/lists');
     expect(activatedPaths()).toEqual(['space/:spaceType/:spaceID', 'lists']);
   });
+
+  it('routes daily standups (scrum, scrums) through the space routes', async () => {
+    for (const page of ['scrum', 'scrums']) {
+      for (const space of ['/space/company/acme', '/space/team/devs']) {
+        const url = `${space}/${page}`;
+        expect(await navigate(url), url).toBe(url);
+        expect(activatedPaths(), url).toEqual([
+          'space/:spaceType/:spaceID',
+          page,
+        ]);
+      }
+    }
+  });
 });
 
 describe('isWorkReturnPath', () => {

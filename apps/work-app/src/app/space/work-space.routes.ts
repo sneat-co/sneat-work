@@ -1,4 +1,5 @@
 import { Route } from '@angular/router';
+import { scrumusRoutes } from '@sneat/ext-scrumspace-dailyscrum';
 import { workRoutes, WorkSpaceMenuComponent } from '@sneat/extension-work';
 import { SpaceComponentBaseParams } from '@sneat/space-components';
 
@@ -26,6 +27,9 @@ export const workSpaceRoutes: Route[] = [
         redirectTo: 'lists',
       },
       ...workRoutes,
+      // Daily standups (scrumus): scrum + scrums history, company/team spaces
+      // only (the routes' own guard redirects other space types).
+      ...scrumusRoutes,
     ],
   },
 ];
