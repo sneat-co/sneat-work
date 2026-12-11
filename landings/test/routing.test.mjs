@@ -509,3 +509,41 @@ test('no non-euro prices in landing sources', () => {
     );
   }
 });
+
+test('pricing copy never lets Free members do company-level teamwork for free', async () => {
+  // Founder 2026-12-11, R26: Free = one active space. Company-level teamwork
+  // is a second active space: Free members who post there need Pro.
+  const offending = (text) =>
+    text
+      .split(/(?<=[.!?])\s+/)
+      .filter(
+        (s) => /becomes an active space on Business/i.test(s) && !/\bPro\b/.test(s),
+      );
+  // The scan itself works: it flags the old sentence and passes the new one.
+  assert.equal(
+    offending(
+      'If people run standups at company level, the company space becomes an active space on Business, and the cap of 9 Free members applies there too.',
+    ).length,
+    1,
+  );
+  assert.equal(
+    offending('The space becomes an active space on Business; Free members need Pro.')
+      .length,
+    0,
+  );
+  for (const f of linkSourceFiles()) {
+    assert.deepEqual(offending(readFileSync(f, 'utf8')), [], f);
+  }
+  // Structural checks on the data the page renders.
+  const pricing = await import('../src/data/pricing.ts');
+  const faq = pricing.FAQS.find((q) => /hundreds of members/i.test(q.q));
+  assert.match(faq.a, /never counts/);
+  assert.match(faq.a, /second active space/);
+  assert.match(faq.a, /Free members who post there need Pro/);
+  assert.match(faq.a, /When Business launches, the company can cover that space/);
+  const free = pricing.PLANS.find((p) => p.id === 'free');
+  const points = free.points.join('\n');
+  assert.doesNotMatch(points, /any space you collaborate in/);
+  assert.doesNotMatch(points, /all included/);
+  assert.match(points, /in your one team/);
+});
