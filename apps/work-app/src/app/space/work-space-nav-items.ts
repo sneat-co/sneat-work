@@ -10,13 +10,6 @@ import {
 } from 'ionicons/icons';
 
 /**
- * The module items of Sneat Work's space side menu, rendered by the shared
- * `sneat-space-extension-links` (@sneat/space-components), like sneat-app's
- * catalog (sneat-apps apps/sneat-app/src/app/space-extension-nav-items.ts).
- * Each `path` is a page mounted by work-space.routes.ts. The menu sorts the
- * items by title, so their order here does not matter.
- */
-/**
  * The space types the daily standups support. A copy of the package's
  * SCRUMUS_SPACE_TYPES (pinned equal by work-space.routes.spec.ts): importing
  * it would add a static edge to @sneat/ext-scrumspace-dailyscrum, which
@@ -24,6 +17,13 @@ import {
  */
 export const STANDUP_SPACE_TYPES: readonly SpaceType[] = ['team', 'company'];
 
+/**
+ * The module items of Sneat Work's space side menu, rendered by the shared
+ * `sneat-space-extension-links` (@sneat/space-components), like sneat-app's
+ * catalog (sneat-apps apps/sneat-app/src/app/space-extension-nav-items.ts).
+ * Each `path` is a page mounted by work-space.routes.ts. The menu sorts the
+ * items by title, so their order here does not matter.
+ */
 export const workSpaceNavItems: readonly SpaceExtensionNavItem[] = [
   {
     // calendarius

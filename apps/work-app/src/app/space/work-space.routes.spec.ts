@@ -1,7 +1,7 @@
 import { reflectComponentType } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
-import { Router } from '@angular/router';
+import { PRIMARY_OUTLET, Router } from '@angular/router';
 import { AlertController } from '@ionic/angular/alert-controller';
 import { ToastController } from '@ionic/angular/toast-controller';
 import { SneatApiService, SneatFirestoreService } from '@sneat/api';
@@ -122,7 +122,11 @@ function spaceServiceOf(fixture: ComponentFixture<App>, selector: string) {
 // The selector of the component the primary outlet's deepest route renders.
 function routedPageSelector(router: Router) {
   let route = router.routerState.snapshot.root;
-  while (route.firstChild) route = route.firstChild;
+  for (;;) {
+    const primary = route.children.find((c) => c.outlet === PRIMARY_OUTLET);
+    if (!primary) break;
+    route = primary;
+  }
   return route.component
     ? reflectComponentType(route.component)?.selector
     : undefined;
@@ -264,6 +268,7 @@ describe('daily standup routes in the booted app', () => {
         // resolved and its template ran under zoneless change detection.
         const selector = routedPageSelector(router);
         expect(selector).toBeTruthy();
+        expect(selector).not.toBe('work-space-menu');
         const host = fixture.nativeElement as HTMLElement;
         expect(host.querySelector(selector as string)).not.toBeNull();
         // Matched by label, so a label pointing at another page fails.
