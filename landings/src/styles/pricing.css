@@ -169,8 +169,9 @@
     gap: 0.3rem 1rem;
     font-size: 0.93rem;
   }
-  .pr-plans,
-  .pr-examples {
+  /* Beat agile.css's `.ag-tight .grid` phone gap: stacked cards need air. */
+  .ag-tight .pr-plans,
+  .ag-tight .pr-examples {
     gap: var(--space-2);
   }
   .pr-plan {

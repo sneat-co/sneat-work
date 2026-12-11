@@ -438,16 +438,24 @@ test('pricing data: EUR only, VAT included, savings add up', async () => {
   assert.equal(pricing.CTA.free.href, '/main');
   assert.equal(pricing.CTA.pro.href, '/main');
   assert.match(pricing.CTA.business.href, /^mailto:support@sneat\.co\?/);
-  // Every FAQ answer is plain text, so it can feed FAQPage JSON-LD as is.
+  // Every FAQ entry is plain text, so it can feed FAQPage JSON-LD as is.
+  assert.ok(pricing.FAQS.length > 0);
   for (const faq of pricing.FAQS) {
+    assert.doesNotMatch(faq.q, /[<>]/, faq.q);
     assert.doesNotMatch(faq.a, /[<>]/, faq.q);
   }
+  // The 15-person example's arithmetic follows the cap.
+  const big = pricing.EXAMPLES.find((e) => /-person team/.test(e.who));
+  const size = Number(/(\d+)-person/.exec(big.who)[1]);
+  const pro = size - pricing.FREE_TEAM_CAP;
+  assert.match(big.detail, new RegExp(`other ${pro} need Pro: €${pro * pricing.PRO_MONTHLY} a month`));
   // llms.txt is static; its numbers must match the data file.
   const llms = read('public', 'llms.txt');
   for (const amount of [
     pricing.PRO_MONTHLY,
     pricing.PRO_YEARLY,
     pricing.BUSINESS_MONTHLY_PER_TEAM,
+    pricing.BUSINESS_YEARLY_PER_TEAM,
   ]) {
     assert.ok(llms.includes(`€${amount} `), `llms.txt lacks €${amount}`);
   }
@@ -457,23 +465,47 @@ test('pricing data: EUR only, VAT included, savings add up', async () => {
   // joining a second team is not free. No copy may say otherwise.
   assert.equal(pricing.FREE_TEAMS, 1);
   assert.equal('FREE_WINDOW' in pricing, false);
+  // Business's active-team answer legitimately says "during the calendar
+  // month"; it is the only place a month may define what counts.
+  const activeTeam = pricing.FAQS.find((f) => /active team/i.test(f.q));
+  assert.match(activeTeam.a, /during the calendar month/);
   const copy = [
-    JSON.stringify(pricing),
-    llms,
-    read('src', 'pages', 'en', 'team.astro'),
-    read('src', 'pages', 'en', 'pricing.astro'),
+    JSON.stringify(pricing).replace(
+      JSON.stringify(activeTeam.a).slice(1, -1),
+      '',
+    ),
+    ...linkSourceFiles()
+      .filter((f) => !f.endsWith(join('data', 'pricing.ts')))
+      .map((f) => readFileSync(f, 'utf8')),
   ].join('\n');
-  assert.doesNotMatch(copy, /joining (spaces )?is (always )?free/i);
-  assert.doesNotMatch(copy, /calendar month: a company|per calendar month/i);
+  for (const pattern of [
+    /joining (spaces )?is (always )?free/i,
+    /free to join/i,
+    /join any number of (spaces|teams)/i,
+    /\b(per|each|a|every) (calendar )?month: a company/i,
+    /(per|each|every) calendar month/i,
+    /one (work space|team) (a|per) month/i,
+  ]) {
+    assert.doesNotMatch(copy, pattern);
+  }
 });
 
-test('no dollar prices in landing sources', () => {
+const nonEuroPrice = /(?:\$|£)\s?\d|\b(?:USD|GBP)\s*\d|\d\s*(?:USD|GBP)\b/i;
+
+test('non-euro price check catches $, £, USD and GBP only', () => {
+  for (const bad of ['$9', 'US$ 9', '£9', 'USD 11', '11 USD', 'GBP11', '11gbp'])
+    assert.match(bad, nonEuroPrice, bad);
+  for (const ok of ['€11', '${amount}', '`${eur(PRO_MONTHLY)}`', 'USDA', 'v2 GBPS'])
+    assert.doesNotMatch(ok, nonEuroPrice, ok);
+});
+
+test('no non-euro prices in landing sources', () => {
   for (const file of linkSourceFiles()) {
     const text = readFileSync(file, 'utf8');
     assert.doesNotMatch(
       text,
-      /(?:US)?\$\s?\d/,
-      `${file.slice(root.length)} shows a $ price (EUR only)`,
+      nonEuroPrice,
+      `${file.slice(root.length)} shows a non-euro price (EUR only)`,
     );
   }
 });

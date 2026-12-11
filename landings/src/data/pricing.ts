@@ -84,7 +84,7 @@ export const CTA = {
   pro: {
     label: "Start free",
     href: APP_URL,
-    note: "Upgrade to Pro when you join a second team",
+    note: `Upgrade to Pro when you join a second team, or when your team already has ${FREE_TEAM_CAP} Free members`,
   },
   business: {
     status: "Coming soon",
@@ -127,7 +127,7 @@ export const PLANS: Plan[] = [
     points: [
       "Be a member of one team. The company and departments above it come with it and don't count.",
       `${capPhrase[0].toUpperCase()}${capPhrase.slice(1)}; Pro members don't count toward the ${FREE_TEAM_CAP}`,
-      "Standups, retrospectives and lists all included",
+      "Standups, retrospectives, lists and tasks all included",
       "Free users are full members",
     ],
   },
@@ -167,10 +167,9 @@ export const PLANS: Plan[] = [
       note: `${BUSINESS_YEARLY_MONTHS} months' price`,
     },
     points: [
-      "The company pays, on one company invoice with its VAT number",
+      "The company will be billed on one company invoice with its VAT number",
       "Every member of a covered space is free, with no member limit",
       "Pay only for active teams: idle spaces cost nothing",
-      `Yearly buys team places in advance; extra active teams in a month are billed at ${eur(BUSINESS_MONTHLY_PER_TEAM)}`,
     ],
   },
 ];
@@ -183,7 +182,7 @@ export const SUPPORTING_POINTS = [
   "No per-seat pricing",
   "No minimum number of paid users",
   "No organisation-wide upgrade required",
-  "Pay only when you join more than one team",
+  `Pay only when you join a second team, or your team grows past ${FREE_TEAM_CAP} Free members`,
 ];
 
 // --- Examples -----------------------------------------------------------------
@@ -196,6 +195,11 @@ export type Example = {
   verdict: string;
   detail: string;
 };
+
+/** Example 3: a team bigger than the Free cap. */
+const EXAMPLE_TEAM_SIZE = 15;
+const EXAMPLE_PRO_COUNT = EXAMPLE_TEAM_SIZE - FREE_TEAM_CAP;
+const EXAMPLE_PRO_TOTAL = eur(EXAMPLE_PRO_COUNT * PRO_MONTHLY);
 
 export const EXAMPLES: Example[] = [
   {
@@ -212,10 +216,10 @@ export const EXAMPLES: Example[] = [
     detail: "Two teams, so Ben needs Pro, or nothing at all if Acme is on Business.",
   },
   {
-    who: "A 15-person team",
-    situation: "All 15 people are members of one team.",
-    verdict: `${eur(6 * PRO_MONTHLY)} a month, or ${eur(BUSINESS_MONTHLY_PER_TEAM)} on Business`,
-    detail: `${FREE_TEAM_CAP} people are Free. The other 6 need Pro: ${eur(6 * PRO_MONTHLY)} a month, paid by each of them. On Business, the company pays ${eur(BUSINESS_MONTHLY_PER_TEAM)} a month and all 15 are free.`,
+    who: `A ${EXAMPLE_TEAM_SIZE}-person team`,
+    situation: `All ${EXAMPLE_TEAM_SIZE} people are members of one team.`,
+    verdict: `${EXAMPLE_PRO_TOTAL} a month, or ${eur(BUSINESS_MONTHLY_PER_TEAM)} on Business`,
+    detail: `${FREE_TEAM_CAP} people are Free. The other ${EXAMPLE_PRO_COUNT} need Pro: ${EXAMPLE_PRO_TOTAL} a month, paid by each of them. On Business, the company pays ${eur(BUSINESS_MONTHLY_PER_TEAM)} a month and all ${EXAMPLE_TEAM_SIZE} are free.`,
   },
   {
     who: "Dana, a freelancer",
@@ -232,7 +236,7 @@ export type Faq = { q: string; a: string };
 export const FAQS: Faq[] = [
   {
     q: "Our company space has hundreds of members. Does everyone need Pro?",
-    a: `No. Everyone in a company's teams is automatically a member of the company space, so it can have hundreds of members, and that never counts toward anyone's free team. If people run standups, retros or lists at company level, the company space becomes an active space on Business, and the cap of ${FREE_TEAM_CAP} Free members applies there too.`,
+    a: `No. Everyone in a company's teams is automatically a member of the company space, so it can have hundreds of members, and that never counts toward anyone's free team. If people run standups, retros, lists or tasks at company level, the company space becomes an active space on Business, and the cap of ${FREE_TEAM_CAP} Free members applies there too.`,
   },
   {
     q: "How do companies, departments and teams count?",

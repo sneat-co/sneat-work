@@ -1,6 +1,7 @@
 ---
 import BaseLayout from "../layouts/BaseLayout.astro";
 import ServiceCard from "../components/ServiceCard.astro";
+import { FREE_TEAM_CAP } from "../data/pricing";
 
 // Sneat Work — the professional side of the Sneat platform. A modular workspace
 // for teams, customers, operations and the work itself. Team (at /en/team/, the
@@ -106,7 +107,7 @@ const statusLabel = {
       </div>
 
       <p class="microcopy">
-        <strong><a href="/en/pricing/">Free for small teams</a></strong> — one team of up to 9 members is free · 🧩 Modular ·
+        <strong><a href="/en/pricing/">Free for small teams</a></strong> — one team of up to {FREE_TEAM_CAP} members is free · 🧩 Modular ·
         👥 Team-first · 🔒 Your data, your permissions
       </p>
     </div>
@@ -291,7 +292,7 @@ const statusLabel = {
       <h2>Start with your team</h2>
       <p>
         Team is the people-and-organisation foundation of Sneat Work — the best place to
-        begin. Free for small teams — one team of up to 9 members is free.
+        begin. Free for small teams — one team of up to {FREE_TEAM_CAP} members is free.
       </p>
       <div class="cta-row center">
         <a class="btn btn-primary" href="/en/team/">Explore Team →</a>
