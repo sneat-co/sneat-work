@@ -34,7 +34,7 @@
     "@sneat/ext-scrumspace-scrummodels": "0.2.3",
     "@sneat/extension-calendarius-contract": "^0.29.0",
     "@sneat/extension-contactus-contract": "0.12.13",
-    "@sneat/extension-meetingus-ui": "0.4.1",
+    "@sneat/extension-meetingus-ui": "0.4.2",
     "@sneat/extension-work-contract": "0.1.3",
     "@sneat/grid": "0.27.55",
     "@sneat/logging": "0.27.55",
