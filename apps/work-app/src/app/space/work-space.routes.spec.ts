@@ -19,10 +19,8 @@ import { App } from '../app';
 import { workAppProviders } from '../app.config';
 import { STANDUP_SPACE_TYPES, workSpaceNavItems } from './work-space-nav-items';
 import { workSpaceRoutes } from './work-space.routes';
-import {
-  CONTACTS_ROLE_TABS,
-  workContactsRoleTabs,
-} from '@sneat/extension-contactus-ui';
+import { CONTACTS_ROLE_TABS } from '@sneat/extension-contactus-ui';
+import { workSpaceContactsRoleTabs } from './work-contacts-role-tabs';
 
 // The daily standup pages come from @sneat/ext-scrumspace-dailyscrum. They
 // provide their own ClassName and TimerFactory, and inject SpaceService (from
@@ -290,7 +288,15 @@ describe('daily standup routes in the booted app', () => {
     const selector = routedPageSelector(router) as string;
     const page = fixture.debugElement.query(By.css(selector));
     expect(page).not.toBeNull();
-    expect(page.injector.get(CONTACTS_ROLE_TABS)).toBe(workContactsRoleTabs);
+    expect(page.injector.get(CONTACTS_ROLE_TABS)).toBe(
+      workSpaceContactsRoleTabs,
+    );
+    expect(workSpaceContactsRoleTabs.company?.map((t) => t.title)).toEqual([
+      'All',
+      'Clients',
+      'Suppliers',
+    ]);
+    expect(workSpaceContactsRoleTabs.team).toBeUndefined();
   });
 
   describe('Daily standups menu entry', () => {
