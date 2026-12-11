@@ -44,7 +44,7 @@
     "@sneat/extension-listus-ui": "0.1.32",
     "@sneat/extension-media-contract": "0.1.1",
     "@sneat/extension-meetingus-ui": "0.4.2",
-    "@sneat/extension-trackus": "0.3.1",
+    "@sneat/extension-trackus": "0.3.2",
     "@sneat/extension-trackus-contract": "0.2.0",
     "@sneat/grid": "0.27.56",
     "@sneat/logging": "0.27.56",
