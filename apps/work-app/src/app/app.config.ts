@@ -8,6 +8,7 @@ import {
 import { AUTH_PANEL_UI_CONFIG } from '@sneat/auth-ui';
 import type { SneatApp } from '@sneat/core';
 import { provideWork } from '@sneat/extension-work';
+import { RANDOM_ID_OPTIONS, RandomIdService } from '@sneat/random';
 import { workAppEnvironmentConfig } from '../environments/environment';
 import { workAppRoutes } from './app.routes';
 
@@ -31,5 +32,10 @@ export function workAppProviders(): (Provider | EnvironmentProviders)[] {
     // fallback), then the unknown-path fallback to /main.
     provideRouter(workAppRoutes()),
     provideRolesByType(undefined),
+    // Daily standups: @sneat/ext-scrumspace-dailyscrum's ScrumService is
+    // providedIn 'root' and injects RandomIdService, so it must be provided
+    // here, at the root (same options as sneat-app's main.ts). No reads.
+    RandomIdService,
+    { provide: RANDOM_ID_OPTIONS, useValue: { len: 9 } },
   ];
 }
