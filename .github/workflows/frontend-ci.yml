@@ -6,13 +6,21 @@ on:
   pull_request:
 
 jobs:
-  landing-router:
-    name: landing router tests
+  landings:
+    name: landings tests (routing, redirect Worker, assembly)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Test Cloudflare Worker routing
-        run: node --test landings/worker.test.js
+      # Same Node + pnpm setup as the deploy (deploy-landings.yml). The tests
+      # need landings/node_modules: routing-http.test.mjs runs the pinned
+      # wrangler's static-assets engine (`wrangler dev --local`).
+      - name: Setup pnpm + Node (landings)
+        uses: sneat-co/cicd/actions/setup-pnpm-node@main
+        with:
+          working-directory: landings
+          node-version: '22.23.4'
+      - name: Test landings
+        run: pnpm --dir landings test
 
   nx:
     name: lint · test · build

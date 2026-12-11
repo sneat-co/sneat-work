@@ -1,8 +1,5 @@
 import { Route } from '@angular/router';
-import {
-  workRoutes,
-  WorkSpaceMenuComponent,
-} from '@sneat/extension-work';
+import { workRoutes, WorkSpaceMenuComponent } from '@sneat/extension-work';
 import { SpaceComponentBaseParams } from '@sneat/space-components';
 
 // Thin, work-only space shell. It provides SpaceComponentBaseParams (which

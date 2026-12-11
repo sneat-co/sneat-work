@@ -1,33 +1,181 @@
 name: Deploy landing (Cloudflare)
 
-# Deploys the sneat.work landing (landings/) to
-# Cloudflare (Workers static assets) via the shared reusable cf-deploy
-# workflow (sneat-co/cicd), so every Sneat site deploys the same way and every
-# deploy is visible/auditable in GitHub Actions.
+# Deploys sneat.work (landings/: Astro landing + root-mounted work-app,
+# assets-only Worker `sneat-work`) and the app.sneat.work -> sneat.work
+# redirect Worker (landings/redirect-worker/, `sneat-work-app-redirect`) to
+# Cloudflare, in ONE job from ONE build. docs/HOSTING.md has the full story.
+#
+# Why not the shared reusable cf-deploy workflow (sneat-co/cicd): it deploys
+# one wrangler config per job and cannot hand its built dist/ to another job,
+# so two deploys meant two installs and two full builds, with the second one
+# able to fail between them. The steps below are the same as cf-deploy's
+# (setup-pnpm-node, the build, `wrangler deploy`, the smoke) with the same
+# secret and variable, run back to back.
+#
+# Order, and why:
+#   1. Build and test once (`pnpm build`: routing and redirect-Worker tests,
+#      astro build, the work-app build, assembly). Nothing is deployed unless
+#      it passes.
+#   2. Deploy `sneat-work` (the new bundle) to sneat.work. wrangler deploys
+#      custom domains with override_scope, so a domain missing from the
+#      deploy is DETACHED from the Worker. Until the cutover, app.sneat.work
+#      is attached to `sneat-work`; dropping it here would leave
+#      app.sneat.work with no Worker. So, only while `sneat-work` still owns
+#      app.sneat.work, this deploy adds `--domain app.sneat.work` and keeps
+#      it (serving the new bundle too).
+#   3. Deploy the redirect Worker, which takes app.sneat.work over
+#      (non-interactive wrangler sets override_existing_origin). It starts
+#      301ing only now, when sneat.work already serves the new bundle.
+#   4. Smoke the live routing, including app.sneat.work -> sneat.work.
+#
+# Failure modes (none leaves app.sneat.work bouncing users to an old
+# sneat.work):
+#   - build/tests fail: nothing deploys.
+#   - the domain lookup: step 2 keeps app.sneat.work only when Cloudflare
+#     says `sneat-work` owns it. If the API lookup fails (its token permission
+#     is expected, not verified), app.sneat.work itself is probed: a 301/308
+#     to https://sneat.work means the redirect already has it, so it is not
+#     taken back; a 200 means `sneat-work` still serves it, so it is kept and
+#     step 3 moves it as usual; any other answer stops the job before
+#     anything deploys.
+#   - step 2 fails: the redirect Worker is not deployed. Before the upload,
+#     both hosts keep serving what they served before; at the custom-domain
+#     step (wrangler uploads the version first), sneat.work may already serve
+#     the new bundle while app.sneat.work keeps its previous owner, so it
+#     serves that bundle too or 301s to it.
+#   - step 3 fails: sneat.work serves the new bundle; app.sneat.work either
+#     still belongs to `sneat-work` and serves the same new bundle (no 301
+#     yet), or, after the cutover, still runs the previous redirect Worker,
+#     which 301s to the new sneat.work. Re-run the workflow.
+#   - the smoke fails: both are live; the job is red. `wrangler rollback` per
+#     Worker if needed.
 #
 # Auth is org-level: CLOUDFLARE_API_TOKEN org secret + CLOUDFLARE_ACCOUNT_ID
-# org variable (an identifier, not a secret). No per-repo secrets needed.
+# org variable (an identifier, not a secret). The token is given only to the
+# steps that talk to Cloudflare, not to the build.
 on:
   workflow_dispatch:
   push:
     branches: [main]
+    # Everything the deployed bundle is built from: the landing, the app and
+    # its libs, the repo-root workspace that pins the app's dependencies and
+    # build config, and this workflow itself.
     paths:
       - landings/**
       - apps/**
       - libs/**
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - nx.json
+      - tsconfig.base.json
+      - .github/workflows/deploy-landings.yml
 
+permissions:
+  contents: read
+
+# One group for every ref: a workflow_dispatch on another branch deploys the
+# same two production Workers, so runs must never interleave. Queued, never
+# cancelled mid-deploy.
 concurrency:
-  group: deploy-landings-${{ github.ref }}
+  group: deploy-landings
   cancel-in-progress: false
 
 jobs:
   deploy:
-    uses: sneat-co/cicd/.github/workflows/cf-deploy.yml@main
-    with:
-      working-directory: landings
-      build-command: pnpm build
-      node-version: "22.23.4"
-      cloudflare-account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-      extra-install-directory: "."
-    secrets:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    name: build · deploy sneat.work + app.sneat.work redirect
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: landings
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm + Node (landings)
+        uses: sneat-co/cicd/actions/setup-pnpm-node@main
+        with:
+          working-directory: landings
+          node-version: '22.23.4'
+
+      # `pnpm build` also builds the root-mounted work-app (Nx workspace).
+      - name: Setup pnpm + Node (repo-root Nx workspace)
+        uses: sneat-co/cicd/actions/setup-pnpm-node@main
+        with:
+          working-directory: '.'
+          node-version: '22.23.4'
+
+      - name: Build and test (once, for both deploys)
+        run: pnpm build
+
+      - name: Does app.sneat.work still belong to sneat-work?
+        id: app_domain
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          # Missing configuration is reported as such, not mistaken for a
+          # failed lookup. CLOUDFLARE_ACCOUNT_ID is an org-level Actions
+          # VARIABLE (vars.*), CLOUDFLARE_API_TOKEN an org-level SECRET.
+          missing=""
+          [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || missing="$missing CLOUDFLARE_ACCOUNT_ID (org Actions variable)"
+          [ -n "$CLOUDFLARE_API_TOKEN" ] || missing="$missing CLOUDFLARE_API_TOKEN (org Actions secret)"
+          if [ -n "$missing" ]; then
+            echo "::error::Not configured for this repository:${missing}. Stopping before any deploy."
+            exit 1
+          fi
+
+          # keep=true (re-attach app.sneat.work to sneat-work in the next
+          # step) only while sneat-work still owns it. Once anything else
+          # does -- the redirect Worker, or nothing (detached, or a Zone
+          # Redirect Rule) -- a deploy must never take it back.
+          keep=""
+          if response="$(curl -fsS --max-time 30 \
+              -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+              "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/domains?hostname=app.sneat.work")" \
+             && jq -e '.success == true' >/dev/null <<<"$response"; then
+            service="$(jq -r '[.result[]? | select(.hostname == "app.sneat.work") | .service][0] // ""' <<<"$response")"
+            echo "Cloudflare: app.sneat.work is attached to: ${service:-<nothing>}"
+            if [ "$service" = "sneat-work" ]; then keep=true; else keep=false; fi
+          else
+            # Lookup failed: ask app.sneat.work itself.
+            probe="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 15 https://app.sneat.work/ || true)"
+            echo "::warning::Cloudflare lookup failed; app.sneat.work answers: ${probe:-<no answer>}"
+            case "$probe" in
+              "301 https://sneat.work"|"301 https://sneat.work/"*|"308 https://sneat.work"|"308 https://sneat.work/"*)
+                keep=false ;;
+              "200 "|"200")
+                keep=true ;;
+              *)
+                echo "::error::Cloudflare lookup failed and app.sneat.work answered '${probe:-<no answer>}'; stopping before any deploy rather than risk re-attaching app.sneat.work to sneat-work."
+                exit 1 ;;
+            esac
+          fi
+          echo "keep=${keep}" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy sneat.work (sneat-work)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          KEEP_APP_DOMAIN: ${{ steps.app_domain.outputs.keep }}
+        run: |
+          args=(--config wrangler.jsonc)
+          if [ "$KEEP_APP_DOMAIN" = "true" ]; then
+            # Not detached by override_scope; the redirect Worker takes it
+            # over in the next step.
+            args+=(--domain app.sneat.work)
+          fi
+          pnpm exec wrangler deploy "${args[@]}"
+
+      - name: Deploy the app.sneat.work redirect (sneat-work-app-redirect)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: pnpm exec wrangler deploy --config redirect-worker/wrangler.jsonc
+
+      - name: Post-deploy smoke test
+        # Live routing checks, including app.sneat.work -> sneat.work.
+        run: node scripts/post-deploy-smoke.mjs https://sneat.work https://app.sneat.work

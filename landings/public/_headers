@@ -1,0 +1,58 @@
+# noindex on the app shell and every URL proxied to it.
+# Headers match the request path. A 200 proxy still keeps this header;
+# the shell HTML also carries <meta name="robots" content="noindex">.
+# Marketing pages are separate files and are not listed here.
+
+/app-shell
+  X-Robots-Tag: noindex
+
+/app-shell.html
+  X-Robots-Tag: noindex
+
+/main
+  X-Robots-Tag: noindex
+
+/main/*
+  X-Robots-Tag: noindex
+
+/space
+  X-Robots-Tag: noindex
+
+/space/*
+  X-Robots-Tag: noindex
+
+/my
+  X-Robots-Tag: noindex
+
+/my/*
+  X-Robots-Tag: noindex
+
+/signed-out
+  X-Robots-Tag: noindex
+
+/signed-out/*
+  X-Robots-Tag: noindex
+
+/login
+  X-Robots-Tag: noindex
+
+/login/*
+  X-Robots-Tag: noindex
+
+/sign-in-from-email-link
+  X-Robots-Tag: noindex
+
+/sign-in-from-email-link/*
+  X-Robots-Tag: noindex
+
+/sso
+  X-Robots-Tag: noindex
+
+/sso/*
+  X-Robots-Tag: noindex
+
+/spaces
+  X-Robots-Tag: noindex
+
+/spaces/*
+  X-Robots-Tag: noindex

@@ -1,0 +1,23 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+
+// Served with HTTP 404 for any sneat.work path that is neither a file nor an
+// app-shell prefix (wrangler.jsonc: assets.not_found_handling = "404-page").
+---
+
+<BaseLayout
+  title="Page not found — Sneat Work"
+  description="This page does not exist on sneat.work."
+  noindex
+>
+  <section class="section">
+    <div class="container prose">
+      <p class="eyebrow">404</p>
+      <h1>This page does not exist</h1>
+      <p>
+        The address may be mistyped, or the page has moved. Start from the
+        <a href="/">Sneat Work home page</a>, or <a href="/main">open the app</a>.
+      </p>
+    </div>
+  </section>
+</BaseLayout>

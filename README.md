@@ -1,11 +1,11 @@
 # sneat-work
 
-**Sneat.work** — the professional / work side of the Sneat platform, served at
+**Sneat Work** — the professional / work side of the Sneat platform, served at
 **[sneat.work](https://sneat.work)**. It is the work counterpart to **Sneat.family**
 (personal & family life) and **Sneat.club** (sports clubs & teams): a **modular
 workspace** for organising teams, customers, operations and the work itself.
 
-Sneat.work is **team-first**. Its people-and-organisation foundation is the **Team**
+Sneat Work is **team-first**. Its people-and-organisation foundation is the **Team**
 module, whose public home is **[Sneat.team](https://sneat.team)** (business/work teams —
 sport teams live in Sneat.club). Other modules — Flow, Contacts, Calendar, Booking,
 Documents, Assets, Forms, Renewals, Reminders and more — are activated per space and
@@ -32,7 +32,7 @@ apps/
   work-app-e2e/        # Playwright e2e
 libs/extensions/work/
   runtime/             # @sneat/extension-work — implementation, UI, and provideWork()
-landings/              # static Astro marketing site — the public apex (sneat.work)
+landings/              # Astro landing + assembly/deploy config for sneat.work (app root-mounted)
 ```
 
 The public `@sneat/extension-work-contract` package owns Work tokens and DTOs;
@@ -60,20 +60,36 @@ pnpm exec nx build work-app          # prod build -> dist/apps/work-app/browser
 pnpm exec nx run-many -t lint test build
 ```
 
-## Hosting — `sneat.work` (marketing) + `app.sneat.work` (app)
+## Hosting — Sneat Work, root-mounted on `sneat.work`
 
-The `sneat-work` Cloudflare worker serves **two custom domains** from one
-deployment (static assets; only `/` is hostname-routed, in `landings/worker.js`):
+One assets-only Cloudflare deployment (worker `sneat-work`, **no Worker
+script**) serves the landing and the app from the same origin, the model of
+[backstage ADR-0001](https://github.com/sneat-co/backstage/blob/main/docs/decisions/0001-root-mounted-app-routing.md)
+and the same setup as sneat.app. The founder's 2026-12-10 decision (Sneat App on
+sneat.app, Sneat Work on sneat.work, each root-mounted with its own sign-in) is
+being recorded as backstage ADR 0039; it supersedes the `app.sneat.work` split of
+[`sneat-specs` 0005](https://github.com/sneat-co/sneat-specs/blob/main/spec/decisions/0005-sneat-work-hosting-and-team-merge.md).
 
-| Host | Serves |
-|------|--------|
-| `sneat.work` | Public **Astro** landings: `/`, `/team/`, `/flow/`, `/privacy/` |
-| `sneat.work/bench` | Permanent redirect to Sneat Workbench at `sneat.dev/workbench/` |
-| `app.sneat.work` | The authenticated **Angular** app (`work-app`, root-mounted SPA) |
+| URL | Serves |
+|-----|--------|
+| `sneat.work/` | Astro landing home |
+| `sneat.work/en/*` | Landing pages: `/en/team/`, `/en/flow/`, `/en/privacy/`, `/en/about/tech-stack/` |
+| `sneat.work/team/`, `/flow/`, `/privacy/`, `/about/tech-stack/` | 301 to the `/en/` page (query kept) |
+| `sneat.work/main`, `/space/*`, `/my`, `/login`, … | The Angular app (`work-app`) shell; `/main` is the signed-in home |
+| anything else | 404 |
+| `sneat.work/bench*` | Redirect to Sneat Workbench (`sneat.dev/workbench/`), owned by the `workbench-web` Worker |
+| `app.sneat.work/<path>?<query>` | 301 to `https://sneat.work/<path>?<query>` (redirect Worker; never serves the app) |
 
-Team (the merged former **Sneat.team**) lives at [`sneat.work/team/`](https://sneat.work/team/);
-Flow at [`sneat.work/flow/`](https://sneat.work/flow/). `sneat.team` → `sneat.work/team/`
-(301). App deep links use `app.sneat.work/space/:spaceType/:spaceID`.
+The app prefixes live in `landings/app-shell-routes.mjs` and are mirrored in
+`landings/public/_redirects` (200 proxies to `/app-shell`) and
+`landings/public/_headers` (noindex); `landings/test/routing.test.mjs` keeps the
+three in sync with `apps/work-app/src/app/app.routes.ts`. Add a top-level app
+route there, or it 404s at the edge.
+
+Team (the merged former **Sneat.team**) lives at
+[`sneat.work/en/team/`](https://sneat.work/en/team/); Flow at
+[`sneat.work/en/flow/`](https://sneat.work/en/flow/). App deep links use
+`sneat.work/space/:spaceType/:spaceID`.
 
 The independent `sneat-dev/workbench-web` Worker handles the old
 `sneat.work/bench*` route. It sends visitors directly to
@@ -84,16 +100,18 @@ The footer also links to [Sneat Cockpit](https://sneat.dev/cockpit/), the develo
 cd landings
 pnpm install
 pnpm dev            # local dev (landing only)
-pnpm build          # astro build + app build + assemble -> landings/dist
-npx wrangler deploy --config wrangler.jsonc
+pnpm test           # routing tests (static + wrangler dev) and redirect Worker tests
+pnpm build          # tests + astro build + app build + assemble -> landings/dist
+pnpm smoke          # live routing checks against https://sneat.work + app.sneat.work
 ```
 
-Deploy config: `landings/wrangler.jsonc` (worker `sneat-work`; custom domains
-`sneat.work` + `app.sneat.work`; `run_worker_first: ["/"]`). CI:
-`.github/workflows/deploy-landings.yml`. Attaching `app.sneat.work`, the Firebase
-authorised domain, and the auth `/__/*` route are **manual** steps — see
-[`docs/HOSTING.md`](docs/HOSTING.md). Decision:
-[`sneat-specs` 0005](https://github.com/sneat-co/sneat-specs/blob/main/spec/decisions/0005-sneat-work-hosting-and-team-merge.md).
+Deploy config: `landings/wrangler.jsonc` (assets-only worker `sneat-work`,
+custom domain `sneat.work`) and `landings/redirect-worker/wrangler.jsonc`
+(worker `sneat-work-app-redirect`, custom domain `app.sneat.work`). CI:
+`.github/workflows/deploy-landings.yml` builds once, deploys `sneat-work` (keeping
+`app.sneat.work` attached until the redirect Worker has it), then the redirect
+Worker, then runs the smoke. Cloudflare and Firebase steps outside the
+repo: [`docs/HOSTING.md`](docs/HOSTING.md).
 
 ## Standards
 

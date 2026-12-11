@@ -15,7 +15,10 @@
       "!{projectRoot}/jest.config.[jt]s",
       "!{projectRoot}/test-setup.[jt]s"
     ],
-    "sharedGlobals": []
+    "sharedGlobals": [
+      "{workspaceRoot}/landings/app-shell-routes.mjs",
+      "{workspaceRoot}/landings/app-shell-routes.d.mts"
+    ]
   },
   "targetDefaults": {
     "@angular/build:application": {

@@ -1,20 +1,20 @@
 ---
-import BaseLayout from "../layouts/BaseLayout.astro";
-import ServiceCard from "../components/ServiceCard.astro";
+import BaseLayout from "../../layouts/BaseLayout.astro";
+import ServiceCard from "../../components/ServiceCard.astro";
 // LOCAL COPY of @sneat/astro's PricingTiers, pending that package's
 // npm publish — see the banner comment in ../data/pricing.ts for the
 // full rationale and the swap-over TODO.
-import PricingTiers from "../components/PricingTiers.astro";
-import { sneatWorkPricing, sneatWorkPricingContactLine } from "../data/pricing";
+import PricingTiers from "../../components/PricingTiers.astro";
+import { sneatWorkPricing, sneatWorkPricingContactLine } from "../../data/pricing";
 
-// Team — a foundational module of Sneat.work. Migrated and reframed from the
-// former standalone Sneat.team site: team rituals are the current wedge; Team
-// grows into the people-and-organisation layer of Sneat.work.
-// App: https://app.sneat.work · sport teams live in Sneat.club.
+// Team — a foundational module of Sneat Work. Migrated and reframed from the
+// former standalone Sneat Team site: team rituals are the current wedge; Team
+// grows into the people-and-organisation layer of Sneat Work.
+// App: https://sneat.work/main · sport teams live in Sneat.club.
 
-const APP_URL = "https://app.sneat.work";
+const APP_URL = "/main";
 
-// The rituals wedge — the strongest content preserved from Sneat.team.
+// The rituals wedge — the strongest content preserved from Sneat Team.
 const rituals = [
   {
     icon: "🔄",
@@ -74,12 +74,12 @@ const pricingTiers = sneatWorkPricing.map((tier) => ({
   cta: {
     ...tier.cta,
     href: `mailto:hello@sneat.co?subject=${encodeURIComponent(
-      `Sneat.work Team — ${tier.name} plan`,
+      `Sneat Work Team — ${tier.name} plan`,
     )}`,
   },
 }));
 
-// "One team space" — preserved from Sneat.team's platform section.
+// "One team space" — preserved from Sneat Team's platform section.
 const platform = [
   {
     icon: "🏠",
@@ -100,18 +100,18 @@ const platform = [
 ---
 
 <BaseLayout
-  title="Team rituals and team management | Sneat.work"
-  description="Run standups, retrospectives, planning sessions and recurring team rituals while keeping ownership, decisions and context connected. Team is a module of Sneat.work — the work side of Sneat."
+  title="Team rituals and team management | Sneat Work"
+  description="Run standups, retrospectives, planning sessions and recurring team rituals while keeping ownership, decisions and context connected. Team is a module of Sneat Work — the work side of Sneat."
 >
   <!-- Hero -->
   <section class="hero">
     <div class="container">
-      <p class="eyebrow">A module of Sneat.work</p>
+      <p class="eyebrow">A module of Sneat Work</p>
       <h1>Your team's rituals, <span class="accent">in one place.</span></h1>
       <p class="lede">
         Run standups, retrospectives, planning sessions, reviews and other recurring
         ways of working — without losing decisions, ownership or context.
-        <strong>Team</strong> is the people-and-organisation foundation of Sneat.work.
+        <strong>Team</strong> is the people-and-organisation foundation of Sneat Work.
       </p>
 
       <div class="cta-row">
@@ -161,7 +161,7 @@ const platform = [
         <h2>Team is broader than rituals</h2>
         <p>
           Rituals are the wedge, not the ceiling. Team is designed to grow into the full
-          people-and-organisation layer of Sneat.work — so the members, roles and
+          people-and-organisation layer of Sneat Work — so the members, roles and
           decisions from your rituals become the backbone every other work module builds
           on.
         </p>
@@ -185,7 +185,7 @@ const platform = [
         <h2>Set up the team once, use every tool</h2>
         <p>
           Spaces, members and invitations come from the shared Sneat foundation — the
-          same graph behind every Sneat.work module.
+          same graph behind every Sneat Work module.
         </p>
       </div>
       <div class="grid grid-3">
@@ -208,7 +208,7 @@ const platform = [
         <h2>One subscription, the whole suite</h2>
         <p>
           Team, Sprints &amp; Retros, standups, Moodometer and IssueNumber.One
-          all live under one Sneat.work subscription — priced flat per
+          all live under one Sneat Work subscription — priced flat per
           account, not per member, until a team outgrows a single silo.
           Checkout isn't open yet; email us and we'll get you on early
           access at today's launch pricing.
@@ -236,10 +236,10 @@ const platform = [
   <section class="section cta-band">
     <div class="container text-center">
       <h2>Bring your team's rituals together</h2>
-      <p>Team is one module of Sneat.work — the work side of Sneat.</p>
+      <p>Team is one module of Sneat Work — the work side of Sneat.</p>
       <div class="cta-row center">
         <a class="btn btn-primary" href={APP_URL}>Open the app →</a>
-        <a class="btn btn-secondary" href="/">Explore Sneat.work</a>
+        <a class="btn btn-secondary" href="/">Explore Sneat Work</a>
       </div>
     </div>
   </section>

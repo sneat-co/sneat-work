@@ -1,0 +1,28 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  // app.sneat.work -> https://sneat.work/<path>?<query> (301). See worker.js.
+  "name": "sneat-work-app-redirect",
+  "main": "worker.js",
+  "compatibility_date": "2026-06-23",
+  "workers_dev": false,
+  // Logs (not traces) for app.sneat.work hits, with query strings removed:
+  // legacy links carry one-time auth codes
+  // (/sign-in-from-email-link?oobCode=..., /sso/callback?code=...).
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+  },
+  // Taking over this custom domain from the `sneat-work` Worker: in CI
+  // (non-interactive) wrangler deploys custom domains with
+  // override_existing_origin, so the first deploy is expected to move
+  // app.sneat.work here, reusing its existing DNS record and certificate
+  // (expected from the wrangler/API options, not yet observed).
+  // .github/workflows/deploy-landings.yml deploys this AFTER sneat-work, so
+  // app.sneat.work only starts redirecting once sneat.work serves the bundle
+  // it redirects to.
+  //
+  // The more-specific zone route app.sneat.work/__/* (firebase-auth-proxy)
+  // still wins for /__/* paths; remove it once nothing uses app.sneat.work as
+  // a Firebase authDomain. See docs/HOSTING.md.
+  "routes": [{ "pattern": "app.sneat.work", "custom_domain": true }],
+}

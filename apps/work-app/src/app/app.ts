@@ -27,8 +27,8 @@ import { filter, map } from 'rxjs';
         <ion-menu menuId="mainMenu" contentId="main" #menu>
           <ion-header>
             <ion-toolbar color="light">
-              <ion-title [routerLink]="'/'" tappable (click)="menu.close()">
-                Work.app
+              <ion-title [routerLink]="'/main'" tappable (click)="menu.close()">
+                Sneat Work
               </ion-title>
             </ion-toolbar>
           </ion-header>

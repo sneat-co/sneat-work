@@ -12,7 +12,7 @@
  * `workflow_dispatch` only (no auto-publish on merge or tag), so there is
  * no published version to install yet. This file (+ the sibling
  * `../components/PricingTiers.astro`) is an inline stand-in so
- * sneat.work/team/ can ship the settled ladder now, on the site's own
+ * sneat.work/en/team/ can ship the settled ladder now, on the site's own
  * repo layout, without a new dependency install.
  *
  * TODO(after sneat-co/sneat-astro is released with this dataset, target
@@ -31,7 +31,7 @@
  * === Original header from @sneat/astro/src/data/pricing.ts ===
  * `PricingTier` is the shape `<PricingTiers>` renders — pure data, no
  * product copy baked into the component. `sneatWorkPricing` is the one
- * canonical ladder every Sneat.work-family site should import rather than
+ * canonical ladder every Sneat Work-family site should import rather than
  * re-typing: the SETTLED ladder v2 (backstage: strategy/pricing.md §
  * "SETTLED ladder v2", founder decision 2026-07-24), first published on
  * sneat.team-website (src/pages/index.astro). Sites that need a different
@@ -167,5 +167,5 @@ export const sneatWorkPricing: PricingTier[] = [
 export const sneatWorkPricingContactLine: PricingContactLine = {
   text: 'Larger organization? Hierarchical teams and enterprise controls —',
   linkLabel: 'talk to us',
-  href: 'mailto:hello@sneat.co?subject=Sneat.work%20%E2%80%94%20Business%2FEnterprise%20plan',
+  href: 'mailto:hello@sneat.co?subject=Sneat%20Work%20%E2%80%94%20Business%2FEnterprise%20plan',
 };

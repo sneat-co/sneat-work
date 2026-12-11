@@ -1,18 +1,19 @@
 ---
-// Absolute-root hrefs so the nav works from /, /team/ and /flow/ alike.
+// Absolute-root hrefs so the nav works from /, /en/team/ and /en/flow/ alike.
 const links = [
-  { href: "/team/", label: "Team" },
-  { href: "/flow/", label: "Flow" },
+  { href: "/en/team/", label: "Team" },
+  { href: "/en/flow/", label: "Flow" },
   { href: "https://sneat.dev/workbench/", label: "Workbench" },
   { href: "/#modules", label: "Modules" },
 ];
-// The authenticated Sneat Work app is served from app.sneat.work.
-const APP_URL = "https://app.sneat.work";
+// The Sneat Work app is root-mounted on this origin; /main is its signed-in
+// home (the auth guard sends signed-out visitors to /login).
+const APP_URL = "/main";
 ---
 
 <header class="site-header">
   <div class="container bar">
-    <a href="/" class="brand" aria-label="Sneat.work home"
+    <a href="/" class="brand" aria-label="Sneat Work home"
       >Sneat<span class="tld">.work</span></a
     >
 

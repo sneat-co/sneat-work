@@ -2,8 +2,9 @@
 
 The `landings/` directory is a static **Astro** marketing site, deployed to
 **Cloudflare** (Workers static assets) at your product's apex domain. It is the
-public, crawlable front door; the signed-in Angular app deploys separately and
-mounts under a path prefix (`/app/`, or `/pwa/` on `.app` domains).
+public, crawlable front door. The signed-in Angular app is assembled into the
+same deployment and root-mounted (backstage ADR-0001); see the Sneat Work
+topology section below.
 
 This follows the Sneat **site-hosting-pattern** — the canonical spec lives in
 [`backstage/spec/features/site-hosting-pattern`](https://github.com/sneat-co/backstage/blob/main/spec/features/site-hosting-pattern/README.md).
@@ -70,15 +71,24 @@ pnpm build
 npx wrangler deploy --config wrangler.jsonc
 ```
 
-Or via CI: the **Deploy landings (Cloudflare)** GitHub Action
-(`.github/workflows/deploy-landings.yml`, `workflow_dispatch`). It needs two
-repository secrets:
+Or via CI: the **Deploy landing (Cloudflare)** GitHub Action
+(`.github/workflows/deploy-landings.yml`; on push to `main` and
+`workflow_dispatch`), which also deploys the `app.sneat.work` redirect Worker
+(see [`app.sneat.work` — redirect only](#appsneatwork--redirect-only)). It runs
+on every push to `main` that touches what the deployed bundle is built from
+(`landings/**`, `apps/**`, `libs/**`, the root `package.json`, `pnpm-lock.yaml`,
+`pnpm-workspace.yaml`, `nx.json`, `tsconfig.base.json`, or the workflow
+itself), and on demand. Runs share one concurrency group across all refs and
+queue rather than cancel. Its Cloudflare configuration is org-level, so the
+repository needs none of its own:
 
-- `CLOUDFLARE_API_TOKEN` — Workers Scripts:Edit (+ Zone:DNS:Edit if you want CI
-  to (re)attach custom domains)
-- `CLOUDFLARE_ACCOUNT_ID`
+- `CLOUDFLARE_API_TOKEN` — org Actions **secret**: Workers Scripts:Edit (+
+  Zone:DNS:Edit if CI must (re)attach custom domains)
+- `CLOUDFLARE_ACCOUNT_ID` — org Actions **variable** (`vars.*`; an identifier,
+  not a secret)
 
-Once the secrets exist you can switch the trigger to `push` on `landings/**`.
+If either is empty for this repository, the job stops with an error before
+deploying anything.
 
 ---
 
@@ -152,99 +162,161 @@ dashboard (or with a purpose-scoped API token).
 
 ---
 
-## Sneat.work topology: marketing at the apex, app on `app.sneat.work`
+## Sneat Work topology: root-mounted on `sneat.work`
 
-> Decision: [`sneat-specs/spec/decisions/0005-sneat-work-hosting-and-team-merge.md`](https://github.com/sneat-co/sneat-specs/blob/main/spec/decisions/0005-sneat-work-hosting-and-team-merge.md).
+> Model: [backstage ADR-0001](https://github.com/sneat-co/backstage/blob/main/docs/decisions/0001-root-mounted-app-routing.md)
+> (root-mounted app, locale-prefixed content), the same setup as sneat.app.
+> Decision: the founder's 2026-12-10 ruling (Sneat App on sneat.app, Sneat Work on
+> sneat.work, each root-mounted with its own sign-in), being recorded as backstage
+> ADR 0039. It supersedes the `app.sneat.work` split of
+> [`sneat-specs` 0005](https://github.com/sneat-co/sneat-specs/blob/main/spec/decisions/0005-sneat-work-hosting-and-team-merge.md).
 
-Sneat.work uses **two custom domains on one worker** (`sneat-work`), serving
-static assets. Only `/` needs code (it is host-dependent); `wrangler.jsonc` sets
-`run_worker_first: ["/"]`, so every other request is a free static-asset hit:
+`sneat.work` is ONE **assets-only** deployment (worker `sneat-work`, no `main`,
+`not_found_handling: "404-page"`). No request invokes a Worker script, so none is
+billed:
 
-| Host | Serves |
+| Path on `sneat.work` | Served by |
 |------|--------|
-| `sneat.work` | Public product & module landings (`/`, `/team/`, `/flow/`, `/privacy/`) |
-| `sneat.work/bench` | Legacy Workbench redirect from the independent `workbench-web` Worker |
-| `app.sneat.work` | The authenticated Sneat Work Angular app (root-mounted SPA) |
+| `/` | `public/_redirects` rewrite to `dist/landing.html` (Astro home) |
+| `/en/*`, `/robots.txt`, `/sitemap-index.xml`, `/llms.txt`, assets | the file itself |
+| `/team`, `/flow`, `/privacy`, `/about/tech-stack` (± trailing `/`), `/en`, `/landing` | 301 in `_redirects` to `/en/<page>/` (or `/`); the request query string is kept |
+| `/main`, `/space`, `/my`, `/signed-out`, `/login`, `/sign-in-from-email-link`, `/sso`, `/spaces` (+ `/*`) | 200 proxy to `dist/app-shell.html` (URL kept) + `X-Robots-Tag: noindex` |
+| anything else | `dist/404.html`, HTTP 404 |
+| `/bench*` | zone route to the independent `sneat-dev/workbench-web` Worker |
+| `/__/*` | zone route to `firebase-auth-proxy` (unchanged) |
 
-The Angular app is assembled into the single `dist/` (see
-`scripts/assemble-app.mjs`): the app shell is `dist/index.html` (served for every
-unknown path by `not_found_handling: single-page-application`, i.e. app deep
-links) and the Astro landing home is `dist/landing.html`. `worker.js` runs for `/`
-only: `app.sneat.work/` -> app shell, `sneat.work/` -> `landing.html`. The app's real route
-scheme is `/space/:spaceType/:spaceID` (+ module segments like `/lists`, `/retros`),
-so deep links look like `https://app.sneat.work/space/{spaceType}/{spaceID}`.
+The app prefixes are listed once in `landings/app-shell-routes.mjs`;
+`landings/test/routing.test.mjs` fails if `_redirects`, `_headers` or
+`apps/work-app/src/app/app.routes.ts` drift from it, and
+`landings/test/routing-http.test.mjs` runs the real rules in `wrangler dev`.
+`scripts/assemble-app.mjs` moves the Astro home to `dist/landing.html` and the
+Angular shell to `dist/app-shell.html` (not `index.html`: `html_handling` folds
+`/index.html` into `/`).
 
-### Independent Workbench route
+The signed-in home is `/main` (`''` redirects to it, as in sneat-app), because
+the landing owns `/`. Sign-in uses `authDomain` `auth.sneat.co`, the default of
+`appEnvironmentConfig` in `@sneat/app`, so it does not depend on the serving
+origin. Because the app and the landing share the origin, the landing can read
+the app's Firebase session (per-origin IndexedDB); showing signed-in state on the
+landing is not built yet — it links "Open the app" to `/main`.
 
-The independent `sneat-dev/workbench-web` Worker owns `sneat.work/bench*` and
-the `wb.sneat.dev` legacy host. Both redirect equivalent paths and their queries
-directly to `https://sneat.dev/workbench/`. The Workbench Worker documents the
-redirect map. The parent site links directly to the new canonical URL.
+### `app.sneat.work` — redirect only
 
-Firebase Auth's more-specific `app.sneat.work/__/*` zone route is unchanged and
-continues to target `firebase-auth-proxy`; it is outside both Bench routes.
+`app.sneat.work` served the app until 2026-12-10. It is now a custom domain of a
+separate, tiny Worker, `sneat-work-app-redirect`
+(`landings/redirect-worker/`), which answers every request with
+`301 https://sneat.work<path><query>`. It is a separate Worker so the main
+deployment stays assets-only; only `app.sneat.work` hits are billed.
 
-> **Departure from ADR-0001 (recorded, deliberate).** [ADR-0001](https://github.com/sneat-co/backstage/blob/main/docs/decisions/0001-root-mounted-app-routing.md)
-> mandates a same-origin root-mount so the marketing page can read the app's
-> per-origin Firebase auth session. Serving the app on `app.sneat.work` means the
-> `sneat.work` marketing pages **cannot** read that session (different origin) — so
-> they link out ("Open the app") instead of showing signed-in state. In exchange,
-> redirect-based auth is fully self-contained on the app origin. See decision 0005.
+CI (`.github/workflows/deploy-landings.yml`) deploys both Workers in **one job
+from one build**, `sneat-work` **first**. The shared `sneat-co/cicd`
+`cf-deploy.yml` deploys one wrangler config per job and cannot pass its `dist/`
+to another job, so the job runs the same steps itself (same
+`CLOUDFLARE_API_TOKEN` secret and `CLOUDFLARE_ACCOUNT_ID` variable, landings'
+pinned wrangler):
 
-### Zone rules that complement the static setup (Cloudflare, not in the repo)
+1. **Build and test once:** the landings `pnpm build` (routing and
+   redirect-Worker tests, Astro build, work-app build, assembly). Nothing
+   deploys unless it passes.
+2. **Look up `app.sneat.work`** (`GET /accounts/<id>/workers/domains?hostname=app.sneat.work`).
+   It is kept on `sneat-work` in the next step only while Cloudflare says
+   `sneat-work` owns it. If the API lookup fails, `app.sneat.work` itself is
+   probed: a 301/308 to `https://sneat.work` means it is already redirected
+   and is never taken back; a 200 means `sneat-work` still serves it, so it is
+   kept; any other answer stops the job before anything deploys.
+3. **Deploy `sneat-work`** (the new bundle on `sneat.work`). wrangler publishes
+   custom domains with `override_scope`, so a domain missing from the deploy is
+   detached. While `app.sneat.work` is still on `sneat-work` (the cutover run),
+   this step adds `--domain app.sneat.work` (additive to `routes` in wrangler
+   4.171.0), so `app.sneat.work` keeps working and serves the new bundle too.
+4. **Deploy `sneat-work-app-redirect`.** On its first run this creates the
+   script and is expected to move `app.sneat.work` to it (non-interactive
+   wrangler sends `override_existing_origin: true`; expected, not yet observed:
+   the existing DNS record and certificate are reused). It starts 301ing only
+   now, when `sneat.work` already serves the new bundle with `/main`.
+5. **Smoke** (`landings/scripts/post-deploy-smoke.mjs`): the landing, the
+   `/en/` pages, the legacy 301s, the app shell and
+   `app.sneat.work/space/team/x?q=1` → `301 https://sneat.work/space/team/x?q=1`.
 
-Without a Worker on every request, behaviour that used to live in `worker.js`
-and depended on the host moves to zone rules (Rules -> Redirect Rules, zone
-`sneat.work`):
+Failure modes — none leaves `app.sneat.work` sending users to an old
+`sneat.work` without `/main`:
 
-1. **Legacy app deep links on the marketing host** (recommended, keeps one
-   canonical app origin). Single Redirect, 301, dynamic, preserve query string:
-   - When: `http.host eq "sneat.work" and (starts_with(http.request.uri.path, "/space/") or http.request.uri.path in {"/my" "/login" "/signed-out"})`
-   - Then: `concat("https://app.sneat.work", http.request.uri.path)`
-   Unknown `sneat.work` paths otherwise get the app shell (200) in place instead
-   of a 404 (the SPA fallback cannot differ per host).
-2. `www.sneat.work` -> apex (see the `www` section above), unchanged.
+| Fails at | Result |
+|----------|--------|
+| 1 build/tests | Nothing deploys. |
+| 2 lookup | `app.sneat.work` is kept on `sneat-work` only while Cloudflare says `sneat-work` owns it. If the API lookup fails, `app.sneat.work` is probed: a 301/308 to `https://sneat.work` means it is already redirected and is never taken back; a 200 means step 3 keeps it and step 4 moves it as usual; any other answer fails the job before anything deploys (re-run once Cloudflare answers). |
+| 3 `sneat-work` deploy | The redirect is not deployed. Failing before the upload: both hosts keep serving what they served before. Failing at the custom-domain step (wrangler uploads the version first): `sneat.work` may already serve the new bundle, and `app.sneat.work` keeps its previous owner, so it serves the new bundle too or 301s to it. |
+| 4 redirect deploy | `sneat.work` has the new bundle. Cutover run: `app.sneat.work` is still on `sneat-work` and serves the same new bundle (no 301 yet). Later runs: the previous redirect Worker keeps 301ing to the new `sneat.work`. Re-run the workflow. |
+| 5 smoke | Both are live and the job is red; investigate, `wrangler rollback` per Worker if needed. |
 
-`app.sneat.work/__/*` and `sneat.work/bench*` zone routes are unchanged.
+After the cutover, step 2 finds the redirect Worker, step 3 deploys
+`sneat.work` alone, and step 4 changes no domain.
 
-### Manual (provider/DNS) steps for `app.sneat.work` — cannot be done from the repo
+Token permissions for the org `CLOUDFLARE_API_TOKEN`. sneat-co/cicd's README
+documents it as `Workers Scripts:Edit`, with Workers Routes / `Zone:DNS:Edit`
+"only needed when CI must (re)attach custom domains"; the actual grants are not
+visible from any repo. Every current `sneat-work` deploy already reconciles both
+custom domains, so the token can publish custom domains for its own script (see
+[Token scopes](#token-scopes--permissions)):
 
-1. **Cloudflare — attach `app.sneat.work` as a Custom Domain** on the `sneat-work`
-   worker (Workers & Pages → `sneat-work` → Settings → Domains & Routes → Add →
-   Custom Domain). Needs `Zone:DNS:Edit`; creates the proxied DNS record + TLS.
-2. **Cloudflare zone route** `app.sneat.work/__/*` → the `firebase-auth-proxy`
-   worker (or serve the Firebase `/__/auth/handler` on the app origin), or
-   redirect-based sign-in breaks. Same as the existing `sneat.work/__/*` route.
-3. **Firebase Auth console** (`sneat-eur3-1`) → Authentication → Settings →
-   **Authorised domains** → add `app.sneat.work`. (This list has no repo
-   representation.)
-4. **OAuth providers** (Google etc.) → add `https://app.sneat.work/__/auth/handler`
-   to authorised redirect URIs and `https://app.sneat.work` to JS origins, if the
-   handler is served from the app host rather than proxied.
-5. **Redeploy.** No app code change is
-   needed: `authDomain` auto-defaults to the serving origin (`app.sneat.work`).
-6. **Verify** end to end on `app.sneat.work`: sign-in, sign-out, refresh on a deep
-   link (`/space/...`), invitation links, opening a work space, navigating modules.
+| Step | Needs |
+|------|-------|
+| Create/upload the `sneat-work-app-redirect` script | `Account → Workers Scripts: Edit` (already used by every deploy) |
+| Look up who owns `app.sneat.work` (step 2) | Read access to the account's Workers custom domains; expected (not verified) to come with `Workers Scripts: Edit`. Without it the lookup fails safe (see the table above). |
+| Move the existing `app.sneat.work` custom domain to it | `Account → Workers Scripts: Edit` and `Zone → Workers Routes: Edit` on `sneat.work` at least (the access every `sneat-work` deploy already uses to reconcile its custom domains). Unverified whether reassigning an attached domain also needs `Zone → DNS: Edit`; budget for it. |
 
-### Legacy `sneat.team` → `sneat.work/team/`
+If the token cannot move the domain, step 4 fails after `sneat.work` deployed;
+`app.sneat.work` stays on `sneat-work` serving the new bundle. Do the move once
+by hand — Workers & Pages → `sneat-work-app-redirect` → Settings →
+Domains & Routes → Add → Custom Domain → `app.sneat.work` (detach it from
+`sneat-work` first if the dashboard refuses) — then re-run the workflow. The
+script exists after the failed run, because wrangler uploads it before it
+publishes custom domains.
+
+Alternative without a Worker: a zone **Redirect Rule** (Rules → Redirect
+Rules, zone `sneat.work`): `http.host eq "app.sneat.work"` → dynamic
+`concat("https://sneat.work", http.request.uri.path)`, 301, preserve query string
+On. It needs `Zone → Dynamic Redirect: Edit` and a proxied `app.sneat.work` DNS
+record that is not a Worker custom domain (a custom domain answers first). If
+that rule is ever adopted, delete `landings/redirect-worker/` and its CI steps.
+
+**Never** add a zone rule that sends `sneat.work/space/*` (or any app path) to
+`app.sneat.work`: with the redirect above it would loop. (Earlier versions of
+this file recommended one; it was not live on 2026-12-10.)
+
+`app.sneat.work/__/*` is still a zone route to `firebase-auth-proxy`; a more
+specific zone route wins over the custom domain, so those paths are not
+redirected. Nothing signs in through `app.sneat.work` any more (authDomain is
+`auth.sneat.co`), so the route can be removed; that needs
+`Zone → Workers Routes: Edit`.
+
+### Firebase Auth
+
+`sneat.work` must be in the Firebase Auth **Authorised domains** of
+`sneat-eur3-1` (Authentication → Settings) for sign-in on the apex. That list has
+no repo representation; check it there. `app.sneat.work` can stay listed until
+nobody lands there any more.
+
+### Legacy `sneat.team` → `sneat.work/en/team/`
 
 The former Sneat.team site (`sneat.team-website`) is now a **redirect worker**
-(301 → `https://sneat.work/team/…`, query preserved). Its apex Cloudflare zone
+(301 → `https://sneat.work/team/…`, query preserved), which `sneat.work` now 301s
+again to `/en/team/…`. Point that worker at `/en/team/` to drop the second hop. Its apex Cloudflare zone
 exists but nameservers may not yet point to Cloudflare — enable the routes once
 they do (see that repo's `wrangler.jsonc`). `app.sneat.team` is not built; if ever
-attached, point it at `app.sneat.work`.
+attached, point it at `sneat.work`.
 
 ## Topology recap
 
-- **Landing** = Astro static build (Cloudflare Workers static assets), owns
-  `sneat.work` `/` and the module pages.
+- **Landing** = Astro static build, owns `sneat.work/` and `/en/*`.
+- **App** = the Angular SPA (`apps/work-app`), assembled into the same `dist/`
+  and root-mounted on **`sneat.work`** (`/main`, `/space/*`, `/my`, `/login`, …).
+- **One assets-only worker** (`sneat-work`), no Worker script; routing lives in
+  `public/_redirects`. See the
+  [site-hosting-pattern spec](https://github.com/sneat-co/backstage/blob/main/spec/features/site-hosting-pattern/README.md)
+  and ADR-0001.
+- **`app.sneat.work`** = redirect only (`sneat-work-app-redirect` Worker).
 - **Developer products** have canonical marketing pages at
   [Sneat Workbench](https://sneat.dev/workbench/) and [Sneat Cockpit](https://sneat.dev/cockpit/).
   The independent `sneat-dev/workbench-web` Worker redirects legacy `/bench`
-  URLs on `sneat.work`. See the [Workbench route](#independent-workbench-route) above.
-- **App** = the Angular SPA (`apps/work-app`), assembled into the same `dist/` and
-  served on **`app.sneat.work`** (root-mounted), not under `/app/`.
-- **One worker, two custom domains**, static assets with `/` hostname-routed in `worker.js` — a single
-  canonical deployment. See the
-  [site-hosting-pattern spec](https://github.com/sneat-co/backstage/blob/main/spec/features/site-hosting-pattern/README.md)
-  and decision 0005.
+  URLs on `sneat.work`.

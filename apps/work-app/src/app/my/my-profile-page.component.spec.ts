@@ -25,4 +25,16 @@ describe('MyProfilePageComponent', () => {
     const host = fixture.nativeElement as HTMLElement;
     expect(host.querySelector('sneat-user-auth-accounts')).toBeTruthy();
   });
+
+  it('is branded "Sneat Work" and goes back to the signed-in home', () => {
+    const fixture = TestBed.createComponent(MyProfilePageComponent);
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    expect(host.querySelector('ion-title')?.textContent?.trim()).toBe(
+      'My profile @ Sneat Work',
+    );
+    expect(
+      host.querySelector('ion-back-button')?.getAttribute('defaultHref'),
+    ).toBe('/main');
+  });
 });
