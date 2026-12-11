@@ -1,55 +1,55 @@
-import { TitleCasePipe } from '@angular/common';
 import {
   ChangeDetectionStrategy,
   Component,
   computed,
   inject,
-  signal,
 } from '@angular/core';
-import { RouterLink } from '@angular/router';
-import {
-  IonIcon,
-  IonItem,
-  IonLabel,
-  IonList,
-  IonNote,
-  IonSelect,
-  IonSelectOption,
-  MenuController,
-} from '@ionic/angular';
-import { ISneatUserState } from '@sneat/auth-core';
-import { IUserSpaceBrief } from '@sneat/auth-models';
+import { toSignal } from '@angular/core/rxjs-interop';
+import { NavigationEnd, Router } from '@angular/router';
+import { IonItem, IonList, MenuController } from '@ionic/angular';
 import { AuthMenuItemComponent } from '@sneat/auth-ui';
-import { IIdAndBrief } from '@sneat/core';
 import {
+  SPACE_EXTENSION_NAV_ITEMS,
   SpaceBaseComponent,
   SpaceComponentBaseParams,
+  SpaceExtensionLinksComponent,
+  SpaceExtensionNavItem,
+  SpaceSelectorComponent,
 } from '@sneat/space-components';
-import { zipMapBriefsWithIDs } from '@sneat/space-models';
 import { ClassName } from '@sneat/ui';
-import { takeUntil } from 'rxjs/operators';
-import { IListGroup, IWorkSpaceDbo } from '@sneat/extension-work-contract';
-import { builtInListGroups } from '../pages/lists/built-in-lists';
+import { filter, map } from 'rxjs';
 
-// work-specific side menu rendered in the space "menu" outlet. Unlike the
-// generic @sneat SpaceMenuComponent (which hardcodes every sneat-app extension —
-// Assets, Budget, Calendar, Contacts, Debts, …, none of which exist in
-// work-app), this shows only what template has: a space selector (to switch
-// spaces, like sneat-app) and the selected space's lists.
+/** The space page a URL opens: `/space/<type>/<id>/<page>/...` → `<page>`. */
+export function spacePageOfUrl(url: string): string {
+  const segments = url.split(/[?#]/)[0].split('/');
+  return segments.length > 4 ? segments[4] : '';
+}
+
+/**
+ * Sneat Work's space side menu: the app's setup of the shared Sneat space
+ * menu parts, as sneat-app's SneatSpaceMenuComponent is sneat-app's.
+ *
+ * - The space selector (`sneat-space-selector`) heads it. It is app chrome,
+ *   not a module item, so it stays here and not in the item list.
+ * - The module items are rendered by the shared, presentational
+ *   `sneat-space-extension-links` (@sneat/space-components): it shows the
+ *   items for the space's type, marks the current page and draws no bottom
+ *   line under the last item.
+ * - The items are the host's catalog, provided with
+ *   provideSpaceExtensionNavItems() on the space route (the app is the
+ *   composition root: it mounts the pages the items open). They are sorted
+ *   here by their displayed title, so the order holds whatever the catalog's
+ *   order or a label's later wording.
+ */
 @Component({
   selector: 'work-space-menu',
   templateUrl: './work-space-menu.component.html',
   imports: [
-    TitleCasePipe,
-    RouterLink,
     IonList,
     IonItem,
-    IonSelect,
-    IonSelectOption,
-    IonIcon,
-    IonLabel,
-    IonNote,
     AuthMenuItemComponent,
+    SpaceExtensionLinksComponent,
+    SpaceSelectorComponent,
   ],
   providers: [
     { provide: ClassName, useValue: 'WorkSpaceMenuComponent' },
@@ -58,82 +58,34 @@ import { builtInListGroups } from '../pages/lists/built-in-lists';
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class WorkSpaceMenuComponent extends SpaceBaseComponent {
-  protected readonly $spaces = signal<
-    readonly IIdAndBrief<IUserSpaceBrief>[] | undefined
-  >(undefined);
-  protected readonly $disabled = computed(() => !this.$spaceID());
-  // Daily standups are a work-team ritual: companies and teams only, the
-  // same space types the standups routes' guard accepts.
-  protected readonly $showStandups = computed(() => {
-    const spaceType = this.$spaceType();
-    return spaceType === 'company' || spaceType === 'team';
-  });
-  protected readonly $listGroups = signal<IListGroup[]>([]);
-
   private readonly menuCtrl = inject(MenuController);
+  private readonly router = inject(Router);
 
-  constructor() {
-    super();
-    this.spaceParams.userService.userState
-      .pipe(takeUntil(this.destroyed$))
-      .subscribe({
-        next: (userState: ISneatUserState) =>
-          this.$spaces.set(
-            userState?.record
-              ? zipMapBriefsWithIDs(userState.record.spaces) || []
-              : undefined,
-          ),
-        error: this.errorLogger.logErrorHandler('failed to get user state'),
-      });
-    // Seed the built-in default lists (e.g. family To Buy / To Do) as soon as the
-    // space type is known from the URL, before the space document loads. Mirrors
-    // the lists page so the menu shows lists instantly; onSpaceDboChanged() below
-    // re-seeds + merges persisted lists once the DBO arrives.
-    this.spaceTypeChanged$
-      .pipe(takeUntil(this.destroyed$))
-      .subscribe((spaceType) => {
-        if (spaceType && !this.$listGroups().length) {
-          this.$listGroups.set([...builtInListGroups(spaceType)]);
-        }
-      });
-  }
+  protected readonly $items: readonly SpaceExtensionNavItem[] =
+    sortNavItemsByTitle(inject(SPACE_EXTENSION_NAV_ITEMS, { optional: true }));
 
-  // Mirror the lists page: built-in defaults (family) + the lists persisted on
-  // the space DBO, deduped by group type.
-  protected override onSpaceDboChanged(): void {
-    super.onSpaceDboChanged();
-    const groups: IListGroup[] = this.space
-      ? [...builtInListGroups(this.space.type)]
-      : [];
-    const dbo = this.space?.dbo as unknown as IWorkSpaceDbo | undefined;
-    (dbo?.listGroups || []).forEach((g) => {
-      if (!groups.some((x) => x.type === g.type)) {
-        groups.push(g);
-      }
-    });
-    this.$listGroups.set(groups);
-  }
+  protected readonly $disabled = computed(
+    () => !this.$spaceID() || this.$spaceNotFound(),
+  );
 
-  protected onSpaceSelected(event: Event): void {
-    const spaceID = (event as CustomEvent).detail.value as string;
-    if (spaceID === this.space?.id) {
-      return;
-    }
-    const space = this.$spaces()?.find((t) => t.id === spaceID);
-    if (space) {
-      this.setSpaceRef(space);
-      this.spaceNav
-        .navigateToSpace(space)
-        .catch(
-          this.errorLogger.logErrorHandler(
-            'Failed to navigate to selected space',
-          ),
-        );
-    }
-    this.closeMenu();
-  }
+  protected readonly $currentPage = toSignal(
+    this.router.events.pipe(
+      filter((event) => event instanceof NavigationEnd),
+      map((event) => spacePageOfUrl(event.urlAfterRedirects)),
+    ),
+    { initialValue: spacePageOfUrl(this.router.url) },
+  );
 
   protected closeMenu(): void {
     this.menuCtrl.close().catch(this.errorLogger.logError);
   }
+}
+
+/** The items in the order the menu shows them: by displayed title, A to Z. */
+export function sortNavItemsByTitle(
+  items: readonly SpaceExtensionNavItem[] | null | undefined,
+): readonly SpaceExtensionNavItem[] {
+  return [...(items ?? [])].sort((a, b) =>
+    a.title.localeCompare(b.title, 'en', { sensitivity: 'base' }),
+  );
 }

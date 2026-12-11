@@ -1,4 +1,8 @@
-import { EnvironmentProviders, Provider } from '@angular/core';
+import {
+  EnvironmentProviders,
+  Provider,
+  provideZonelessChangeDetection,
+} from '@angular/core';
 import { provideRouter } from '@angular/router';
 import {
   getStandardSneatProviders,
@@ -7,7 +11,6 @@ import {
 } from '@sneat/app';
 import { AUTH_PANEL_UI_CONFIG } from '@sneat/auth-ui';
 import type { SneatApp } from '@sneat/core';
-import { provideWork } from '@sneat/extension-work';
 import { RandomIdService } from '@sneat/random';
 import { workAppEnvironmentConfig } from '../environments/environment';
 import { workAppRoutes } from './app.routes';
@@ -18,9 +21,14 @@ import { workAppRoutes } from './app.routes';
  */
 export function workAppProviders(): (Provider | EnvironmentProviders)[] {
   return [
+    // Zoneless: there is no zone.js (pnpm-workspace.yaml keeps it out).
+    // getStandardSneatProviders() provides it too; stated here so the app
+    // stays zoneless whatever a shared provider bundle does later.
+    provideZonelessChangeDetection(),
     ...getStandardSneatProviders(workAppEnvironmentConfig),
-    // The app is the composition root for the Work runtime.
-    ...provideWork(),
+    // The Sneat extensions' services (listus, contactus, calendarius,
+    // trackus) are provided on the space route (space/work-space.routes.ts),
+    // never at bootstrap.
     // `as SneatApp`: the Work appId isn't in @sneat/core's
     // SneatApp union yet. Remove the cast once @sneat/core allows any string
     // (or once the app id is registered).

@@ -56,3 +56,9 @@
 
 /spaces/*
   X-Robots-Tag: noindex
+
+/join
+  X-Robots-Tag: noindex
+
+/join/*
+  X-Robots-Tag: noindex

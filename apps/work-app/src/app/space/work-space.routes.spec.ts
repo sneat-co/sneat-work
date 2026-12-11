@@ -13,6 +13,7 @@ import { vi } from 'vitest';
 import type { ComponentFixture } from '@angular/core/testing';
 import { App } from '../app';
 import { workAppProviders } from '../app.config';
+import { workSpaceNavItems } from './work-space-nav-items';
 import { workSpaceRoutes } from './work-space.routes';
 
 // The daily standup pages come from @sneat/ext-scrumspace-dailyscrum. They
@@ -180,15 +181,87 @@ describe('daily standup routes in the booted app', () => {
     expect(ScrumService.prototype.watchScrum).not.toHaveBeenCalled();
   });
 
-  it('gives the menu, the standup page and the lists page one SpaceService', async () => {
+  it("gives both standup pages the space shell's one SpaceService", async () => {
     const { fixture, router } = await bootAt('/space/company/acme/scrum');
     const fromScrum = spaceServiceOf(fixture, 'sneat-scrum-page');
-    const fromMenu = spaceServiceOf(fixture, 'work-space-menu');
+    await router.navigateByUrl('/space/company/acme/scrums');
+    await settle(fixture);
+    expect(spaceServiceOf(fixture, 'sneat-scrums-history')).toBe(fromScrum);
+    // The published extension pages (listus, contactus, calendarius,
+    // trackus) and the space selector in the menu import SpaceServiceModule,
+    // so each gets its own instance from its standalone injector -- exactly
+    // as in sneat-app. The shell adds no further provider for them.
+    expect(spaceServiceOf(fixture, 'work-space-menu')).not.toBe(fromScrum);
     await router.navigateByUrl('/space/company/acme/lists');
     await settle(fixture);
-    const fromLists = spaceServiceOf(fixture, 'work-lists-page');
-    expect(fromMenu).toBe(fromScrum);
-    expect(fromLists).toBe(fromScrum);
+    expect(spaceServiceOf(fixture, 'listus-lists-page')).not.toBe(fromScrum);
+  });
+
+  describe('space menu', () => {
+    const menuItems = (fixture: ComponentFixture<App>) =>
+      Array.from(
+        (fixture.nativeElement as HTMLElement).querySelectorAll(
+          'work-space-menu sneat-space-extension-links ion-item',
+        ),
+      ) as (HTMLElement & { href?: string; lines?: string })[];
+
+    it('lists the modules alphabetically by label in a company space', async () => {
+      const { fixture } = await bootAt('/space/company/acme/lists');
+      expect(menuItems(fixture).map((i) => i.textContent?.trim())).toEqual([
+        'Calendar',
+        'Contacts',
+        'Daily standups',
+        'Lists',
+        'Members',
+        'Trackers',
+      ]);
+    });
+
+    it('draws no bottom line under the last item only', async () => {
+      const { fixture } = await bootAt('/space/team/rocket/lists');
+      const items = menuItems(fixture);
+      const lines = items.map((i) => i.getAttribute('lines') ?? i.lines);
+      expect(lines[lines.length - 1]).toBe('none');
+      expect(lines.slice(0, -1)).not.toContain('none');
+    });
+
+    it('keeps the space selector above the items', async () => {
+      const { fixture } = await bootAt('/space/company/acme/lists');
+      const menu = (fixture.nativeElement as HTMLElement).querySelector(
+        'work-space-menu',
+      );
+      const selector = menu?.querySelector('sneat-space-selector');
+      const links = menu?.querySelector('sneat-space-extension-links');
+      expect(selector).not.toBeNull();
+      expect(
+        selector &&
+          links &&
+          selector.compareDocumentPosition(links) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    });
+
+    it.each(workSpaceNavItems.map((i) => [i.title, i.path] as const))(
+      '%s opens a mounted page at /space/company/acme/%s',
+      async (_title, path) => {
+        const { fixture, router } = await bootAt('/space/company/acme/lists');
+        const item = menuItems(fixture).find((i) =>
+          (i.getAttribute('href') ?? i.href)?.endsWith(`/${path}`),
+        );
+        expect(item?.getAttribute('href') ?? item?.href).toBe(
+          `/space/company/acme/${path}`,
+        );
+        // Opening the page keeps its URL (no ** fallback to /main).
+        await router.navigateByUrl(`/space/company/acme/${path}`);
+        expect(router.url).toBe(`/space/company/acme/${path}`);
+      },
+    );
+  });
+
+  it("opens the listus lists page (the space's real lists) at lists", async () => {
+    const { fixture } = await bootAt('/space/company/acme/lists');
+    const host = fixture.nativeElement as HTMLElement;
+    expect(host.querySelector('listus-lists-page')).not.toBeNull();
   });
 
   describe('Daily standups menu entry', () => {

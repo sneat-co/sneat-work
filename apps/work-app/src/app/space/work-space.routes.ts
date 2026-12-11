@@ -1,10 +1,30 @@
 import { Route } from '@angular/router';
-import { workRoutes, WorkSpaceMenuComponent } from '@sneat/extension-work';
-import { SpaceComponentBaseParams } from '@sneat/space-components';
-import { SpaceService } from '@sneat/space-services';
+import { WorkSpaceMenuComponent } from '@sneat/extension-work';
+import {
+  calendariusRoutes,
+  provideCalendarius,
+} from '@sneat/extension-calendarius';
+import { SOURCE_LINKED_DATE_TASK_NAVIGATOR } from '@sneat/extension-calendarius-contract';
+import { contactusRoutes, provideContactus } from '@sneat/extension-contactus';
+import { provideListus } from '@sneat/extension-listus';
+import {
+  ListusSourceLinkedDateTaskNavigator,
+  listusRoutes,
+} from '@sneat/extension-listus-ui';
+import { provideTrackus, trackusSpaceRoutes } from '@sneat/extension-trackus';
+import {
+  provideSpaceExtensionNavItems,
+  SpaceComponentBaseParams,
+} from '@sneat/space-components';
+import {
+  SPACE_NAV_SERVICE,
+  SpaceNavService,
+  SpaceService,
+} from '@sneat/space-services';
+import { workSpaceNavItems } from './work-space-nav-items';
 
 // Thin, work-only space shell. It provides, once, for every space page (the
-// side menu, Work's lists pages and the daily standup pages):
+// side menu, the Sneat extension pages and the daily standup pages):
 //
 // - SpaceComponentBaseParams: resolves the active space from the
 //   :spaceType/:spaceID route params.
@@ -13,19 +33,41 @@ import { SpaceService } from '@sneat/space-services';
 //   provided here, on this lazy route, and nowhere else: one instance (one set
 //   of watches) for all space pages, and none on the home page (/main reads
 //   only the user record). The pages and the menu must not re-provide it.
+// - The services of the Sneat extensions whose pages Work mounts, exactly as
+//   sneat-app's space route provides them (sneat-apps
+//   apps/sneat-app/src/app/sneat-app-space.routes.ts). They share one scope
+//   because the extensions inject each other's contract tokens (a contact
+//   page shows calendar items, a list item links to a calendar task, …).
+//   Services are created only when a page injects them.
 //
-// It then mounts only Work routes — unlike sneat-app's @sneat/space-pages,
-// which bundles every extension. This keeps Sneat Work decoupled while reusing
-// the published @sneat/space-components context wiring.
+// It then mounts only the pages Work needs — unlike sneat-app's
+// @sneat/space-pages, which bundles every extension. Every page is a
+// loadComponent, so a visit to one never loads another's code.
 export const workSpaceRoutes: Route[] = [
   {
     path: '',
-    providers: [SpaceComponentBaseParams, SpaceService],
+    providers: [
+      SpaceComponentBaseParams,
+      SpaceService,
+      { provide: SPACE_NAV_SERVICE, useExisting: SpaceNavService },
+      ...provideCalendarius(),
+      ...provideContactus(),
+      ...provideListus(),
+      ...provideTrackus(),
+      // A calendar task created from a list item opens that list item.
+      ListusSourceLinkedDateTaskNavigator,
+      {
+        provide: SOURCE_LINKED_DATE_TASK_NAVIGATOR,
+        useExisting: ListusSourceLinkedDateTaskNavigator,
+      },
+      // The side menu's module items (WorkSpaceMenuComponent).
+      provideSpaceExtensionNavItems(workSpaceNavItems),
+    ],
     children: [
       {
-        // work-specific side menu (space selector + the space's lists) instead
-        // of the generic SpaceMenuComponent, which hardcodes every sneat-app
-        // extension (Assets, Budget, Contacts, …) — none of which exist here.
+        // Work's setup of the shared Sneat space menu: the space selector and
+        // workSpaceNavItems (Calendar, Contacts, Daily standups, Lists,
+        // Members, Trackers), A to Z.
         path: '',
         component: WorkSpaceMenuComponent,
         outlet: 'menu',
@@ -35,7 +77,15 @@ export const workSpaceRoutes: Route[] = [
         pathMatch: 'full',
         redirectTo: 'lists',
       },
-      ...workRoutes,
+      // Lists: listus, the lists Sneat App shows (spaces/<id>/ext/listus).
+      ...listusRoutes,
+      // Calendar: calendar, new-happening, happening/:happeningID, …
+      ...calendariusRoutes,
+      // Contacts and members: contacts, new-contact, contact/:contactID, …,
+      // members, new-member, member/:contactID.
+      ...contactusRoutes,
+      // Trackers: trackers, trackers/new-tracker, trackers/:trackerID.
+      ...trackusSpaceRoutes,
       {
         // Daily standups (scrumus): scrum + scrums history, company/team
         // spaces only (the routes' own guard redirects other space types).

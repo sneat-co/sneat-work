@@ -3,6 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { provideRouter, Route, Router } from '@angular/router';
 import { sneatAuthGuard } from '@sneat/auth-core';
 import { authRoutes } from '@sneat/auth-ui';
+import { JoinSpacePageComponent } from '@sneat/extension-contactus-ui';
 // The single list of top-level paths sneat.work serves the app shell for
 // (public/_redirects + _headers, enforced by the landings routing test).
 // Imported, not copied, so this spec checks the list the edge really uses.
@@ -56,6 +57,14 @@ describe('appRoutes', () => {
     const space = appRoutes.find((r) => r.path === 'space/:spaceType/:spaceID');
     expect(space).toBeDefined();
     expect(typeof space?.loadChildren).toBe('function');
+  });
+
+  it('mounts the contactus join page for mass-invite links, unguarded', async () => {
+    // InviteLinksComponent links to join/<spaceType>?id=<spaceID>#pin=<pin>;
+    // a visitor who is not signed in yet must reach the page.
+    const join = appRoutes.find((r) => r.path === 'join/:spaceType');
+    expect(join?.canActivate).toBeUndefined();
+    expect(await join?.loadComponent?.()).toBe(JoinSpacePageComponent);
   });
 
   it('sends signed-out visitors to the login page', () => {

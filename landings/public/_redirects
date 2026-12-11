@@ -73,6 +73,7 @@
 /sign-in-from-email-link   /app-shell   200
 /sso                       /app-shell   200
 /spaces                    /app-shell   200
+/join                      /app-shell   200
 /main/*                    /app-shell   200
 /space/*                   /app-shell   200
 /my/*                      /app-shell   200
@@ -81,3 +82,4 @@
 /sign-in-from-email-link/* /app-shell   200
 /sso/*                     /app-shell   200
 /spaces/*                  /app-shell   200
+/join/*                    /app-shell   200

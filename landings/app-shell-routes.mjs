@@ -27,6 +27,9 @@ export const APP_SHELL_PREFIXES = [
   'sign-in-from-email-link',
   'sso',
   'spaces',
+  // Mass-invite links (@sneat/extension-contactus-ui InviteLinksComponent)
+  // open join/:spaceType?id=<spaceID>#pin=<pin>.
+  'join',
 ];
 
 /**
