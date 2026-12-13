@@ -2,7 +2,7 @@
 import BaseLayout from "../../../../layouts/BaseLayout.astro";
 import "../../../../styles/agile.css";
 import { FREE_TEAM_CAP } from "../../../../data/pricing";
-import { breadcrumbLd, faqLd } from "../../../../data/seo";
+import { SITE, breadcrumbLd, faqLd } from "../../../../data/seo";
 
 // Guide: daily standup questions. Search intent: "daily standup questions",
 // "async standup questions", "standup questions examples". Alias:
@@ -130,6 +130,7 @@ const jsonLd = [
     "@type": "Article",
     headline: "Daily standup questions: the classic three and better ones for async teams",
     url: PAGE,
+    image: `${SITE}/og.png`,
     datePublished: "2026-12-13",
     dateModified: "2026-12-13",
     author: { "@type": "Organization", name: "Sneat Co.", url: "https://sneat.co" },
@@ -183,8 +184,8 @@ const jsonLd = [
         Most teams run their daily standup on three questions: what did I do yesterday,
         what will I do today, and is anything blocking me. Earlier editions of the Scrum
         Guide suggested them. The 2020 Scrum Guide dropped them: it says only that the
-        Daily Scrum is a 15-minute event for the team to inspect progress toward the
-        sprint goal, and leaves the structure to the team.
+        Daily Scrum is a 15-minute event for the Developers to inspect progress toward
+        the Sprint Goal, and leaves the structure to the team.
       </p>
       <p>
         The three questions are still a good start. They go stale when answers turn into
@@ -207,8 +208,8 @@ const jsonLd = [
       <div class="ag-tip">
         <p>
           <strong>In Sneat Work:</strong> the standup uses the classic three — yesterday,
-          today and blockers — with blockers on their own line so the team view shows who
-          needs help first. Post <a href={TOOL}>async or run it live</a> with a per-person
+          today and blockers — with blockers on their own line so the team view makes it
+          easy to spot who needs help. Post <a href={TOOL}>async or run it live</a> with a per-person
           timer.
         </p>
       </div>

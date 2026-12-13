@@ -2,7 +2,7 @@
 import BaseLayout from "../../../../layouts/BaseLayout.astro";
 import "../../../../styles/agile.css";
 import { FREE_TEAM_CAP } from "../../../../data/pricing";
-import { breadcrumbLd, faqLd } from "../../../../data/seo";
+import { SITE, breadcrumbLd, faqLd } from "../../../../data/seo";
 
 // Guide: retrospective formats. Search intent: "retrospective formats",
 // "retro templates", "start stop continue", "mad sad glad", "4Ls retro",
@@ -141,7 +141,7 @@ const faqs = [
   },
   {
     q: "How long should a retrospective take?",
-    a: "About 45 minutes for a two-week sprint is a common rule of thumb; the Scrum Guide caps it at three hours for a one-month sprint. Short sprints need short retros.",
+    a: "A common rule of thumb is about 45 minutes per week of sprint, so about an hour and a half for a two-week sprint; the Scrum Guide caps it at three hours for a one-month sprint.",
   },
   {
     q: "How many action items should a retro produce?",
@@ -169,6 +169,7 @@ const jsonLd = [
     "@type": "Article",
     headline: "Retrospective formats: 6 retro templates and when to use each",
     url: PAGE,
+    image: `${SITE}/og.png`,
     datePublished: "2026-12-13",
     dateModified: "2026-12-13",
     author: { "@type": "Organization", name: "Sneat Co.", url: "https://sneat.co" },
@@ -229,7 +230,7 @@ const jsonLd = [
       {formats.map((f) => (
         <article class="ag-format" id={f.id}>
           <h2>{f.name}</h2>
-          <ul class="ag-format-cols" aria-label="Columns">
+          <ul class="ag-format-cols" aria-label={`${f.name} columns`}>
             {f.columns.map((c) => <li>{c}</li>)}
           </ul>
           <p>{f.intro}</p>
