@@ -28,7 +28,7 @@ import {
   STANDUP_SPACE_TYPES,
   workSpaceNavItems,
 } from './work-space-nav-items';
-import { workSpaceRoutes } from './work-space.routes';
+import { matchRetroPages, workSpaceRoutes } from './work-space.routes';
 import { CONTACTS_ROLE_TABS } from '@sneat/extension-contactus-ui';
 import { workSpaceContactsRoleTabs } from './work-contacts-role-tabs';
 
@@ -393,11 +393,32 @@ describe('daily standup routes in the booted app', () => {
     );
 
     it('redirects a non-work space away from the retrospective page', async () => {
-      const { fixture } = await bootAt('/space/family/fam/retros');
+      const { fixture, router } = await bootAt('/space/family/fam/retros');
+      // The package guard bounces to the space, which opens its lists.
+      expect(router.url).toBe('/space/family/fam/lists');
       const host = fixture.nativeElement as HTMLElement;
       expect(host.querySelector('sneat-retrospective')).toBeNull();
-      expect(RetrospectiveService.prototype.watchRetro).not.toHaveBeenCalled();
+      expect(RitualPulseService.prototype.getConfig).not.toHaveBeenCalled();
+      expect(console.error).not.toHaveBeenCalled();
     });
+
+    it.each([
+      ['retros', true],
+      ['retrospective', true],
+      ['scrum', false],
+      ['scrums', false],
+      ['lists', false],
+      ['', false],
+    ])(
+      'matches the retrospectives branch on "%s": %s (no package load for other pages)',
+      (path, expected) => {
+        type Args = Parameters<typeof matchRetroPages>;
+        const segments = (path ? [{ path }] : []) as unknown as Args[1];
+        expect(
+          matchRetroPages({}, segments, undefined as unknown as Args[2]),
+        ).toBe(expected);
+      },
+    );
 
     it("offers the retrospectives for exactly the package's space types and paths", () => {
       expect([...RETRO_SPACE_TYPES].sort()).toEqual(
@@ -448,7 +469,7 @@ describe('daily standup routes in the booted app', () => {
     expect(lazy.map((r) => r.path)).toEqual(['', '']);
     // retrospectives first, matched on their own paths only; then standups.
     const [retros, scrumus] = lazy;
-    expect(retros.canMatch).toHaveLength(1);
+    expect(retros.canMatch).toEqual([matchRetroPages]);
     expect(scrumus.canMatch).toBeUndefined();
     expect(scrumus.providers).toBeUndefined();
   });

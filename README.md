@@ -40,7 +40,8 @@ The app is the composition root. Its space route
 extension pages Work offers (Lists from listus, Contacts and Members from
 contactus, Calendar from calendarius, Trackers from trackus, Daily standups
 from scrumspace-dailyscrum, Retrospectives from scrumspace-retrospectives) and
-provides their services there. The side menu's
+provides the services those pages need from the space (the standup and retro
+services are root-provided by their packages). The side menu's
 items are the app's catalog (`work-space-nav-items.ts`), rendered alphabetically
 by the shared `sneat-space-extension-links` from `@sneat/space-components`.
 

@@ -29,7 +29,7 @@ import { workSpaceContactsRoleTabs } from './work-contacts-role-tabs';
 // Lets the retrospectives branch match only its own pages, so the router
 // never loads the retrospectives package to try a standup/lists URL (canMatch
 // runs before loadChildren), and a retro URL never reaches the standups.
-const matchRetroPages: CanMatchFn = (_route, segments) =>
+export const matchRetroPages: CanMatchFn = (_route, segments) =>
   RETRO_PATHS.includes(segments[0]?.path ?? '');
 
 // Thin, work-only space shell. It provides, once, for every space page (the
@@ -107,8 +107,10 @@ export const workSpaceRoutes: Route[] = [
         // space types). Path '' so :spaceType/:spaceID still reach them;
         // canMatch keeps the package unloaded on every other page.
         // RetrospectivePageComponent extends SneatBaseComponent, which injects
-        // ClassName, but does not provide it (in sneat-app the space shell
-        // component does); this route provides it instead.
+        // ClassName, but does not provide it (in sneat-app the
+        // SpaceShellComponent wrapping every space page does: sneat-apps
+        // libs/space/pages/src/lib/space/space-routing.module.ts); this route
+        // provides it instead.
         path: '',
         canMatch: [matchRetroPages],
         providers: [{ provide: ClassName, useValue: 'RetrospectivePage' }],
