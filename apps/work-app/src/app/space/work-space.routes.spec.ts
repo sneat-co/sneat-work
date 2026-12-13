@@ -356,30 +356,41 @@ describe('daily standup routes in the booted app', () => {
 
   describe('retrospectives', () => {
     it.each([
-      ['/space/company/acme/retros', '/space/company/acme/retros'],
+      // No ?id=: the user's personal "upcoming" draft, kept on the page; no
+      // space meeting doc is watched yet.
+      ['/space/company/acme/retros', 'acme', undefined],
+      // ?id=: that space meeting, live-read from Firestore.
       [
         '/space/team/rocket/retrospective?id=2026-12-13',
-        '/space/team/rocket/retrospective?id=2026-12-13',
+        'rocket',
+        '2026-12-13',
       ],
-    ])('opens the retrospective page at %s', async (url, expected) => {
-      const { fixture, router, navigated } = await bootAt(url);
-      expect(navigated).toBe(true);
-      expect(router.url).toBe(expected);
-      const host = fixture.nativeElement as HTMLElement;
-      expect(host.querySelector('sneat-retrospective')).not.toBeNull();
-      // The route-provided ClassName resolved, and :spaceType/:spaceID reach
-      // the page through the lazy retrospectives routes.
-      const spaceID = url.split('/')[3];
-      expect(RetrospectiveService.prototype.watchRetro).toHaveBeenCalledWith(
-        spaceID,
-        expect.any(String),
-      );
-      expect(RitualPulseService.prototype.getConfig).toHaveBeenCalledWith(
-        spaceID,
-      );
-      expect(host.querySelector('sneat-scrum-page')).toBeNull();
-      expect(console.error).not.toHaveBeenCalled();
-    });
+    ])(
+      'opens the retrospective page at %s',
+      async (url, spaceID, meetingID) => {
+        const { fixture, router, navigated } = await bootAt(url);
+        expect(navigated).toBe(true);
+        expect(router.url).toBe(url);
+        const host = fixture.nativeElement as HTMLElement;
+        // Rendered: the route-provided ClassName resolved, and
+        // :spaceType/:spaceID reached the page through the lazy routes.
+        expect(host.querySelector('sneat-retrospective')).not.toBeNull();
+        expect(host.querySelector('sneat-scrum-page')).toBeNull();
+        expect(RitualPulseService.prototype.getConfig).toHaveBeenCalledWith(
+          spaceID,
+        );
+        if (meetingID) {
+          expect(
+            RetrospectiveService.prototype.watchRetro,
+          ).toHaveBeenCalledWith(spaceID, meetingID);
+        } else {
+          expect(
+            RetrospectiveService.prototype.watchRetro,
+          ).not.toHaveBeenCalled();
+        }
+        expect(console.error).not.toHaveBeenCalled();
+      },
+    );
 
     it('redirects a non-work space away from the retrospective page', async () => {
       const { fixture } = await bootAt('/space/family/fam/retros');
@@ -400,13 +411,16 @@ describe('daily standup routes in the booted app', () => {
     it.each([
       ['company', 'acme'],
       ['team', 'rocket'],
-    ])('menu entry is shown in a %s space and opens its retros', async (type, id) => {
-      const { fixture } = await bootAt(`/space/${type}/${id}/lists`);
-      const item = menuItemLabelled(fixture, 'Retrospectives');
-      expect(item?.getAttribute('href') ?? item?.href).toBe(
-        `/space/${type}/${id}/retros`,
-      );
-    });
+    ])(
+      'menu entry is shown in a %s space and opens its retros',
+      async (type, id) => {
+        const { fixture } = await bootAt(`/space/${type}/${id}/lists`);
+        const item = menuItemLabelled(fixture, 'Retrospectives');
+        expect(item?.getAttribute('href') ?? item?.href).toBe(
+          `/space/${type}/${id}/retros`,
+        );
+      },
+    );
 
     it.each([
       ['family', 'fam'],
