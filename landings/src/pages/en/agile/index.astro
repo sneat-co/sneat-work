@@ -2,6 +2,7 @@
 import BaseLayout from "../../../layouts/BaseLayout.astro";
 import "../../../styles/agile.css";
 import { FREE_TEAM_CAP } from "../../../data/pricing";
+import { breadcrumbLd, freeWebAppLd } from "../../../data/seo";
 
 // Agile hub: daily standups and retrospectives as one set of team rituals.
 // Feature pages: /en/agile/daily-standup/ and /en/agile/retrospective/.
@@ -25,16 +26,22 @@ const loop = [
     text: "The top items become action items. Bring them back to the next standup and see whether the same blockers return.",
   },
 ];
+const DESCRIPTION = `Free agile tools for teams: daily standups and sprint retrospectives in one team space. Async or live standups with yesterday, today and blockers; retros that collect, vote and turn ideas into action items. Free for one team of up to ${FREE_TEAM_CAP} members.`;
+const jsonLd = [
+  freeWebAppLd("Sneat Work agile rituals", "https://sneat.work/en/agile/", DESCRIPTION),
+  breadcrumbLd([{ name: "Agile", path: "/en/agile/" }]),
+];
 ---
 
 <BaseLayout
-  title="Agile rituals for teams: daily standups and retrospectives | Sneat Work"
-  description={`Run daily standups and sprint retrospectives in one team space. Async or live standups with yesterday, today and blockers; retros that collect, vote and turn ideas into action items. Free for one team of up to ${FREE_TEAM_CAP} members.`}
+  title="Free agile tools: daily standups and retrospectives | Sneat Work"
+  description={DESCRIPTION}
+  jsonLd={jsonLd}
 >
   <section class="ag-hero">
     <div class="container ag-center">
       <p class="eyebrow">Agile rituals for teams</p>
-      <h1>Standups and retros, <span class="ag-accent">in one team space.</span></h1>
+      <h1>Free standups and retros, <span class="ag-accent">in one team space.</span></h1>
       <p class="ag-lede">
         Sneat Work gives your team a daily standup and a sprint retrospective that share the
         same members, the same team and the same history — so what comes up in one is
@@ -176,6 +183,30 @@ const loop = [
         <div class="ag-tree-node ag-tree-l2" aria-hidden="true">👥 Platform team <small>members</small></div>
         <div class="ag-tree-node ag-tree-l3" aria-hidden="true">🌅 Daily standup</div>
         <div class="ag-tree-node ag-tree-l3" aria-hidden="true">🔄 Retrospectives</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section soft ag-tight">
+    <div class="container">
+      <div class="text-center section-head">
+        <p class="eyebrow">Guides</p>
+        <h2>Run better standups and retros</h2>
+        <p>Free, practical guides for the people who run the rituals.</p>
+      </div>
+      <div class="grid grid-2">
+        <a class="ag-feature" href="/en/agile/retrospective/formats/">
+          <span class="ag-tile-icon" aria-hidden="true">🧭</span>
+          <h3>Retrospective formats</h3>
+          <p>Start, Stop, Continue; Mad, Sad, Glad; 4Ls; Sailboat; Starfish — when to use each and how to run it.</p>
+          <span class="ag-link">Pick a format →</span>
+        </a>
+        <a class="ag-feature" href="/en/agile/daily-standup/questions/">
+          <span class="ag-tile-icon" aria-hidden="true">❓</span>
+          <h3>Daily standup questions</h3>
+          <p>The classic three, better ones for async teams, and the questions that surface blockers early.</p>
+          <span class="ag-link">Choose your questions →</span>
+        </a>
       </div>
     </div>
   </section>

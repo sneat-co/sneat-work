@@ -1,0 +1,295 @@
+---
+import BaseLayout from "../../../../layouts/BaseLayout.astro";
+import "../../../../styles/agile.css";
+import { FREE_TEAM_CAP } from "../../../../data/pricing";
+import { breadcrumbLd, faqLd } from "../../../../data/seo";
+
+// Guide: retrospective formats. Search intent: "retrospective formats",
+// "retro templates", "start stop continue", "mad sad glad", "4Ls retro",
+// "sailboat retrospective", "starfish retrospective". Alias: /retro-formats.
+// One strong page first; split into one page per format only when Search
+// Console shows demand for single formats (backstage plan sneat-work-seo, task 4).
+//
+// Honesty rule: the Sneat Work retro board has two columns (went well, to
+// improve), voting and action items. It has no named templates. Each format
+// below says how to map its prompts onto those two columns; never claim the
+// app ships the format itself.
+const PAGE = "https://sneat.work/en/agile/retrospective/formats/";
+const TOOL = "/en/agile/retrospective/";
+const APP_URL = "/main";
+
+type Format = {
+  id: string;
+  name: string;
+  columns: string[];
+  bestFor: string;
+  mood: string;
+  intro: string;
+  run: string[];
+  inSneat: string;
+};
+
+const formats: Format[] = [
+  {
+    id: "went-well-to-improve",
+    name: "Went well, To improve, Actions",
+    columns: ["Went well", "To improve", "Actions"],
+    bestFor: "Any team, any sprint; the default",
+    mood: "Neutral, fast",
+    intro:
+      "The plainest retro there is, and the one most teams return to. Two questions cover the whole sprint, and the third column makes sure the meeting ends with something to do.",
+    run: [
+      "Give everyone five quiet minutes to add items to both columns.",
+      "Read the items aloud and merge duplicates.",
+      "Vote: three votes each, on the items that matter most.",
+      "Discuss the top items in vote order until the timebox runs out.",
+      "Write one to three action items, each with an owner.",
+    ],
+    inSneat:
+      "This is the format the Sneat Work retro board runs as-is: went-well and to-improve columns, voting, and action items for the next sprint.",
+  },
+  {
+    id: "start-stop-continue",
+    name: "Start, Stop, Continue",
+    columns: ["Start", "Stop", "Continue"],
+    bestFor: "Turning observations into changes quickly",
+    mood: "Action-focused",
+    intro:
+      "Every item is already phrased as a behaviour, so the jump from discussion to action is short. Good when the team keeps talking about problems without changing anything.",
+    run: [
+      "Ask: what should we start doing, stop doing, and keep doing?",
+      "Have people write behaviours, not complaints: \"Stop merging on Fridays\", not \"Fridays are bad\".",
+      "Vote across all three columns.",
+      "Turn the top Start and Stop items into experiments for one sprint.",
+    ],
+    inSneat:
+      "Add Continue items to Went well, and Start and Stop items to To improve, beginning each with the word \"Start\" or \"Stop\". Votes and action items work the same.",
+  },
+  {
+    id: "mad-sad-glad",
+    name: "Mad, Sad, Glad",
+    columns: ["Mad", "Sad", "Glad"],
+    bestFor: "After a hard sprint, or when morale is unclear",
+    mood: "Emotional, reflective",
+    intro:
+      "Asks how the sprint felt, not just what happened. It surfaces frustration that a purely process-focused retro misses — and gives the team room to celebrate.",
+    run: [
+      "Explain that feelings are the point: no item is wrong.",
+      "Let people add items silently first, so quieter voices are heard.",
+      "Group items by theme and look for what drives the Mad and Sad ones.",
+      "Resist jumping to solutions too early; find the cause, then agree on one change.",
+    ],
+    inSneat:
+      "Add Glad items to Went well, and Mad and Sad items to To improve, starting each with \"Mad:\" or \"Sad:\" so the feeling stays visible when you vote.",
+  },
+  {
+    id: "4ls",
+    name: "4Ls: Liked, Learned, Lacked, Longed for",
+    columns: ["Liked", "Learned", "Lacked", "Longed for"],
+    bestFor: "End of a project or a long release",
+    mood: "Balanced, learning-focused",
+    intro:
+      "The Learned column makes the 4Ls a good fit when the team has been through something new — a new stack, a new client, a first release — and wants to keep the lessons.",
+    run: [
+      "Run the four prompts one at a time, a few minutes each.",
+      "Read the Learned items together; they are often the most valuable output.",
+      "Vote on Lacked and Longed for to pick what to change.",
+      "Record the lessons somewhere the next project will see them.",
+    ],
+    inSneat:
+      "Add Liked and Learned items to Went well, and Lacked and Longed for items to To improve, with the prompt word first.",
+  },
+  {
+    id: "sailboat",
+    name: "Sailboat",
+    columns: ["Wind", "Anchors", "Rocks", "Island"],
+    bestFor: "Teams working toward a clear goal or deadline",
+    mood: "Visual, forward-looking",
+    intro:
+      "The island is the goal, the wind is what pushes the team toward it, anchors slow it down, and rocks are the risks ahead. Good for looking forward as well as back.",
+    run: [
+      "Agree on the island first: the goal for the next release or quarter.",
+      "Collect wind, anchors and rocks.",
+      "Vote on the anchors to cut and the rocks to plan around.",
+      "Make each top item an action item with an owner.",
+    ],
+    inSneat:
+      "State the island at the start of the retro. Add Wind items to Went well, and Anchors and Rocks to To improve, starting each with \"Anchor:\" or \"Rock:\".",
+  },
+  {
+    id: "starfish",
+    name: "Starfish",
+    columns: ["Keep doing", "More of", "Less of", "Stop doing", "Start doing"],
+    bestFor: "Mature teams fine-tuning how they work",
+    mood: "Nuanced",
+    intro:
+      "Start, Stop, Continue with two more arms. \"More of\" and \"Less of\" let a team adjust a practice instead of keeping or dropping it outright.",
+    run: [
+      "Walk through the five arms, a few minutes each.",
+      "Pay attention to items that land in both More of and Less of — the team disagrees there.",
+      "Vote and agree on two or three adjustments.",
+    ],
+    inSneat:
+      "Add Keep doing and More of items to Went well, and Less of, Stop doing and Start doing items to To improve, with the arm name first.",
+  },
+];
+
+const faqs = [
+  {
+    q: "Which retrospective format should we use?",
+    a: "Start with Went well, To improve, Actions. Switch to Mad, Sad, Glad after a hard sprint, to the 4Ls at the end of a project, and to Sailboat when the team is working toward a deadline. Changing format every few sprints keeps retros from going stale.",
+  },
+  {
+    q: "How long should a retrospective take?",
+    a: "About 45 minutes for a two-week sprint is a common rule of thumb; the Scrum Guide caps it at three hours for a one-month sprint. Short sprints need short retros.",
+  },
+  {
+    q: "How many action items should a retro produce?",
+    a: "One to three, each with an owner. A long list rarely gets done. Check them at the start of the next retro.",
+  },
+  {
+    q: "Can we run these formats in Sneat Work?",
+    a: "Yes. The Sneat Work retro board has went-well and to-improve columns, voting and action items. Went well, To improve, Actions runs as-is; for the other formats, put each prompt's items in the matching column with the prompt word first.",
+  },
+  {
+    q: "Is the retrospective tool free?",
+    a: `Yes. One team of up to ${FREE_TEAM_CAP} members is free, with retrospectives and daily standups included.`,
+  },
+];
+
+const jsonLd = [
+  breadcrumbLd([
+    { name: "Agile", path: "/en/agile/" },
+    { name: "Retrospectives", path: TOOL },
+    { name: "Retrospective formats", path: "/en/agile/retrospective/formats/" },
+  ]),
+  faqLd(faqs),
+  {
+    "@context": "https://schema.org",
+    "@type": "Article",
+    headline: "Retrospective formats: 6 retro templates and when to use each",
+    url: PAGE,
+    datePublished: "2026-12-13",
+    dateModified: "2026-12-13",
+    author: { "@type": "Organization", name: "Sneat Co.", url: "https://sneat.co" },
+    publisher: { "@type": "Organization", name: "Sneat Co.", url: "https://sneat.co" },
+  },
+];
+---
+
+<BaseLayout
+  title="Retrospective formats: 6 retro templates and when to use each | Sneat Work"
+  description="Start, Stop, Continue; Mad, Sad, Glad; 4Ls; Sailboat; Starfish; and Went well, To improve. What each retrospective format is for, its columns, and step-by-step how to run it — plus a free retro tool to run it in."
+  jsonLd={jsonLd}
+>
+  <section class="ag-hero">
+    <div class="container">
+      <nav class="ag-crumbs" aria-label="Breadcrumb">
+        <ol>
+          <li><a href="/en/agile/">Agile</a></li>
+          <li><a href={TOOL}>Retrospectives</a></li>
+          <li aria-current="page">Formats</li>
+        </ol>
+      </nav>
+      <p class="eyebrow">Guide</p>
+      <h1>Retrospective formats <span class="ag-accent">and when to use each.</span></h1>
+      <p class="ag-lede">
+        Six retro templates that work — what each is good for, the columns or prompts it
+        uses, and how to run it step by step. Rotate them every few sprints to keep your
+        retrospectives fresh.
+      </p>
+      <div class="ag-cta-row">
+        <a class="btn btn-primary" href={APP_URL}>Run a free retro →</a>
+        <a class="btn btn-secondary" href="#compare">Compare formats</a>
+      </div>
+      <p class="ag-microcopy">Free for one team of up to {FREE_TEAM_CAP} members</p>
+    </div>
+  </section>
+
+  <section class="section ag-tight">
+    <div class="container ag-guide">
+      <nav class="ag-toc" aria-label="Formats on this page">
+        <strong>On this page</strong>
+        <ol>
+          {formats.map((f) => <li><a href={`#${f.id}`}>{f.name}</a></li>)}
+          <li><a href="#compare">Which format to pick</a></li>
+          <li><a href="#faq">FAQ</a></li>
+        </ol>
+      </nav>
+
+      <h2>What makes a good retro format</h2>
+      <p>
+        Every retrospective format is a set of prompts that helps a team look back at a
+        sprint and agree on what to change. The format matters less than three habits:
+        everyone writes before anyone talks, the team votes so the biggest issue goes
+        first, and the meeting ends with a few action items that have owners. Pick the
+        format that fits your team's mood, then keep those habits.
+      </p>
+
+      {formats.map((f) => (
+        <article class="ag-format" id={f.id}>
+          <h2>{f.name}</h2>
+          <ul class="ag-format-cols" aria-label="Columns">
+            {f.columns.map((c) => <li>{c}</li>)}
+          </ul>
+          <p>{f.intro}</p>
+          <p><strong>Best for:</strong> {f.bestFor}.</p>
+          <h3>How to run it</h3>
+          <ol>
+            {f.run.map((s) => <li>{s}</li>)}
+          </ol>
+          <div class="ag-tip">
+            <p><strong>In Sneat Work:</strong> {f.inSneat}</p>
+          </div>
+        </article>
+      ))}
+
+      <h2 id="compare">Which format to pick</h2>
+      <div class="ag-table-wrap">
+        <table class="ag-table">
+          <thead>
+            <tr><th scope="col">Format</th><th scope="col">Best for</th><th scope="col">Tone</th></tr>
+          </thead>
+          <tbody>
+            {formats.map((f) => (
+              <tr>
+                <th scope="row"><a href={`#${f.id}`}>{f.name}</a></th>
+                <td>{f.bestFor}</td>
+                <td>{f.mood}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p>
+        Not sure? Run <a href="#went-well-to-improve">Went well, To improve, Actions</a>
+        this sprint and try a different format next time. The same team can run its
+        <a href="/en/agile/daily-standup/">daily standups</a> in Sneat Work, so the
+        blockers that come up every day become retro topics.
+      </p>
+
+      <h2 id="faq">Retrospective formats FAQ</h2>
+      <div class="ag-faq">
+        {faqs.map((f) => (
+          <details>
+            <summary>{f.q}</summary>
+            <p>{f.a}</p>
+          </details>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <section class="section ag-cta-band">
+    <div class="container">
+      <h2>Run your next retro free</h2>
+      <p>Collect, vote and agree on action items. Free for one team of up to {FREE_TEAM_CAP} members.</p>
+      <div class="ag-cta-row">
+        <a class="btn btn-primary" href={APP_URL}>Start your team's retro →</a>
+      </div>
+      <p class="ag-see-also">
+        <a href={TOOL}>The retrospective tool</a>{" · "}<a href="/en/agile/daily-standup/questions/">Daily standup questions</a>{" · "}<a href="/en/agile/">All Agile rituals</a>
+      </p>
+    </div>
+  </section>
+</BaseLayout>

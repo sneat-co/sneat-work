@@ -1,0 +1,256 @@
+---
+import BaseLayout from "../../../../layouts/BaseLayout.astro";
+import "../../../../styles/agile.css";
+import { FREE_TEAM_CAP } from "../../../../data/pricing";
+import { breadcrumbLd, faqLd } from "../../../../data/seo";
+
+// Guide: daily standup questions. Search intent: "daily standup questions",
+// "async standup questions", "standup questions examples". Alias:
+// /standup-questions. Backstage plan sneat-work-seo, task 3.
+//
+// Honesty rule: the Sneat Work standup asks yesterday, today and blockers.
+// It does not let teams edit its questions; the other sets here are advice,
+// not product features.
+const PAGE = "https://sneat.work/en/agile/daily-standup/questions/";
+const TOOL = "/en/agile/daily-standup/";
+const APP_URL = "/main";
+
+type QuestionSet = { id: string; name: string; when: string; questions: string[]; why: string };
+
+const sets: QuestionSet[] = [
+  {
+    id: "classic",
+    name: "The classic three",
+    when: "Any team; the default",
+    questions: [
+      "What did I do yesterday?",
+      "What will I do today?",
+      "Is anything blocking me?",
+    ],
+    why: "Short, familiar and easy to scan. The weakness: answers drift into a list of tasks. Keep each answer to one or two lines and always fill in the blocker line, even if it is \"none\".",
+  },
+  {
+    id: "goal",
+    name: "Goal-focused",
+    when: "Scrum teams with a sprint goal",
+    questions: [
+      "What did I do that moved us toward the sprint goal?",
+      "What will I do today to move us closer?",
+      "What is in the way of the sprint goal?",
+    ],
+    why: "Ties every update to the outcome the team committed to, which is what the Daily Scrum is for. Work that doesn't serve the goal becomes visible.",
+  },
+  {
+    id: "async",
+    name: "Async-friendly",
+    when: "Distributed teams across time zones",
+    questions: [
+      "What did I finish since my last update?",
+      "What am I focused on next?",
+      "What do I need from someone — and from whom?",
+    ],
+    why: "\"Since my last update\" works when days don't line up. Naming who you need help from means a teammate in another time zone can act before you are back online.",
+  },
+  {
+    id: "blockers",
+    name: "Blocker-first",
+    when: "Teams that keep discovering blockers too late",
+    questions: [
+      "Is anything blocking me or about to?",
+      "What am I waiting on, and since when?",
+      "What will I finish today?",
+    ],
+    why: "Puts the most useful line first. \"About to\" and \"since when\" catch risks while they are still cheap to fix.",
+  },
+  {
+    id: "connection",
+    name: "With a connection question",
+    when: "Remote teams that rarely meet",
+    questions: [
+      "What did I do yesterday?",
+      "What will I do today?",
+      "Is anything blocking me?",
+      "Plus one rotating question, e.g. \"How full is your battery today, from 1 to 5?\" or \"What are you learning this week?\"",
+    ],
+    why: "One light question a day builds the context remote teams lose. Keep it optional and keep it to one line.",
+  },
+];
+
+const antiPatterns = [
+  {
+    title: "Status theatre",
+    text: "Updates written for the manager, not the team. Fix: ask what teammates need to know, and drop the rest.",
+  },
+  {
+    title: "\"Same as yesterday\"",
+    text: "Often a sign the work is too big to show daily progress. Fix: break it down, or say what changed inside it.",
+  },
+  {
+    title: "Problem-solving in the standup",
+    text: "One blocker turns into a twenty-minute discussion. Fix: name the blocker and who can help, then take it after the standup.",
+  },
+  {
+    title: "Too many questions",
+    text: "If an update takes more than two minutes to write, the questions are too many or too broad. Three is plenty.",
+  },
+];
+
+const faqs = [
+  {
+    q: "What are the three daily standup questions?",
+    a: "What did I do yesterday, what will I do today, and is anything blocking me. Older versions of the Scrum Guide suggested them; the 2020 Scrum Guide no longer prescribes any questions, but most teams still start with these three.",
+  },
+  {
+    q: "How long should a daily standup take?",
+    a: "Fifteen minutes or less. The Scrum Guide timeboxes the Daily Scrum to 15 minutes. In an async standup, writing an update should take a couple of minutes.",
+  },
+  {
+    q: "What are good async standup questions?",
+    a: "What did I finish since my last update, what am I focused on next, and what do I need from someone — and from whom. They work when teammates' days don't line up.",
+  },
+  {
+    q: "Should we change our standup questions?",
+    a: "Change them when the answers stop being useful — for example, when updates read like task lists or blockers keep surfacing late. Try a new set for two weeks, then decide in your retrospective.",
+  },
+  {
+    q: "Which questions does the Sneat Work standup use?",
+    a: `Yesterday, today and blockers, with blockers on their own line so they stand out in the team view. It is free for one team of up to ${FREE_TEAM_CAP} members.`,
+  },
+];
+
+const jsonLd = [
+  breadcrumbLd([
+    { name: "Agile", path: "/en/agile/" },
+    { name: "Daily standups", path: TOOL },
+    { name: "Daily standup questions", path: "/en/agile/daily-standup/questions/" },
+  ]),
+  faqLd(faqs),
+  {
+    "@context": "https://schema.org",
+    "@type": "Article",
+    headline: "Daily standup questions: the classic three and better ones for async teams",
+    url: PAGE,
+    datePublished: "2026-12-13",
+    dateModified: "2026-12-13",
+    author: { "@type": "Organization", name: "Sneat Co.", url: "https://sneat.co" },
+    publisher: { "@type": "Organization", name: "Sneat Co.", url: "https://sneat.co" },
+  },
+];
+---
+
+<BaseLayout
+  title="Daily standup questions: the classic three and better ones | Sneat Work"
+  description="The three daily standup questions, why the Scrum Guide dropped them, and better question sets for async, remote and goal-focused teams — plus the anti-patterns to avoid and a free standup tool to run them in."
+  jsonLd={jsonLd}
+>
+  <section class="ag-hero">
+    <div class="container">
+      <nav class="ag-crumbs" aria-label="Breadcrumb">
+        <ol>
+          <li><a href="/en/agile/">Agile</a></li>
+          <li><a href={TOOL}>Daily standups</a></li>
+          <li aria-current="page">Questions</li>
+        </ol>
+      </nav>
+      <p class="eyebrow">Guide</p>
+      <h1>Daily standup questions <span class="ag-accent">that get useful answers.</span></h1>
+      <p class="ag-lede">
+        The classic three, why they go stale, and five question sets for different
+        teams — async, remote, goal-focused and blocker-first.
+      </p>
+      <div class="ag-cta-row">
+        <a class="btn btn-primary" href={APP_URL}>Run a free standup →</a>
+        <a class="btn btn-secondary" href="#sets">See the question sets</a>
+      </div>
+      <p class="ag-microcopy">Free for one team of up to {FREE_TEAM_CAP} members · Async or live</p>
+    </div>
+  </section>
+
+  <section class="section ag-tight">
+    <div class="container ag-guide">
+      <nav class="ag-toc" aria-label="Sections on this page">
+        <strong>On this page</strong>
+        <ol>
+          <li><a href="#classic-three">The three standup questions</a></li>
+          <li><a href="#sets">Question sets by team</a></li>
+          <li><a href="#anti-patterns">Anti-patterns</a></li>
+          <li><a href="#faq">FAQ</a></li>
+        </ol>
+      </nav>
+
+      <h2 id="classic-three">The three daily standup questions</h2>
+      <p>
+        Most teams run their daily standup on three questions: what did I do yesterday,
+        what will I do today, and is anything blocking me. Earlier editions of the Scrum
+        Guide suggested them. The 2020 Scrum Guide dropped them: it says only that the
+        Daily Scrum is a 15-minute event for the team to inspect progress toward the
+        sprint goal, and leaves the structure to the team.
+      </p>
+      <p>
+        The three questions are still a good start. They go stale when answers turn into
+        a task list nobody reads. The fix is not more questions — it is better ones for
+        the way your team works.
+      </p>
+
+      <h2 id="sets">Question sets for different teams</h2>
+      {sets.map((s) => (
+        <article class="ag-format" id={s.id}>
+          <h3>{s.name}</h3>
+          <p><strong>Use when:</strong> {s.when}.</p>
+          <ol>
+            {s.questions.map((q) => <li>{q}</li>)}
+          </ol>
+          <p>{s.why}</p>
+        </article>
+      ))}
+
+      <div class="ag-tip">
+        <p>
+          <strong>In Sneat Work:</strong> the standup uses the classic three — yesterday,
+          today and blockers — with blockers on their own line so the team view shows who
+          needs help first. Post <a href={TOOL}>async or run it live</a> with a per-person
+          timer.
+        </p>
+      </div>
+
+      <h2 id="anti-patterns">Standup anti-patterns</h2>
+      <div class="grid grid-2">
+        {antiPatterns.map((a) => (
+          <div class="ag-tile">
+            <h3>{a.title}</h3>
+            <p>{a.text}</p>
+          </div>
+        ))}
+      </div>
+      <p>
+        When the same blockers come back week after week, take them to your
+        <a href="/en/agile/retrospective/">sprint retrospective</a>. Our
+        <a href="/en/agile/retrospective/formats/">guide to retrospective formats</a>
+        helps you pick one.
+      </p>
+
+      <h2 id="faq">Daily standup questions FAQ</h2>
+      <div class="ag-faq">
+        {faqs.map((f) => (
+          <details>
+            <summary>{f.q}</summary>
+            <p>{f.a}</p>
+          </details>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <section class="section ag-cta-band">
+    <div class="container">
+      <h2>Run tomorrow's standup free</h2>
+      <p>Yesterday, today and blockers — async or live. Free for one team of up to {FREE_TEAM_CAP} members.</p>
+      <div class="ag-cta-row">
+        <a class="btn btn-primary" href={APP_URL}>Start your team's standup →</a>
+      </div>
+      <p class="ag-see-also">
+        <a href={TOOL}>The daily standup tool</a>{" · "}<a href="/en/agile/retrospective/formats/">Retrospective formats</a>{" · "}<a href="/en/agile/">All Agile rituals</a>
+      </p>
+    </div>
+  </section>
+</BaseLayout>

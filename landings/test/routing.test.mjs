@@ -182,7 +182,9 @@ test('short aliases 301 once to a real landing page and never hit the app', () =
   assert.deepEqual(aliases.map(([alias]) => alias).sort(), [
     'agile',
     'pricing',
+    'retro-formats',
     'retros',
+    'standup-questions',
     'standups',
   ]);
   const declared = [
