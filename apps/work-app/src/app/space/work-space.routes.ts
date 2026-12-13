@@ -1,4 +1,4 @@
-import { Route } from '@angular/router';
+import { CanMatchFn, Route } from '@angular/router';
 import { WorkSpaceMenuComponent } from '@sneat/extension-work';
 import {
   calendariusRoutes,
@@ -22,11 +22,19 @@ import {
   SpaceNavService,
   SpaceService,
 } from '@sneat/space-services';
-import { workSpaceNavItems } from './work-space-nav-items';
+import { ClassName } from '@sneat/ui';
+import { RETRO_PATHS, workSpaceNavItems } from './work-space-nav-items';
 import { workSpaceContactsRoleTabs } from './work-contacts-role-tabs';
 
+// Lets the retrospectives branch match only its own pages, so the router
+// never loads the retrospectives package to try a standup/lists URL (canMatch
+// runs before loadChildren), and a retro URL never reaches the standups.
+const matchRetroPages: CanMatchFn = (_route, segments) =>
+  RETRO_PATHS.includes(segments[0]?.path ?? '');
+
 // Thin, work-only space shell. It provides, once, for every space page (the
-// side menu, the Sneat extension pages and the daily standup pages):
+// side menu, the Sneat extension pages, the daily standup pages and the
+// retrospective pages):
 //
 // - SpaceComponentBaseParams: resolves the active space from the
 //   :spaceType/:spaceID route params.
@@ -74,7 +82,7 @@ export const workSpaceRoutes: Route[] = [
       {
         // Work's setup of the shared Sneat space menu: the space selector and
         // workSpaceNavItems (Calendar, Contacts, Daily standups, Lists,
-        // Members, Trackers), A to Z.
+        // Members, Retrospectives, Trackers), A to Z.
         path: '',
         component: WorkSpaceMenuComponent,
         outlet: 'menu',
@@ -93,6 +101,22 @@ export const workSpaceRoutes: Route[] = [
       ...contactusRoutes,
       // Trackers: trackers, trackers/new-tracker, trackers/:trackerID.
       ...trackusSpaceRoutes,
+      {
+        // Retrospectives (retrospectus): retros + retrospective?id=,
+        // company/team spaces only (the routes' own guard redirects other
+        // space types). Path '' so :spaceType/:spaceID still reach them;
+        // canMatch keeps the package unloaded on every other page.
+        // RetrospectivePageComponent extends SneatBaseComponent, which injects
+        // ClassName, but does not provide it (in sneat-app the space shell
+        // component does); this route provides it instead.
+        path: '',
+        canMatch: [matchRetroPages],
+        providers: [{ provide: ClassName, useValue: 'RetrospectivePage' }],
+        loadChildren: () =>
+          import('@sneat/ext-scrumspace-retrospectives').then(
+            (m) => m.retrospectusRoutes,
+          ),
+      },
       {
         // Daily standups (scrumus): scrum + scrums history, company/team
         // spaces only (the routes' own guard redirects other space types).

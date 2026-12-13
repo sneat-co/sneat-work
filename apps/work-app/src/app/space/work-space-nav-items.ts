@@ -6,6 +6,7 @@ import {
   listOutline,
   peopleCircleOutline,
   peopleOutline,
+  syncOutline,
   todayOutline,
 } from 'ionicons/icons';
 
@@ -16,6 +17,21 @@ import {
  * work-space.routes.ts loads only on demand.
  */
 export const STANDUP_SPACE_TYPES: readonly SpaceType[] = ['team', 'company'];
+
+/**
+ * The space types the retrospectives support. A copy of the package's
+ * RETROSPECTUS_SPACE_TYPES (pinned equal by work-space.routes.spec.ts), for the
+ * same reason as STANDUP_SPACE_TYPES: work-space.routes.ts loads
+ * @sneat/ext-scrumspace-retrospectives only on demand.
+ */
+export const RETRO_SPACE_TYPES: readonly SpaceType[] = ['team', 'company'];
+
+/**
+ * The paths of the package's retrospectusRoutes (pinned equal by
+ * work-space.routes.spec.ts). work-space.routes.ts matches the retrospectives
+ * branch on them only.
+ */
+export const RETRO_PATHS: readonly string[] = ['retros', 'retrospective'];
 
 /**
  * The module items of Sneat Work's space side menu, rendered by the shared
@@ -61,6 +77,14 @@ export const workSpaceNavItems: readonly SpaceExtensionNavItem[] = [
     title: 'Members',
     path: 'members',
     icon: peopleCircleOutline,
+  },
+  {
+    // retrospectus: a work-team ritual, like the standups.
+    id: 'retrospectives',
+    title: 'Retrospectives',
+    path: 'retros',
+    icon: syncOutline,
+    spaceTypes: RETRO_SPACE_TYPES,
   },
   {
     // trackus

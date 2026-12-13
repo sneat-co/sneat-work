@@ -10,6 +10,11 @@ import {
   SCRUMUS_SPACE_TYPES,
   ScrumService,
 } from '@sneat/ext-scrumspace-dailyscrum';
+import {
+  RETROSPECTUS_SPACE_TYPES,
+  RetrospectiveService,
+  retrospectusRoutes,
+} from '@sneat/ext-scrumspace-retrospectives';
 import { RitualPulseService } from '@sneat/extension-meetingus-ui';
 import { SpaceService } from '@sneat/space-services';
 import { BehaviorSubject, NEVER, of } from 'rxjs';
@@ -17,7 +22,12 @@ import { vi } from 'vitest';
 import type { ComponentFixture } from '@angular/core/testing';
 import { App } from '../app';
 import { workAppProviders } from '../app.config';
-import { STANDUP_SPACE_TYPES, workSpaceNavItems } from './work-space-nav-items';
+import {
+  RETRO_PATHS,
+  RETRO_SPACE_TYPES,
+  STANDUP_SPACE_TYPES,
+  workSpaceNavItems,
+} from './work-space-nav-items';
 import { workSpaceRoutes } from './work-space.routes';
 import { CONTACTS_ROLE_TABS } from '@sneat/extension-contactus-ui';
 import { workSpaceContactsRoleTabs } from './work-contacts-role-tabs';
@@ -134,12 +144,15 @@ function routedPageSelector(router: Router) {
     : undefined;
 }
 
-function standupsMenuItem(fixture: ComponentFixture<App>) {
+function menuItemLabelled(fixture: ComponentFixture<App>, label: string) {
   const host = fixture.nativeElement as HTMLElement;
   return Array.from(host.querySelectorAll('work-space-menu ion-item')).find(
-    (item) => item.textContent?.includes('Daily standups'),
+    (item) => item.textContent?.includes(label),
   ) as (HTMLElement & { href?: string }) | undefined;
 }
+
+const standupsMenuItem = (fixture: ComponentFixture<App>) =>
+  menuItemLabelled(fixture, 'Daily standups');
 
 describe('daily standup routes in the booted app', () => {
   beforeEach(() => {
@@ -157,6 +170,13 @@ describe('daily standup routes in the booted app', () => {
     }
     vi.spyOn(ScrumService.prototype, 'watchScrum').mockReturnValue(NEVER);
     vi.spyOn(ScrumService.prototype, 'getScrums').mockReturnValue(NEVER);
+    vi.spyOn(RetrospectiveService.prototype, 'watchRetro').mockReturnValue(
+      NEVER,
+    );
+    vi.spyOn(
+      RetrospectiveService.prototype,
+      'watchUserRetroItems',
+    ).mockReturnValue(NEVER);
     vi.spyOn(RitualPulseService.prototype, 'getConfig').mockReturnValue(NEVER);
     vi.spyOn(console, 'error');
   });
@@ -229,6 +249,7 @@ describe('daily standup routes in the booted app', () => {
         'Daily standups',
         'Lists',
         'Members',
+        'Retrospectives',
         'Trackers',
       ]);
     });
@@ -333,6 +354,74 @@ describe('daily standup routes in the booted app', () => {
     });
   });
 
+  describe('retrospectives', () => {
+    it.each([
+      ['/space/company/acme/retros', '/space/company/acme/retros'],
+      [
+        '/space/team/rocket/retrospective?id=2026-12-13',
+        '/space/team/rocket/retrospective?id=2026-12-13',
+      ],
+    ])('opens the retrospective page at %s', async (url, expected) => {
+      const { fixture, router, navigated } = await bootAt(url);
+      expect(navigated).toBe(true);
+      expect(router.url).toBe(expected);
+      const host = fixture.nativeElement as HTMLElement;
+      expect(host.querySelector('sneat-retrospective')).not.toBeNull();
+      // The route-provided ClassName resolved, and :spaceType/:spaceID reach
+      // the page through the lazy retrospectives routes.
+      const spaceID = url.split('/')[3];
+      expect(RetrospectiveService.prototype.watchRetro).toHaveBeenCalledWith(
+        spaceID,
+        expect.any(String),
+      );
+      expect(RitualPulseService.prototype.getConfig).toHaveBeenCalledWith(
+        spaceID,
+      );
+      expect(host.querySelector('sneat-scrum-page')).toBeNull();
+      expect(console.error).not.toHaveBeenCalled();
+    });
+
+    it('redirects a non-work space away from the retrospective page', async () => {
+      const { fixture } = await bootAt('/space/family/fam/retros');
+      const host = fixture.nativeElement as HTMLElement;
+      expect(host.querySelector('sneat-retrospective')).toBeNull();
+      expect(RetrospectiveService.prototype.watchRetro).not.toHaveBeenCalled();
+    });
+
+    it("offers the retrospectives for exactly the package's space types and paths", () => {
+      expect([...RETRO_SPACE_TYPES].sort()).toEqual(
+        [...RETROSPECTUS_SPACE_TYPES].sort(),
+      );
+      expect([...RETRO_PATHS].sort()).toEqual(
+        retrospectusRoutes.map((r) => r.path).sort(),
+      );
+    });
+
+    it.each([
+      ['company', 'acme'],
+      ['team', 'rocket'],
+    ])('menu entry is shown in a %s space and opens its retros', async (type, id) => {
+      const { fixture } = await bootAt(`/space/${type}/${id}/lists`);
+      const item = menuItemLabelled(fixture, 'Retrospectives');
+      expect(item?.getAttribute('href') ?? item?.href).toBe(
+        `/space/${type}/${id}/retros`,
+      );
+    });
+
+    it.each([
+      ['family', 'fam'],
+      ['personal', 'me'],
+      ['club', 'chess'],
+    ])('menu entry is hidden in a %s space', async (type, id) => {
+      const { fixture } = await bootAt(`/space/${type}/${id}/lists`);
+      expect(
+        (fixture.nativeElement as HTMLElement).querySelector('work-space-menu')
+          ?.textContent,
+      ).toContain('Lists');
+      expect(menuItemLabelled(fixture, 'Retrospectives')).toBeUndefined();
+    });
+  });
+
   it('provides SpaceService once, on the space shell, and loads the standups on demand', () => {
     const shell = workSpaceRoutes[0];
     expect(shell.providers).toContain(SpaceService);
@@ -341,8 +430,12 @@ describe('daily standup routes in the booted app', () => {
     for (const child of shell.children ?? []) {
       expect(child.providers ?? []).not.toContain(SpaceService);
     }
-    const scrumus = shell.children?.find((r) => r.loadChildren);
-    expect(scrumus?.path).toBe('');
-    expect(scrumus?.providers).toBeUndefined();
+    const lazy = (shell.children ?? []).filter((r) => r.loadChildren);
+    expect(lazy.map((r) => r.path)).toEqual(['', '']);
+    // retrospectives first, matched on their own paths only; then standups.
+    const [retros, scrumus] = lazy;
+    expect(retros.canMatch).toHaveLength(1);
+    expect(scrumus.canMatch).toBeUndefined();
+    expect(scrumus.providers).toBeUndefined();
   });
 });
