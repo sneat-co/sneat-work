@@ -1,5 +1,6 @@
 ---
 import BaseLayout from "../layouts/BaseLayout.astro";
+import { organizationLd } from "../data/seo";
 import ServiceCard from "../components/ServiceCard.astro";
 import { FREE_TEAM_CAP } from "../data/pricing";
 
@@ -87,7 +88,7 @@ const statusLabel = {
 };
 ---
 
-<BaseLayout>
+<BaseLayout jsonLd={[organizationLd]}>
   <!-- Hero -->
   <section class="hero">
     <div class="container">
@@ -157,7 +158,7 @@ const statusLabel = {
         </p>
         <p>
           Team is the foundation the other modules build on. It currently focuses on
-          recurring <strong>team rituals</strong> — standups, retrospectives, planning —
+          recurring <strong>team rituals</strong> — free <a href="/en/agile/daily-standup/">daily standups</a>, free <a href="/en/agile/retrospective/">retrospectives</a>, planning —
           and grows into the full people layer. (The former <em>Sneat Team</em> now lives
           here, at <strong>sneat.work/en/team</strong>.)
         </p>

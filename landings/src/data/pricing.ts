@@ -54,6 +54,8 @@ export const FREE_TEAMS = 1;
  * (company, department or team): all Free members count; Pro members never
  * do. A space used only for reading is not capped.
  */
+// public/og.png (source scripts/og/og.html) says "Free for one team": regenerate
+// it if the Free offer stops being one free team.
 export const FREE_TEAM_CAP = 9;
 /** What the cap counts (ruled 2026-12-11: all Free members). */
 export const FREE_CAP_UNIT = "members";

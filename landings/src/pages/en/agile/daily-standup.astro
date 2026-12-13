@@ -2,9 +2,10 @@
 import BaseLayout from "../../../layouts/BaseLayout.astro";
 import "../../../styles/agile.css";
 import { FREE_TEAM_CAP } from "../../../data/pricing";
+import { freeWebAppLd } from "../../../data/seo";
 
-// Daily standup feature page. Search intent: "daily standup tool",
-// "async standup". Alias: /standups (public/_redirects).
+// Daily standup feature page. Search intent: "free daily standup tool",
+// "async standup tool". Guide: ./daily-standup/questions.astro. Alias: /standups (public/_redirects).
 // The call to action opens the app's signed-in home (/main): signed-out
 // visitors sign up or sign in at /login and land on their company and team
 // spaces. See ./index.astro for the hub.
@@ -55,12 +56,15 @@ const faqs = [
     a: "Yes. Standups belong to a team inside your company space. Each team has its own members and its own standup.",
   },
   {
-    q: "How much does it cost?",
-    a: `One team of up to ${FREE_TEAM_CAP} members is free, with daily standups and retrospectives included.`,
+    q: "Is the daily standup tool free?",
+    a: `Yes. One team of up to ${FREE_TEAM_CAP} members is free, with daily standups and retrospectives included.`,
   },
 ];
 
+const DESCRIPTION = `Free daily standup tool for async and live standups. Everyone posts yesterday, today and blockers; the team view shows them at a glance, with a timer for live standups. Free for one team of up to ${FREE_TEAM_CAP} members.`;
+
 const jsonLd = [
+  freeWebAppLd("Sneat Work daily standups", PAGE, DESCRIPTION),
   {
     "@context": "https://schema.org",
     "@type": "BreadcrumbList",
@@ -83,8 +87,8 @@ const jsonLd = [
 ---
 
 <BaseLayout
-  title="Daily standup tool for async and live standups | Sneat Work"
-  description={`Run your team's daily standup async or live. Everyone posts yesterday, today and blockers; the team view shows them all at a glance, with a timer for live standups. Free for one team of up to ${FREE_TEAM_CAP} members.`}
+  title="Free daily standup tool for async and live standups | Sneat Work"
+  description={DESCRIPTION}
   jsonLd={jsonLd}
 >
   <section class="ag-hero">
@@ -97,7 +101,7 @@ const jsonLd = [
           </ol>
         </nav>
         <p class="eyebrow">Daily standups</p>
-        <h1>A daily standup that <span class="ag-accent">fits everyone's day.</span></h1>
+        <h1>A free daily standup that <span class="ag-accent">fits everyone's day.</span></h1>
         <p class="ag-lede">
           Each person posts yesterday, today and blockers. Read the team view whenever it
           suits you, or run it live with a timer. Async or live, your team stays in sync
@@ -273,7 +277,7 @@ const jsonLd = [
         <a class="btn btn-primary" href={APP_URL}>Start your team's standup →</a>
       </div>
       <p class="ag-see-also">
-        Also in Sneat Work: <a href="/en/agile/retrospective/">sprint retrospectives</a>{" · "}<a href="/en/agile/">all Agile rituals</a>
+        Guide: <a href="/en/agile/daily-standup/questions/">daily standup questions</a>{" · "}Also in Sneat Work: <a href="/en/agile/retrospective/">sprint retrospectives</a>{" · "}<a href="/en/agile/">all Agile rituals</a>
       </p>
     </div>
   </section>

@@ -52,5 +52,7 @@ export const LANDING_ALIASES = {
   agile: '/en/agile/',
   standups: '/en/agile/daily-standup/',
   retros: '/en/agile/retrospective/',
+  'retro-formats': '/en/agile/retrospective/formats/',
+  'standup-questions': '/en/agile/daily-standup/questions/',
   pricing: '/en/pricing/',
 };

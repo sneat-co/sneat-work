@@ -2,9 +2,10 @@
 import BaseLayout from "../../../layouts/BaseLayout.astro";
 import "../../../styles/agile.css";
 import { FREE_TEAM_CAP } from "../../../data/pricing";
+import { freeWebAppLd } from "../../../data/seo";
 
-// Sprint retrospective feature page. Search intent: "sprint retrospective
-// tool". Alias: /retros (public/_redirects).
+// Sprint retrospective feature page. Search intent: "free retrospective
+// tool", "sprint retrospective tool". Guide: ./retrospective/formats.astro. Alias: /retros (public/_redirects).
 // The call to action opens the app's signed-in home (/main): signed-out
 // visitors sign up or sign in at /login and land on their company and team
 // spaces. Never link a retro screen URL from here. See ./index.astro for the hub.
@@ -44,12 +45,15 @@ const faqs = [
     a: "They stay with the team that ran the retro. Open them at the start of the next retro to check what changed — and mention them in your daily standups along the way.",
   },
   {
-    q: "How much does it cost?",
-    a: `One team of up to ${FREE_TEAM_CAP} members is free, with retrospectives and daily standups included.`,
+    q: "Is the retrospective tool free?",
+    a: `Yes. One team of up to ${FREE_TEAM_CAP} members is free, with retrospectives and daily standups included.`,
   },
 ];
 
+const DESCRIPTION = `Free retrospective tool for sprint retros that end in action. Collect what went well and what to improve, vote on what matters most, and turn the top items into action items. Free for one team of up to ${FREE_TEAM_CAP} members.`;
+
 const jsonLd = [
+  freeWebAppLd("Sneat Work retrospectives", PAGE, DESCRIPTION),
   {
     "@context": "https://schema.org",
     "@type": "BreadcrumbList",
@@ -72,8 +76,8 @@ const jsonLd = [
 ---
 
 <BaseLayout
-  title="Sprint retrospective tool: collect, vote, act | Sneat Work"
-  description={`Run sprint retrospectives that end in action. Collect what went well and what to improve, vote on what matters most, and turn the top items into action items. Free for one team of up to ${FREE_TEAM_CAP} members.`}
+  title="Free retrospective tool for sprint retros | Sneat Work"
+  description={DESCRIPTION}
   jsonLd={jsonLd}
 >
   <section class="ag-hero">
@@ -86,7 +90,7 @@ const jsonLd = [
           </ol>
         </nav>
         <p class="eyebrow">Sprint retrospectives</p>
-        <h1>Retros that end in <span class="ag-accent">action, not just talk.</span></h1>
+        <h1>Free retros that end in <span class="ag-accent">action, not just talk.</span></h1>
         <p class="ag-lede">
           Collect what went well and what to improve, vote on what matters most, and turn
           the top items into action items for the next sprint. Every voice counts, and the
@@ -218,7 +222,7 @@ const jsonLd = [
         <a class="btn btn-primary" href={APP_URL}>Start your team's retro →</a>
       </div>
       <p class="ag-see-also">
-        Also in Sneat Work: <a href="/en/agile/daily-standup/">daily standups</a>{" · "}<a href="/en/agile/">all Agile rituals</a>
+        Guide: <a href="/en/agile/retrospective/formats/">retrospective formats</a>{" · "}Also in Sneat Work: <a href="/en/agile/daily-standup/">daily standups</a>{" · "}<a href="/en/agile/">all Agile rituals</a>
       </p>
     </div>
   </section>
