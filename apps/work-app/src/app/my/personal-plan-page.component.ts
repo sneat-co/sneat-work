@@ -18,7 +18,7 @@ import {
   PRO_MONTHLY,
   PRO_YEARLY,
   PRO_YEARLY_SAVING_PERCENT,
-} from './personal-plans';
+} from '@sneat/work-plans';
 
 // Plan comparison only. Until Paymentus can start and manage swork_pro on
 // the payer's Personal Space, neither membership nor a return URL tells us

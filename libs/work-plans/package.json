@@ -1,0 +1,6 @@
+{
+  "name": "@sneat/work-plans",
+  "private": true,
+  "type": "module",
+  "exports": "./index.ts"
+}

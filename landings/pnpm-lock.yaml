@@ -11,6 +11,9 @@ importers:
       '@astrojs/sitemap':
         specifier: ^3.2.0
         version: 3.7.7
+      '@sneat/work-plans':
+        specifier: link:../libs/work-plans
+        version: link:../libs/work-plans
       astro:
         specifier: ^7.0.0
         version: 7.4.14(@types/node@24.13.2)(esbuild@0.28.2)(yaml@2.9.1)

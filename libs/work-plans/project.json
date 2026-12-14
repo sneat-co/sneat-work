@@ -1,0 +1,7 @@
+{
+  "name": "work-plans",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "library",
+  "sourceRoot": "libs/work-plans",
+  "tags": ["layer:contract", "domain:work"]
+}

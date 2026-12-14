@@ -9,7 +9,7 @@ import {
   PRO_MONTHLY,
   PRO_YEARLY,
   PRO_YEARLY_SAVING_PERCENT,
-} from "../../../apps/work-app/src/app/my/personal-plans.ts";
+} from "@sneat/work-plans";
 
 export {
   CURRENCY,
