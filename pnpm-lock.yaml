@@ -135,8 +135,8 @@ importers:
         specifier: 0.3.3
         version: 0.3.3(734e13754ce70cd2ef056fe0c229d52f)
       '@sneat/ext-scrumspace-retrospectives':
-        specifier: 0.2.6
-        version: 0.2.6(07c507aebeb98f8e10f02ae72a771329)
+        specifier: 0.2.7
+        version: 0.2.7(07c507aebeb98f8e10f02ae72a771329)
       '@sneat/ext-scrumspace-scrummodels':
         specifier: 0.2.3
         version: 0.2.3(bc0ecb214ae97f285fcb8b9244c68642)
@@ -4936,8 +4936,8 @@ packages:
       firebase: '>=13.0.0 <14.0.0'
       rxjs: ^7.8.0
 
-  '@sneat/ext-scrumspace-retrospectives@0.2.6':
-    resolution: {integrity: sha512-h/QUbsoxLNE7ijmrpB3LZlM8ZpwXx1Oe9QReBRRDh9YMp5IOIjZ3izdBrcDxP8YSNaX7/IHAliDl1jv0/5tuZw==}
+  '@sneat/ext-scrumspace-retrospectives@0.2.7':
+    resolution: {integrity: sha512-kqkwJSH/q1/5qrKNc9sD1DENROMZyJLhMKgqSJZcz/8fNjA67kbVWAwG67snCimoPEaxr8dAZ2cHWatyaTB4ig==}
     peerDependencies:
       '@angular/cdk': 22.3.2
       '@angular/common': 22.3.2
@@ -15021,7 +15021,7 @@ snapshots:
       ts-md5: 2.0.1
       tslib: 2.9.1
 
-  '@sneat/ext-scrumspace-retrospectives@0.2.6(07c507aebeb98f8e10f02ae72a771329)':
+  '@sneat/ext-scrumspace-retrospectives@0.2.7(07c507aebeb98f8e10f02ae72a771329)':
     dependencies:
       '@angular/cdk': 22.3.2(@angular/common@22.3.2(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2))(rxjs@7.8.2))(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2))(@angular/forms@22.3.2(@angular/common@22.3.2(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2))(rxjs@7.8.2))(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2))(@angular/platform-browser@22.3.2(@angular/animations@22.3.2(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2)))(@angular/common@22.3.2(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2))(rxjs@7.8.2))(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2)))(rxjs@7.8.2))(@angular/platform-browser@22.3.2(@angular/animations@22.3.2(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2)))(@angular/common@22.3.2(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2))(rxjs@7.8.2))(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2)))(rxjs@7.8.2)
       '@angular/common': 22.3.2(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2))(rxjs@7.8.2)
