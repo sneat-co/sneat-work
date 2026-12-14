@@ -32,7 +32,7 @@
     "@sneat/datetime": "0.1.1",
     "@sneat/dto": "0.27.58",
     "@sneat/ext-scrumspace-dailyscrum": "0.3.3",
-    "@sneat/ext-scrumspace-retrospectives": "0.2.4",
+    "@sneat/ext-scrumspace-retrospectives": "0.2.5",
     "@sneat/ext-scrumspace-scrummodels": "0.2.3",
     "@sneat/extension-assetus-contract": "0.2.6",
     "@sneat/extension-calendarius": "0.26.1",

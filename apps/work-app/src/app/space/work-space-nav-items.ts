@@ -31,7 +31,11 @@ export const RETRO_SPACE_TYPES: readonly SpaceType[] = ['team', 'company'];
  * work-space.routes.spec.ts). work-space.routes.ts matches the retrospectives
  * branch on them only.
  */
-export const RETRO_PATHS: readonly string[] = ['retros', 'retrospective'];
+export const RETRO_PATHS: readonly string[] = [
+  'retros',
+  'retrospectives',
+  'retrospective',
+];
 
 /**
  * The module items of Sneat Work's space side menu, rendered by the shared
