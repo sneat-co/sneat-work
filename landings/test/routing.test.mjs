@@ -455,7 +455,13 @@ test('pricing data: EUR only, VAT included, savings add up', async () => {
   const big = pricing.EXAMPLES.find((e) => /-person team/.test(e.who));
   const size = Number(/(\d+)-person/.exec(big.who)[1]);
   const pro = size - pricing.FREE_TEAM_CAP;
-  assert.match(big.detail, new RegExp(`other ${pro} need Pro: €${pro * pricing.PRO_MONTHLY} a month`));
+  assert.ok(big.situation.includes(`All ${size} members want to post`));
+  assert.ok(big.detail.includes(`All ${size} can join and read`));
+  assert.ok(
+    big.detail.includes(
+      `other ${pro} need Pro to post at €${pricing.PRO_MONTHLY} each per month (€${pro * pricing.PRO_MONTHLY} in total)`,
+    ),
+  );
   // llms.txt is static; its numbers must match the data file.
   const llms = read('public', 'llms.txt');
   for (const amount of [
@@ -466,7 +472,8 @@ test('pricing data: EUR only, VAT included, savings add up', async () => {
   ]) {
     assert.ok(llms.includes(`€${amount} `), `llms.txt lacks €${amount}`);
   }
-  assert.ok(llms.includes(`up to ${pricing.FREE_TEAM_CAP} members`));
+  assert.ok(llms.includes(`first ${pricing.FREE_TEAM_CAP} Free members to join`));
+  assert.ok(llms.includes('Later members can still join and read'));
   assert.ok(llms.includes('https://sneat.work/en/pricing/'));
   // Founder 2026-12-11: Free is one team, not one active space a month, and
   // joining a second team is not free. No copy may say otherwise.
@@ -494,6 +501,35 @@ test('pricing data: EUR only, VAT included, savings add up', async () => {
     /one (work space|team) (a|per) month/i,
   ]) {
     assert.doesNotMatch(copy, pattern);
+  }
+});
+
+test('a tenth Free member can join and read while the first nine keep posting', async () => {
+  const pricing = await import('../src/data/pricing.ts');
+  const free = pricing.PLANS.find((plan) => plan.id === 'free');
+  const points = free.points.join(' ');
+  for (const summary of [points, pricing.FREE_AGILE_SUMMARY]) {
+    assert.match(summary, /first 9 Free members to join can post standups/i);
+    assert.match(summary, /take part in retros/);
+  }
+  assert.match(points, /edit lists and tasks/);
+  assert.match(points, /Later members can still join and read/);
+  assert.match(points, /need Pro to post or edit/);
+  assert.match(points, /Pro members don't take a Free place/);
+  const faq = pricing.FAQS.find((entry) =>
+    /already has 9 Free members/.test(entry.q),
+  );
+  assert.match(faq.a, /You can join and read/);
+  assert.match(faq.a, /need Pro to post standups/);
+  assert.match(faq.a, /leaves or goes Pro, the next Free member in join order/);
+
+  // Catch stale templates, metadata and the static summary as well as pricing.ts.
+  const admissionCap =
+    /up to (?:9|nine|\$?\{FREE_TEAM_CAP\}) (?:Free )?members|pay only when .*team grows past/i;
+  assert.match('one team of up to ${FREE_TEAM_CAP} members', admissionCap);
+  assert.match('up to 9 Free members', admissionCap);
+  for (const file of linkSourceFiles()) {
+    assert.doesNotMatch(readFileSync(file, 'utf8'), admissionCap, file);
   }
 });
 

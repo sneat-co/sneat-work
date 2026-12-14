@@ -1,7 +1,7 @@
 ---
 import BaseLayout from "../../../../layouts/BaseLayout.astro";
 import "../../../../styles/agile.css";
-import { FREE_TEAM_CAP } from "../../../../data/pricing";
+import { FREE_AGILE_SUMMARY } from "../../../../data/pricing";
 import { SITE, breadcrumbLd, faqLd } from "../../../../data/seo";
 
 // Guide: daily standup questions. Search intent: "daily standup questions",
@@ -114,7 +114,7 @@ const faqs = [
   },
   {
     q: "Which questions does the Sneat Work standup use?",
-    a: `Yesterday, today and blockers, with blockers on their own line so they stand out in the team view. It is free for one team of up to ${FREE_TEAM_CAP} members.`,
+    a: `Yesterday, today and blockers, with blockers on their own line so they stand out in the team view. ${FREE_AGILE_SUMMARY}`,
   },
 ];
 
@@ -163,7 +163,7 @@ const jsonLd = [
         <a class="btn btn-primary" href={APP_URL}>Run a free standup →</a>
         <a class="btn btn-secondary" href="#sets">See the question sets</a>
       </div>
-      <p class="ag-microcopy">Free for one team of up to {FREE_TEAM_CAP} members · Async or live</p>
+      <p class="ag-microcopy">{FREE_AGILE_SUMMARY} · Async or live</p>
     </div>
   </section>
 
@@ -245,7 +245,7 @@ const jsonLd = [
   <section class="section ag-cta-band">
     <div class="container">
       <h2>Run tomorrow's standup free</h2>
-      <p>Yesterday, today and blockers — async or live. Free for one team of up to {FREE_TEAM_CAP} members.</p>
+      <p>Yesterday, today and blockers — async or live. {FREE_AGILE_SUMMARY}</p>
       <div class="ag-cta-row">
         <a class="btn btn-primary" href={APP_URL}>Start your team's standup →</a>
       </div>

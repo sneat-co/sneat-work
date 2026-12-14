@@ -25,8 +25,8 @@ export {
 // - EUR only. Every advertised price includes VAT; nothing is added on top.
 // - Free: a member of 1 team; joining a second team needs Pro. The company
 //   and departments above your team come with it automatically and never
-//   count. Up to 9 Free members in the one active space (R26: Free = one
-//   active space; company-level teamwork is a second one and needs Pro).
+//   count. The first 9 Free members by join order can work in their active
+//   space. Later members can still join and read (R23, R26).
 // - Personal Pro: per person, paid by the person; any number of teams in any
 //   number of organisations; does not count toward a space's 9.
 // - Business: per active team, paid by the company. Not purchasable yet; it
@@ -62,8 +62,15 @@ export const NON_BILLABLE_ACTIONS =
 /** Teams a Free user can be a member of; the spaces above it don't count. */
 export const FREE_TEAMS = 1;
 
-/** What the cap counts (ruled 2026-12-11: all Free members). */
-export const FREE_CAP_UNIT = "members";
+/** Shared by the Agile pages, their metadata and the home page. */
+export const FREE_AGILE_SUMMARY =
+  `In one team, the first ${FREE_TEAM_CAP} Free members to join can post standups and take part in retros.`;
+
+export const FREE_TEAM_SUMMARY =
+  `The first ${FREE_TEAM_CAP} Free members to join can post standups, take part in retros and edit lists and tasks in your one team.`;
+
+export const LATER_MEMBERS =
+  "Later members can still join and read. Until a Free place opens up, they need Pro to post or edit.";
 
 // --- Business (coming soon) ---------------------------------------------------
 
@@ -115,8 +122,6 @@ export type Plan = {
   highlight?: boolean;
 };
 
-const capPhrase = `up to ${FREE_TEAM_CAP} Free ${FREE_CAP_UNIT} in the one space you collaborate in`;
-
 export const PLANS: Plan[] = [
   {
     id: "free",
@@ -126,15 +131,15 @@ export const PLANS: Plan[] = [
     yearly: { amount: eur(0), unit: "forever", note: "" },
     points: [
       "Be a member of one team. The company and departments above it come with it and don't count.",
-      `${capPhrase[0].toUpperCase()}${capPhrase.slice(1)}; Pro members don't count toward the ${FREE_TEAM_CAP}`,
-      "Standups, retrospectives, lists and tasks in your one team",
-      "Free users are full members",
+      FREE_TEAM_SUMMARY,
+      LATER_MEMBERS,
+      "Pro members don't take a Free place.",
     ],
   },
   {
     id: "pro",
     name: "Personal Pro",
-    tagline: "For people in more than one team.",
+    tagline: "For working across teams or beyond the Free limit.",
     monthly: {
       amount: eur(PRO_MONTHLY),
       unit: "per month",
@@ -148,7 +153,7 @@ export const PLANS: Plan[] = [
     points: [
       "Per person, paid by the person",
       "Be a member of any number of teams, in any number of organisations",
-      `Doesn't count toward a space's ${FREE_TEAM_CAP} Free ${FREE_CAP_UNIT}`,
+      "Post and edit even when all Free places are taken",
     ],
     highlight: true,
   },
@@ -168,7 +173,7 @@ export const PLANS: Plan[] = [
     },
     points: [
       "The company will be billed on one company invoice with its VAT number",
-      "Every member of a covered space is free, with no member limit",
+      "Everyone in a covered space will be able to work without a personal subscription",
       "Pay only for active teams: idle spaces cost nothing",
     ],
   },
@@ -176,13 +181,13 @@ export const PLANS: Plan[] = [
 
 // --- Value proposition --------------------------------------------------------
 
-export const HEADLINE = "One team. Free forever.";
+export const HEADLINE = "Start with one team on Free.";
 export const SUBHEADLINE = "Unlimited teams. One Pro subscription.";
 export const SUPPORTING_POINTS = [
   "No per-seat pricing",
   "No minimum number of paid users",
   "No organisation-wide upgrade required",
-  `Pay only when you join a second team, or your team grows past ${FREE_TEAM_CAP} Free members`,
+  `The first ${FREE_TEAM_CAP} Free members to join keep working when the team grows`,
 ];
 
 // --- Examples -----------------------------------------------------------------
@@ -217,9 +222,9 @@ export const EXAMPLES: Example[] = [
   },
   {
     who: `A ${EXAMPLE_TEAM_SIZE}-person team`,
-    situation: `All ${EXAMPLE_TEAM_SIZE} people are members of one team.`,
-    verdict: `${EXAMPLE_PRO_TOTAL} a month, or ${eur(BUSINESS_MONTHLY_PER_TEAM)} on Business`,
-    detail: `${FREE_TEAM_CAP} people are Free. The other ${EXAMPLE_PRO_COUNT} need Pro: ${EXAMPLE_PRO_TOTAL} a month, paid by each of them. On Business, the company pays ${eur(BUSINESS_MONTHLY_PER_TEAM)} a month and all ${EXAMPLE_TEAM_SIZE} are free.`,
+    situation: `All ${EXAMPLE_TEAM_SIZE} members want to post standups in their only team.`,
+    verdict: `${EXAMPLE_PRO_COUNT} Personal Pro subscriptions`,
+    detail: `All ${EXAMPLE_TEAM_SIZE} can join and read. The first ${FREE_TEAM_CAP} Free members to join can post for free. The other ${EXAMPLE_PRO_COUNT} need Pro to post at ${eur(PRO_MONTHLY)} each per month (${EXAMPLE_PRO_TOTAL} in total). When Business launches, the company could cover this active team for ${eur(BUSINESS_MONTHLY_PER_TEAM)} a month.`,
   },
   {
     who: "Dana, a freelancer",
@@ -251,8 +256,8 @@ export const FAQS: Faq[] = [
     a: "Personal Pro. One subscription covers any number of teams in any number of organisations. It belongs to you, not to the organisations, and you pay for it yourself.",
   },
   {
-    q: `What happens when a space has ${FREE_TEAM_CAP} Free members?`,
-    a: `You can have ${capPhrase}. Pro members don't count toward the ${FREE_TEAM_CAP}, so the space can keep growing with Pro members. When Business launches, a company can cover the space instead, with no member limit.`,
+    q: `Can I join my first team if it already has ${FREE_TEAM_CAP} Free members?`,
+    a: `Yes. You can join and read. The first ${FREE_TEAM_CAP} Free members to join keep working on Free. You need Pro to post standups, take part in retros or edit lists and tasks until a Free place opens up. If one of the first ${FREE_TEAM_CAP} leaves or goes Pro, the next Free member in join order gets that place.`,
   },
   {
     q: "What happens if I cancel or downgrade?",

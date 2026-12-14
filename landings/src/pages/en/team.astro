@@ -2,7 +2,8 @@
 import BaseLayout from "../../layouts/BaseLayout.astro";
 import ServiceCard from "../../components/ServiceCard.astro";
 import {
-  FREE_TEAM_CAP,
+  FREE_TEAM_SUMMARY,
+  LATER_MEMBERS,
   PRO_MONTHLY,
   PRO_YEARLY,
   VAT_LINE,
@@ -192,14 +193,15 @@ const platform = [
     <div class="container">
       <div class="text-center section-head">
         <p class="eyebrow">Pricing</p>
-        <h2>One team free. More teams with Pro.</h2>
+        <h2>Start with one team on Free.</h2>
         <p>
-          <strong>Free</strong> for one team of up to {FREE_TEAM_CAP} members, with standups,
-          retros, lists and tasks. <strong>Pro</strong> is {eur(PRO_MONTHLY)} a month or{" "}
-          {eur(PRO_YEARLY)} a year per person: be a member of as many teams as you like, in
-          any organisation, and Pro members don't count toward
-          the {FREE_TEAM_CAP}. Business plans for companies, priced per active team, are
-          coming soon. {VAT_LINE}
+          {FREE_TEAM_SUMMARY} {LATER_MEMBERS}
+        </p>
+        <p>
+          <strong>Personal Pro</strong> covers unlimited teams across organisations for{" "}
+          {eur(PRO_MONTHLY)} a month or {eur(PRO_YEARLY)} a year per person. {VAT_LINE}{" "}
+          Pro members don't take a Free place. Personal Pro upgrades and Business plans
+          are coming soon.
         </p>
         <p><a href="/en/pricing/">See pricing →</a></p>
       </div>

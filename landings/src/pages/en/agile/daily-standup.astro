@@ -1,7 +1,7 @@
 ---
 import BaseLayout from "../../../layouts/BaseLayout.astro";
 import "../../../styles/agile.css";
-import { FREE_TEAM_CAP } from "../../../data/pricing";
+import { FREE_AGILE_SUMMARY } from "../../../data/pricing";
 import { freeWebAppLd } from "../../../data/seo";
 
 // Daily standup feature page. Search intent: "free daily standup tool",
@@ -57,11 +57,11 @@ const faqs = [
   },
   {
     q: "Is the daily standup tool free?",
-    a: `Yes. One team of up to ${FREE_TEAM_CAP} members is free, with daily standups and retrospectives included.`,
+    a: `Yes. ${FREE_AGILE_SUMMARY} Others can join that team and read.`,
   },
 ];
 
-const DESCRIPTION = `Free daily standup tool for async and live standups. Everyone posts yesterday, today and blockers; the team view shows them at a glance, with a timer for live standups. Free for one team of up to ${FREE_TEAM_CAP} members.`;
+const DESCRIPTION = `Run async or live standups with a shared view of updates and blockers. ${FREE_AGILE_SUMMARY}`;
 
 const jsonLd = [
   freeWebAppLd("Sneat Work daily standups", PAGE, DESCRIPTION),
@@ -111,7 +111,7 @@ const jsonLd = [
           <a class="btn btn-primary" href={APP_URL}>Start your team's standup →</a>
           <a class="btn btn-secondary" href="#how">How it works</a>
         </div>
-        <p class="ag-microcopy">Free for one team of up to {FREE_TEAM_CAP} members · Async or live</p>
+        <p class="ag-microcopy">{FREE_AGILE_SUMMARY} · Async or live</p>
       </div>
 
       <div class="ag-mock" role="img" aria-label="Example team view: each member's yesterday, today and blockers, with a live timer">
@@ -272,7 +272,7 @@ const jsonLd = [
   <section class="section ag-cta-band">
     <div class="container">
       <h2>Start your team's standup</h2>
-      <p>Free for one team of up to {FREE_TEAM_CAP} members. Sign up and post the first update today.</p>
+      <p>{FREE_AGILE_SUMMARY} Sign up and post the first update today.</p>
       <div class="ag-cta-row">
         <a class="btn btn-primary" href={APP_URL}>Start your team's standup →</a>
       </div>

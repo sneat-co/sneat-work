@@ -1,7 +1,7 @@
 ---
 import BaseLayout from "../../../layouts/BaseLayout.astro";
 import "../../../styles/agile.css";
-import { FREE_TEAM_CAP } from "../../../data/pricing";
+import { FREE_AGILE_SUMMARY } from "../../../data/pricing";
 import { breadcrumbLd, freeWebAppLd } from "../../../data/seo";
 
 // Agile hub: daily standups and retrospectives as one set of team rituals.
@@ -26,7 +26,7 @@ const loop = [
     text: "The top items become action items. Bring them back to the next standup and see whether the same blockers return.",
   },
 ];
-const DESCRIPTION = `Free agile tools for teams: daily standups and sprint retrospectives in one team space. Async or live standups with yesterday, today and blockers; retros that collect, vote and turn ideas into action items. Free for one team of up to ${FREE_TEAM_CAP} members.`;
+const DESCRIPTION = `Run daily standups and sprint retrospectives in one team space. ${FREE_AGILE_SUMMARY}`;
 const jsonLd = [
   freeWebAppLd("Sneat Work agile rituals", "https://sneat.work/en/agile/", DESCRIPTION),
   breadcrumbLd([{ name: "Agile", path: "/en/agile/" }]),
@@ -52,7 +52,7 @@ const jsonLd = [
         <a class="btn btn-secondary" href="#rituals">See both rituals</a>
       </div>
       <p class="ag-microcopy">
-        Free for one team of up to {FREE_TEAM_CAP} members · 🌅 Daily standups, async or live · 🔄 Retros with voting and action
+        {FREE_AGILE_SUMMARY} · 🌅 Daily standups, async or live · 🔄 Retros with voting and action
         items
       </p>
     </div>
@@ -214,7 +214,7 @@ const jsonLd = [
   <section class="section ag-cta-band">
     <div class="container">
       <h2>Give your team a better rhythm</h2>
-      <p>Free for one team of up to {FREE_TEAM_CAP} members. Sign up and run your first standup today.</p>
+      <p>{FREE_AGILE_SUMMARY} Sign up and run your first standup today.</p>
       <div class="ag-cta-row">
         <a class="btn btn-primary" href={APP_URL}>Start free →</a>
       </div>

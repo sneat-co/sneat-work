@@ -1,7 +1,7 @@
 ---
 import BaseLayout from "../../../../layouts/BaseLayout.astro";
 import "../../../../styles/agile.css";
-import { FREE_TEAM_CAP } from "../../../../data/pricing";
+import { FREE_AGILE_SUMMARY } from "../../../../data/pricing";
 import { SITE, breadcrumbLd, faqLd } from "../../../../data/seo";
 
 // Guide: retrospective formats. Search intent: "retrospective formats",
@@ -153,7 +153,7 @@ const faqs = [
   },
   {
     q: "Is the retrospective tool free?",
-    a: `Yes. One team of up to ${FREE_TEAM_CAP} members is free, with retrospectives and daily standups included.`,
+    a: `Yes. ${FREE_AGILE_SUMMARY} Others can join that team and read.`,
   },
 ];
 
@@ -203,7 +203,7 @@ const jsonLd = [
         <a class="btn btn-primary" href={APP_URL}>Run a free retro →</a>
         <a class="btn btn-secondary" href="#compare">Compare formats</a>
       </div>
-      <p class="ag-microcopy">Free for one team of up to {FREE_TEAM_CAP} members</p>
+      <p class="ag-microcopy">{FREE_AGILE_SUMMARY}</p>
     </div>
   </section>
 
@@ -284,7 +284,7 @@ const jsonLd = [
   <section class="section ag-cta-band">
     <div class="container">
       <h2>Run your next retro free</h2>
-      <p>Collect, vote and agree on action items. Free for one team of up to {FREE_TEAM_CAP} members.</p>
+      <p>Collect, vote and agree on action items. {FREE_AGILE_SUMMARY}</p>
       <div class="ag-cta-row">
         <a class="btn btn-primary" href={APP_URL}>Start your team's retro →</a>
       </div>
