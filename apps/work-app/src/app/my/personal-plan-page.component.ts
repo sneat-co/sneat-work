@@ -14,7 +14,9 @@ import { IonTitle } from '@ionic/angular/ion-title';
 import { IonToolbar } from '@ionic/angular/ion-toolbar';
 import {
   eur,
-  FREE_TEAM_CAP,
+  FREE_ROLLOUT,
+  FREE_TEAM_SUMMARY,
+  LATER_MEMBERS,
   PRO_MONTHLY,
   PRO_YEARLY,
   PRO_YEARLY_SAVING_PERCENT,
@@ -56,12 +58,13 @@ import {
         </ion-item-divider>
         <ion-card-content>
           <p>
-            Work in one team. The first {{ freeTeamCap }} Free members to join
-            can post standups, take part in retros and edit lists and tasks.
+            <strong>{{ rollout }}</strong>
           </p>
+          <p>{{ teamSummary }}</p>
+          <p>{{ laterMembers }}</p>
           <p>
-            Read the company and department spaces above your team. Set up other
-            spaces on your own for free.
+            You will also be able to read company and department spaces above
+            your team and set up other spaces on your own for free.
           </p>
           <ion-button routerLink="/main" routerDirection="root" fill="outline">
             Open my spaces
@@ -79,8 +82,8 @@ import {
             (save {{ saving }}%). Prices include VAT.
           </p>
           <p>
-            You pay for one subscription across all your teams and
-            organisations. Pro members don't count towards the Free limit.
+            You'll pay for one subscription across all your teams and
+            organisations. Pro members won't count towards the Free limit.
           </p>
           <p>
             <strong>Upgrades and billing changes are not available yet.</strong>
@@ -114,7 +117,9 @@ import {
   `,
 })
 export class PersonalPlanPageComponent {
-  protected readonly freeTeamCap = FREE_TEAM_CAP;
+  protected readonly rollout = FREE_ROLLOUT;
+  protected readonly teamSummary = FREE_TEAM_SUMMARY;
+  protected readonly laterMembers = LATER_MEMBERS;
   protected readonly monthly = eur(PRO_MONTHLY);
   protected readonly yearly = eur(PRO_YEARLY);
   protected readonly saving = PRO_YEARLY_SAVING_PERCENT;

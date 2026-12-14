@@ -39,7 +39,16 @@ describe('Personal plans and billing', () => {
     expect(page?.querySelector('ion-button')?.getAttribute('routerLink')).toBe(
       '/main',
     );
-    expect(page?.textContent).toContain('first 9 Free members');
+    const free = page?.querySelector('ion-card')?.textContent;
+    expect(free).toContain('planned Free limits are not in effect');
+    expect(free).toContain('only when Personal Pro is available');
+    expect(free).toContain('first 9 Free members to join will be able to post');
+    expect(free).toContain(
+      "If you're number 10 or later, you'll still be able to join and read",
+    );
+    expect(free).toContain(
+      "You'll need Pro to post or edit until a Free place opens up",
+    );
     expect(page?.textContent).toContain('€11 a month or €99 a year');
     expect(page?.textContent).toContain('save 25%');
     expect(page?.textContent).toContain('Prices include VAT');

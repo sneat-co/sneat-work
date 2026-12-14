@@ -2,7 +2,7 @@
 
 Sneat Work is the professional side of the Sneat platform: a modular space for teams, work and operations. Free daily standups and free sprint retrospectives are available (/en/agile/); the rest of Team, and Flow, are in development.
 
-Free covers one team. The first 9 Free members to join can post standups, take part in retros and edit lists and tasks. Later members can still join and read. They need Pro for that work until a Free place opens up. The company and departments above your team are included for reading. Personal Pro covers unlimited teams across organisations for €11 a month or €99 a year per person. Pro members do not take a Free place. Business will cost €33 per active team per month or €330 a year. All prices include VAT. Personal Pro upgrades and Business plans are not available yet. Full pricing is at https://sneat.work/en/pricing/
+The planned Free limits are not in effect. They will start only when Personal Pro is available. The first 9 Free members to join will be able to post standups, take part in retros and edit lists and tasks in one team. If you're number 10 or later, you'll still be able to join and read. You'll need Pro for that work until a Free place opens up. Reading the company and departments above your team will be included. Personal Pro will cover unlimited teams across organisations for €11 a month or €99 a year per person. Pro members will not take a Free place. Business will cost €33 per active team per month or €330 a year. All prices include VAT. Personal Pro upgrades and Business plans are not available yet. Full pricing is at https://sneat.work/en/pricing/
 
 - Product overview: https://sneat.work/
 - Team: https://sneat.work/en/team/

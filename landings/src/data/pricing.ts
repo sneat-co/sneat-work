@@ -5,7 +5,10 @@ import {
   CURRENCY,
   CURRENCY_SYMBOL,
   eur,
+  FREE_ROLLOUT,
   FREE_TEAM_CAP,
+  FREE_TEAM_SUMMARY,
+  LATER_MEMBERS,
   PRO_MONTHLY,
   PRO_YEARLY,
   PRO_YEARLY_SAVING_PERCENT,
@@ -15,7 +18,10 @@ export {
   CURRENCY,
   CURRENCY_SYMBOL,
   eur,
+  FREE_ROLLOUT,
   FREE_TEAM_CAP,
+  FREE_TEAM_SUMMARY,
+  LATER_MEMBERS,
   PRO_MONTHLY,
   PRO_YEARLY,
   PRO_YEARLY_SAVING_PERCENT,
@@ -45,7 +51,7 @@ export const VAT_LINE = "All prices include VAT. No VAT is added on top.";
 
 /** The one-line rule for what counts toward the Free limit. */
 export const WHAT_COUNTS =
-  "Only your team counts. The company and departments above it come with it and never count.";
+  "Free will cover one team. Reading the company and department spaces above it will be included.";
 
 /** Billable actions: they make a space active on Business and, for Free members, need Pro in a second space (R26). */
 export const BILLABLE_ACTIONS =
@@ -64,13 +70,7 @@ export const FREE_TEAMS = 1;
 
 /** Shared by the Agile pages, their metadata and the home page. */
 export const FREE_AGILE_SUMMARY =
-  `In one team, the first ${FREE_TEAM_CAP} Free members to join can post standups and take part in retros.`;
-
-export const FREE_TEAM_SUMMARY =
-  `The first ${FREE_TEAM_CAP} Free members to join can post standups, take part in retros and edit lists and tasks in your one team.`;
-
-export const LATER_MEMBERS =
-  "Later members can still join and read. Until a Free place opens up, they need Pro to post or edit.";
+  `When Personal Pro launches, the first ${FREE_TEAM_CAP} Free members to join one team will be able to post standups and take part in retros.`;
 
 // --- Business (coming soon) ---------------------------------------------------
 
@@ -126,20 +126,20 @@ export const PLANS: Plan[] = [
   {
     id: "free",
     name: "Free",
-    tagline: "For one team.",
+    tagline: "Available now. Limits start when Pro launches.",
     monthly: { amount: eur(0), unit: "forever", note: "" },
     yearly: { amount: eur(0), unit: "forever", note: "" },
     points: [
-      "Be a member of one team. The company and departments above it come with it and don't count.",
+      "Free will include one team and read access to the company and departments above it.",
       FREE_TEAM_SUMMARY,
       LATER_MEMBERS,
-      "Pro members don't take a Free place.",
+      "Pro members won't take a Free place.",
     ],
   },
   {
     id: "pro",
     name: "Personal Pro",
-    tagline: "For working across teams or beyond the Free limit.",
+    tagline: "Coming soon for people who work across teams or beyond the Free limit.",
     monthly: {
       amount: eur(PRO_MONTHLY),
       unit: "per month",
@@ -152,8 +152,8 @@ export const PLANS: Plan[] = [
     },
     points: [
       "Per person, paid by the person",
-      "Be a member of any number of teams, in any number of organisations",
-      "Post and edit even when all Free places are taken",
+      "One subscription will cover unlimited teams across organisations",
+      "You'll be able to post and edit even when all Free places are taken",
     ],
     highlight: true,
   },
@@ -181,13 +181,13 @@ export const PLANS: Plan[] = [
 
 // --- Value proposition --------------------------------------------------------
 
-export const HEADLINE = "Start with one team on Free.";
-export const SUBHEADLINE = "Unlimited teams. One Pro subscription.";
+export const HEADLINE = "Start free today.";
+export const SUBHEADLINE = "Personal Pro is coming soon.";
 export const SUPPORTING_POINTS = [
   "No per-seat pricing",
   "No minimum number of paid users",
   "No organisation-wide upgrade required",
-  `The first ${FREE_TEAM_CAP} Free members to join keep working when the team grows`,
+  `The first ${FREE_TEAM_CAP} Free members to join will keep working when the team grows`,
 ];
 
 // --- Examples -----------------------------------------------------------------
@@ -212,25 +212,25 @@ export const EXAMPLES: Example[] = [
     situation:
       "A member of the Backend team only. She automatically belongs to Engineering and Acme Ltd above it.",
     verdict: "Free",
-    detail: "One team. The spaces above it come with it and don't count.",
+    detail: "Her team will count as one. Reading the spaces above it will be included.",
   },
   {
     who: "Ben",
     situation: "A member of both the Backend and Frontend teams.",
     verdict: `Pro, ${eur(PRO_MONTHLY)} a month`,
-    detail: "Two teams, so Ben needs Pro, or nothing at all if Acme is on Business.",
+    detail: "Ben will need Pro to work in both teams. A future Business plan could cover both teams instead.",
   },
   {
     who: `A ${EXAMPLE_TEAM_SIZE}-person team`,
     situation: `All ${EXAMPLE_TEAM_SIZE} members want to post standups in their only team.`,
     verdict: `${EXAMPLE_PRO_COUNT} Personal Pro subscriptions`,
-    detail: `All ${EXAMPLE_TEAM_SIZE} can join and read. The first ${FREE_TEAM_CAP} Free members to join can post for free. The other ${EXAMPLE_PRO_COUNT} need Pro to post at ${eur(PRO_MONTHLY)} each per month (${EXAMPLE_PRO_TOTAL} in total). When Business launches, the company could cover this active team for ${eur(BUSINESS_MONTHLY_PER_TEAM)} a month.`,
+    detail: `All ${EXAMPLE_TEAM_SIZE} will be able to join and read. The first ${FREE_TEAM_CAP} Free members to join will be able to post for free. The other ${EXAMPLE_PRO_COUNT} will need Pro to post at ${eur(PRO_MONTHLY)} each per month (${EXAMPLE_PRO_TOTAL} in total). When Business launches, the company could cover this active team for ${eur(BUSINESS_MONTHLY_PER_TEAM)} a month.`,
   },
   {
     who: "Dana, a freelancer",
     situation: "A member of a team at each of two client companies.",
     verdict: "Pro",
-    detail: "One Pro subscription covers any number of teams in any number of organisations.",
+    detail: "One Pro subscription will cover both teams, even across organisations.",
   },
 ];
 
@@ -240,28 +240,28 @@ export type Faq = { q: string; a: string };
 
 export const FAQS: Faq[] = [
   {
-    q: "Our company space has hundreds of members. Does everyone need Pro?",
-    a: `No. Everyone in a company's teams is automatically a member of the company space, so it can have hundreds of members, and that never counts toward anyone's free team. Teamwork at company level (standups, retros, lists, tasks) is a second active space, so Free members who post there need Pro. When Business launches, the company can cover that space instead.`,
+    q: "Our company space has hundreds of members. Will everyone need Pro?",
+    a: `No. Under the planned rules, reading the company space will never count as a second team. For people working in a team, posting at company level will mean working in a second active space. Free members who post there will need Pro. When Business launches, the company can cover that space instead.`,
   },
   {
-    q: "How do companies, departments and teams count?",
-    a: "Only the team you are a member of counts. When you join a team, you automatically become a member of the company and departments above it, and those never count. Access flows upwards only: a member of the Backend team can see Engineering and Acme Ltd, but being a member of a parent never opens its teams.",
+    q: "How will companies, departments and teams count?",
+    a: "When Personal Pro launches, only your team will count. Joining Backend will include access to Engineering and Acme Ltd above it. Joining a parent space will not automatically give you access to its teams.",
   },
   {
-    q: "Can I switch teams on Free?",
-    a: "Yes. Leave your team and join another one.",
+    q: "Will I be able to switch teams on Free?",
+    a: "Yes. Under the planned rules, you will be able to leave your team and join another one.",
   },
   {
-    q: "I work with more than one organisation. What do I need?",
-    a: "Personal Pro. One subscription covers any number of teams in any number of organisations. It belongs to you, not to the organisations, and you pay for it yourself.",
+    q: "I work with more than one organisation. What will I need?",
+    a: "The planned limits are not in effect yet. When Personal Pro launches, one subscription will cover unlimited teams across organisations. You will pay for it yourself.",
   },
   {
-    q: `Can I join my first team if it already has ${FREE_TEAM_CAP} Free members?`,
-    a: `Yes. You can join and read. The first ${FREE_TEAM_CAP} Free members to join keep working on Free. You need Pro to post standups, take part in retros or edit lists and tasks until a Free place opens up. If one of the first ${FREE_TEAM_CAP} leaves or goes Pro, the next Free member in join order gets that place.`,
+    q: `Will I be able to join my first team if it already has ${FREE_TEAM_CAP} Free members?`,
+    a: `Yes. Under the planned rules, you will be able to join and read. The first ${FREE_TEAM_CAP} Free members to join will keep working on Free. You will need Pro to post standups, take part in retros or edit lists and tasks until a Free place opens up. If one of the first ${FREE_TEAM_CAP} leaves or goes Pro, the next Free member in join order will get that place.`,
   },
   {
-    q: "What happens if I cancel or downgrade?",
-    a: "Nobody is removed from a team and no data is deleted.",
+    q: "What will happen if I cancel or downgrade?",
+    a: "Cancelling Personal Pro will keep you on Pro until the end of the paid period. You will then return to Free and keep your team memberships and data.",
   },
   {
     q: "Do prices include VAT? Can we get a business invoice?",

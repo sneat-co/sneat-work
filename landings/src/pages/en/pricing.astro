@@ -6,6 +6,7 @@ import {
   CTA,
   EXAMPLES,
   FAQS,
+  FREE_ROLLOUT,
   FREE_TEAM_CAP,
   HEADLINE,
   PLANS,
@@ -47,13 +48,14 @@ const jsonLd = [
 
 <BaseLayout
   title="Pricing for Free and Personal Pro | Sneat Work"
-  description={`The first ${FREE_TEAM_CAP} Free members to join one team can post and edit. Others can join and read. Personal Pro covers unlimited teams for ${eur(PRO_MONTHLY)} a month or ${eur(PRO_YEARLY)} a year, VAT included.`}
+  description={`Free limits are planned for the Personal Pro launch. The first ${FREE_TEAM_CAP} Free members will be able to post in one team. Pro will cost ${eur(PRO_MONTHLY)} a month or ${eur(PRO_YEARLY)} a year, VAT included.`}
   jsonLd={jsonLd}
 >
   <section class="ag-hero pr-hero">
     <div class="container ag-center">
-      <p class="eyebrow">Pricing</p>
+      <p class="eyebrow">Pricing preview</p>
       <h1>{HEADLINE}<br /><span class="ag-accent">{SUBHEADLINE}</span></h1>
+      <p>{FREE_ROLLOUT}</p>
       <ul class="pr-points">
         {SUPPORTING_POINTS.map((p) => <li>{p}</li>)}
       </ul>
@@ -113,10 +115,10 @@ const jsonLd = [
     <div class="container">
       <div class="text-center section-head">
         <p class="eyebrow">Examples</p>
-        <h2 id="examples-title">Who pays what</h2>
+        <h2 id="examples-title">Who will pay what?</h2>
         <p>
           Acme Ltd has an Engineering department with two teams, Backend and Frontend.
-          Here is how the plans work out for the people in it.
+          These examples show how the planned prices will apply.
         </p>
       </div>
       <ul class="grid grid-2 pr-examples">
