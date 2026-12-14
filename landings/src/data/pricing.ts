@@ -1,8 +1,26 @@
-// Sneat Work pricing: the single source of truth for every price and plan rule
-// shown on sneat.work. The pricing page (src/pages/en/pricing.astro) and the
-// Team page's #pricing paragraph read from here; public/llms.txt is static and
-// is kept in step by hand (test/routing.test.mjs checks its numbers).
-//
+// Sneat Work pricing. The public page and the signed-in comparison share
+// one set of personal plan terms. The Team page and llms.txt also show prices
+// (test/routing.test.mjs checks the static copy).
+import {
+  CURRENCY,
+  CURRENCY_SYMBOL,
+  eur,
+  FREE_TEAM_CAP,
+  PRO_MONTHLY,
+  PRO_YEARLY,
+  PRO_YEARLY_SAVING_PERCENT,
+} from "../../../apps/work-app/src/app/my/personal-plans.ts";
+
+export {
+  CURRENCY,
+  CURRENCY_SYMBOL,
+  eur,
+  FREE_TEAM_CAP,
+  PRO_MONTHLY,
+  PRO_YEARLY,
+  PRO_YEARLY_SAVING_PERCENT,
+};
+
 // Model: founder rulings of 2026-12-11, umbrella sneat-co/backstage#898.
 // - EUR only. Every advertised price includes VAT; nothing is added on top.
 // - Free: a member of 1 team; joining a second team needs Pro. The company
@@ -20,13 +38,6 @@
 //
 // Keep prices as plain numbers; the page formats them. Plain strings only (no
 // HTML) so the same text can feed the page and its FAQPage JSON-LD.
-
-export const CURRENCY = "EUR";
-export const CURRENCY_SYMBOL = "€";
-
-/** "€11", "€8.25", "€0". */
-export const eur = (amount: number): string =>
-  `${CURRENCY_SYMBOL}${Number.isInteger(amount) ? amount : amount.toFixed(2)}`;
 
 export const VAT_LINE = "All prices include VAT. No VAT is added on top.";
 
@@ -46,28 +57,13 @@ export const NON_BILLABLE_ACTIONS =
 
 // --- Free ---------------------------------------------------------------------
 
+// public/og.png (source scripts/og/og.html) says "Free for one team": regenerate
+// it if the Free offer stops being one free team.
 /** Teams a Free user can be a member of; the spaces above it don't count. */
 export const FREE_TEAMS = 1;
 
-/**
- * Free members in any space where billable actions happen, at any level
- * (company, department or team): all Free members count; Pro members never
- * do. A space used only for reading is not capped.
- */
-// public/og.png (source scripts/og/og.html) says "Free for one team": regenerate
-// it if the Free offer stops being one free team.
-export const FREE_TEAM_CAP = 9;
 /** What the cap counts (ruled 2026-12-11: all Free members). */
 export const FREE_CAP_UNIT = "members";
-
-// --- Personal Pro -------------------------------------------------------------
-
-export const PRO_MONTHLY = 11;
-export const PRO_YEARLY = 99;
-/** 25: yearly saves 25% against 12 monthly payments. */
-export const PRO_YEARLY_SAVING_PERCENT = Math.round(
-  (1 - PRO_YEARLY / (PRO_MONTHLY * 12)) * 100,
-);
 
 // --- Business (coming soon) ---------------------------------------------------
 
@@ -86,9 +82,9 @@ export const APP_URL = "/main";
 export const CTA = {
   free: { label: "Start free", href: APP_URL },
   pro: {
-    label: "Start free",
-    href: APP_URL,
-    note: `Upgrade to Pro when you join a second team, or when your team already has ${FREE_TEAM_CAP} Free members`,
+    label: "View plans in the app",
+    href: "/my/plan",
+    note: "Sign-in required. Personal Pro upgrades aren't available yet.",
   },
   business: {
     status: "Coming soon",

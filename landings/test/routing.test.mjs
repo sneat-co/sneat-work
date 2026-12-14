@@ -417,7 +417,7 @@ test('landing links point at /en/ pages and the same-origin app', () => {
   }
 });
 
-// src/data/pricing.ts is the only place prices live. Node strips its types on
+// src/data/pricing.ts exports the shared plan terms. Node strips types on
 // import, so the test reads the same values the pages render.
 test('pricing data: EUR only, VAT included, savings add up', async () => {
   const pricing = await import('../src/data/pricing.ts');
@@ -438,7 +438,12 @@ test('pricing data: EUR only, VAT included, savings add up', async () => {
   );
   // Nothing can be bought yet: no checkout link anywhere.
   assert.equal(pricing.CTA.free.href, '/main');
-  assert.equal(pricing.CTA.pro.href, '/main');
+  assert.equal(pricing.CTA.pro.href, '/my/plan');
+  assert.match(pricing.CTA.pro.note, /upgrades aren't available yet/);
+  assert.match(
+    read('src', 'pages', 'en', 'pricing.astro'),
+    /href=\{CTA\.pro\.href\}/,
+  );
   assert.match(pricing.CTA.business.href, /^mailto:support@sneat\.co\?/);
   // Every FAQ entry is plain text, so it can feed FAQPage JSON-LD as is.
   assert.ok(pricing.FAQS.length > 0);

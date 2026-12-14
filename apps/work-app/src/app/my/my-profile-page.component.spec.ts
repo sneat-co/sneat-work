@@ -1,5 +1,6 @@
 import { TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { By } from '@angular/platform-browser';
+import { provideRouter, RouterLink } from '@angular/router';
 import { getStandardSneatProviders } from '@sneat/app';
 import { workAppEnvironmentConfig } from '../../environments/environment';
 import { MyProfilePageComponent } from './my-profile-page.component';
@@ -24,6 +25,16 @@ describe('MyProfilePageComponent', () => {
     expect(fixture.componentInstance).toBeTruthy();
     const host = fixture.nativeElement as HTMLElement;
     expect(host.querySelector('sneat-user-auth-accounts')).toBeTruthy();
+  });
+
+  it('links to personal plans and billing', () => {
+    const fixture = TestBed.createComponent(MyProfilePageComponent);
+    fixture.detectChanges();
+    const plans = fixture.debugElement.query(
+      By.css('ion-content > ion-button'),
+    );
+    expect(plans.nativeElement.textContent.trim()).toBe('Plans & billing');
+    expect(plans.injector.get(RouterLink).urlTree?.toString()).toBe('/my/plan');
   });
 
   it('is branded "Sneat Work" and goes back to the signed-in home', () => {

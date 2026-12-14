@@ -115,6 +115,7 @@ describe('WorkHomePageComponent', () => {
         ...getStandardSneatProviders(workAppEnvironmentConfig),
         provideRouter([
           { path: 'main', component: BlankPageComponent },
+          { path: 'my/plan', component: BlankPageComponent },
           { path: 'space/:spaceType/:spaceID', component: BlankPageComponent },
         ]),
         {
@@ -148,6 +149,17 @@ describe('WorkHomePageComponent', () => {
     [
       ...host.querySelectorAll('ion-card')[0].querySelectorAll('ion-item'),
     ].filter((item) => item.hasAttribute('tappable'));
+
+  it('opens plans without waiting for spaces or requesting billing data', async () => {
+    userState$.next(authenticated(undefined, 'loading'));
+    const plans = render().querySelector<HTMLElement>('ion-header ion-button');
+    expect(plans?.textContent?.trim()).toBe('Plans');
+    plans?.click();
+    await flush();
+    expect(TestBed.inject(Router).url).toBe('/my/plan');
+    expect(firestoreReadCalls(firestoreReads)).toEqual([]);
+    expect(apiPost).not.toHaveBeenCalled();
+  });
 
   it('groups work spaces under "My companies" and "My teams"', () => {
     const host = render();

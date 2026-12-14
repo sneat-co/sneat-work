@@ -203,6 +203,7 @@ test(
         '/space/team/x',
         '/space/company/acme/lists',
         '/my',
+        '/my/plan',
         '/signed-out',
         '/login',
         '/login/',

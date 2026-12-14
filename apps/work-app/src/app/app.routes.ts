@@ -314,6 +314,15 @@ export const appRoutes: Route[] = [
     redirectTo: `/login?returnTo=${encodeURIComponent(SIGNED_IN_HOME)}`,
   },
   {
+    path: 'my/plan',
+    loadComponent: () =>
+      import('./my/personal-plan-page.component').then(
+        (m) => m.PersonalPlanPageComponent,
+      ),
+    canActivate: [sneatAuthGuard],
+    data: { title: 'Plans & billing' },
+  },
+  {
     // User profile (linked auth accounts, country). Linked from the side menu's
     // sneat-auth-menu-item "signed in as" row. Guarded like the home page.
     path: 'my',

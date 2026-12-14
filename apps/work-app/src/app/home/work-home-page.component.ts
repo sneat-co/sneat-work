@@ -95,6 +95,9 @@ const newRequestID = (): string =>
           <ion-menu-button />
         </ion-buttons>
         <ion-title>Sneat Work</ion-title>
+        <ion-buttons slot="end">
+          <ion-button routerLink="/my/plan">Plans</ion-button>
+        </ion-buttons>
       </ion-toolbar>
     </ion-header>
     <ion-content>
