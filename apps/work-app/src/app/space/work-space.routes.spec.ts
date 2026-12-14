@@ -177,6 +177,9 @@ describe('daily standup routes in the booted app', () => {
       RetrospectiveService.prototype,
       'watchUserRetroItems',
     ).mockReturnValue(NEVER);
+    vi.spyOn(RetrospectiveService.prototype, 'getRetros').mockReturnValue(
+      NEVER,
+    );
     vi.spyOn(RitualPulseService.prototype, 'getConfig').mockReturnValue(NEVER);
     vi.spyOn(console, 'error');
   });
@@ -372,7 +375,7 @@ describe('daily standup routes in the booted app', () => {
         expect(navigated).toBe(true);
         expect(router.url).toBe(url);
         const host = fixture.nativeElement as HTMLElement;
-        // Rendered: the route-provided ClassName resolved, and
+        // Rendered: the page's own ClassName resolved, and
         // :spaceType/:spaceID reached the page through the lazy routes.
         expect(host.querySelector('sneat-retrospective')).not.toBeNull();
         expect(host.querySelector('sneat-scrum-page')).toBeNull();
@@ -391,6 +394,20 @@ describe('daily standup routes in the booted app', () => {
         expect(console.error).not.toHaveBeenCalled();
       },
     );
+
+    it('opens the retrospectives history page', async () => {
+      const { fixture, router } = await bootAt(
+        '/space/company/acme/retrospectives',
+      );
+      expect(router.url).toBe('/space/company/acme/retrospectives');
+      const host = fixture.nativeElement as HTMLElement;
+      expect(host.querySelector('sneat-retros-history')).not.toBeNull();
+      expect(host.querySelector('sneat-retrospective')).toBeNull();
+      expect(RetrospectiveService.prototype.getRetros).toHaveBeenCalledWith(
+        'acme',
+      );
+      expect(console.error).not.toHaveBeenCalled();
+    });
 
     it('redirects a non-work space away from the retrospective page', async () => {
       const { fixture, router } = await bootAt('/space/family/fam/retros');
@@ -471,6 +488,8 @@ describe('daily standup routes in the booted app', () => {
     const [retros, scrumus] = lazy;
     expect(retros.canMatch).toEqual([matchRetroPages]);
     expect(scrumus.canMatch).toBeUndefined();
+    // Both packages' pages provide their own ClassName.
+    expect(retros.providers).toBeUndefined();
     expect(scrumus.providers).toBeUndefined();
   });
 });

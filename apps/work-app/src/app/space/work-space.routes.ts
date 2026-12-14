@@ -22,7 +22,6 @@ import {
   SpaceNavService,
   SpaceService,
 } from '@sneat/space-services';
-import { ClassName } from '@sneat/ui';
 import { RETRO_PATHS, workSpaceNavItems } from './work-space-nav-items';
 import { workSpaceContactsRoleTabs } from './work-contacts-role-tabs';
 
@@ -105,15 +104,10 @@ export const workSpaceRoutes: Route[] = [
         // Retrospectives (retrospectus): retros + retrospective?id=,
         // company/team spaces only (the routes' own guard redirects other
         // space types). Path '' so :spaceType/:spaceID still reach them;
-        // canMatch keeps the package unloaded on every other page.
-        // RetrospectivePageComponent extends SneatBaseComponent, which injects
-        // ClassName, but does not provide it (in sneat-app the
-        // SpaceShellComponent wrapping every space page does: sneat-apps
-        // libs/space/pages/src/lib/space/space-routing.module.ts); this route
-        // provides it instead.
+        // canMatch keeps the package unloaded on every other page. The pages
+        // provide their own ClassName.
         path: '',
         canMatch: [matchRetroPages],
-        providers: [{ provide: ClassName, useValue: 'RetrospectivePage' }],
         loadChildren: () =>
           import('@sneat/ext-scrumspace-retrospectives').then(
             (m) => m.retrospectusRoutes,
