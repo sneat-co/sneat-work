@@ -162,14 +162,14 @@ importers:
         specifier: 0.14.23
         version: 0.14.23(5f90c8dcbe59bb56a066b77fb5f05d1d)
       '@sneat/extension-listus':
-        specifier: 0.1.40
-        version: 0.1.40(fe669a40dfdf7f96e68fa03b4a917903)
+        specifier: 0.1.41
+        version: 0.1.41(fe669a40dfdf7f96e68fa03b4a917903)
       '@sneat/extension-listus-contract':
         specifier: 0.0.13
         version: 0.0.13(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2))(@sneat/core@0.27.62(fa6281385083f35327dc7979d2a1c5e2))(@sneat/data@0.27.62(@angular/common@22.3.2(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2))(rxjs@7.8.2))(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2)))(@sneat/dto@0.27.62(@angular/common@22.3.2(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2))(rxjs@7.8.2))(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2)))(@sneat/extension-media-contract@0.1.1)(@sneat/space-models@0.27.62(@angular/common@22.3.2(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2))(rxjs@7.8.2))(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2)))(rxjs@7.8.2)
       '@sneat/extension-listus-ui':
-        specifier: 0.1.40
-        version: 0.1.40(d796418e7539a877a5abdf3c22323a5e)
+        specifier: 0.1.41
+        version: 0.1.41(d796418e7539a877a5abdf3c22323a5e)
       '@sneat/extension-media-contract':
         specifier: 0.1.1
         version: 0.1.1
@@ -5112,8 +5112,8 @@ packages:
       '@sneat/space-models': 0.27.62
       rxjs: ^7.0.0
 
-  '@sneat/extension-listus-ui@0.1.40':
-    resolution: {integrity: sha512-vIywh/slhOUG2wCr7mNTCT+uQaOMFtuLr01dbJlorOn/JY8xSP3162TiyWJnOcQLxWepaLCMVLMc8zIDuwcH0A==}
+  '@sneat/extension-listus-ui@0.1.41':
+    resolution: {integrity: sha512-PnkaZxz1XHkSVPUs15/fAJkaygIsYKMgQuCkftP6+oJl24V/CbXOKr0jDNx+hBmn+DV06lAuDCN4Q/Q+o9ztEw==}
     peerDependencies:
       '@angular/common': 22.3.2
       '@angular/core': 22.3.2
@@ -5140,8 +5140,8 @@ packages:
       rxjs: ^7.0.0
       vitest: ^4.0.9
 
-  '@sneat/extension-listus@0.1.40':
-    resolution: {integrity: sha512-IyviP9G+MD+gSwEaRNuhait7jqQWv5n0A+ZjAenaRLCgUGlQr4/QKo3tWZFXAREB6nKW/PJ5pWDlyxifWjaHPg==}
+  '@sneat/extension-listus@0.1.41':
+    resolution: {integrity: sha512-rMKDsss2GP7ZsbTYIcoIpemYkELq9axbDtrYj1q+gBfmFIgBIRfriwL2mKX5eXBseflvauB8WRkthcK0i7BKug==}
     peerDependencies:
       '@angular/common': 22.3.2
       '@angular/core': 22.3.2
@@ -15197,7 +15197,7 @@ snapshots:
       rxjs: 7.8.2
       tslib: 2.9.1
 
-  '@sneat/extension-listus-ui@0.1.40(d796418e7539a877a5abdf3c22323a5e)':
+  '@sneat/extension-listus-ui@0.1.41(d796418e7539a877a5abdf3c22323a5e)':
     dependencies:
       '@angular/common': 22.3.2(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2))(rxjs@7.8.2)
       '@angular/core': 22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2)
@@ -15225,7 +15225,7 @@ snapshots:
       tslib: 2.9.1
       vitest: 5.1.2(@opentelemetry/api@1.9.1)(@types/node@26.6.11)(@vitest/coverage-v8@5.1.2)(@vitest/ui@5.1.2)(jsdom@31.0.1(@noble/hashes@2.2.0))(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@7.2.0))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(yaml@2.9.0))
 
-  '@sneat/extension-listus@0.1.40(fe669a40dfdf7f96e68fa03b4a917903)':
+  '@sneat/extension-listus@0.1.41(fe669a40dfdf7f96e68fa03b4a917903)':
     dependencies:
       '@angular/common': 22.3.2(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2))(rxjs@7.8.2)
       '@angular/core': 22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2)
