@@ -11,7 +11,7 @@ sport teams live in Sneat.club). Other modules — Flow, Contacts, Calendar, Boo
 Documents, Assets, Forms, Renewals, Reminders and more — are activated per space and
 reuse shared Sneat capabilities. **Flow** (one module, not the whole product) connects
 work from idea to delivery and, for engineering teams, integrates with **SpecsCore.md**
-and **SpecsCore Studio** ([specscore.md](https://specscore.md) /
+and **SpecsCore Studio** ([specscore.org](https://specscore.org) /
 [specscore.studio](https://specscore.studio)). The retired _AgiLedger_ brand is
 superseded by Flow.
 
